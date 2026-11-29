@@ -23,6 +23,7 @@ import '../services/library_store.dart' show LibraryStore;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/player_history.dart' show PlayerHistory;
+import '../services/playback_resume.dart' show PlaybackResume;
 import 'actress_avatar.dart';
 import 'actress_adapter_http.dart'
     show FeedProbeFetch, feedProbePlayable, probeStreamHead;
@@ -404,8 +405,15 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   static bool _isSearchLineId(String id) =>
       id.startsWith('dart-') || id.startsWith('py-') || id.startsWith('xsite-');
 
-  /// 从整页播放器退回详情页时的续播位置：只在全屏往返的
-  /// 恢复起播时带上，新线路起播（_startPlayback）一律清零。
+  /// 记忆播放的历史键：与全屏 PlayerPage 打开本作品时用的
+  /// bookId 逐字一致（全屏那边就是这个式子），内嵌与全屏共用
+  /// 同一条目、互相续得上。
+  String get _historyBookId => 'actress:work:${widget.localVodId ?? _code}';
+
+  /// 从整页播放器退回详情页时的续播位置：全屏往返的恢复起播
+  /// 与新线路起播都从历史条目按统一判定算（见 _startPlayback /
+  /// _openFullscreenPlayer），不再一律清零——清零就是此前内嵌
+  /// 面没有记忆播放的原因。
   Duration? _resumePosition;
   var _playBusy = false;
   String? _playError;
@@ -1713,6 +1721,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         };
     final url = await prep(target.url, target.headers);
     if (!mounted) return;
+    // 记忆播放：起播前读本作品的历史条目，按统一判定算续播
+    // 位置（看完/开头几秒不续）。此前这里恒清零，内嵌面永远
+    // 从头播——全屏存下的进度也接不上。
+    Duration? resume;
+    try {
+      final saved = await PlayerHistory(
+        LibraryStore.instance,
+      ).load(_historyBookId);
+      resume = PlaybackResume.resumePositionFromEntry(saved);
+    } catch (_) {
+      // 历史读不到不挡起播：从头播。
+    }
+    if (!mounted) return;
     _autoTried
       ..clear()
       ..add(line.id);
@@ -1720,7 +1741,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     setState(() {
       _playingLineId = line.id;
       _playingUrl = url;
-      _resumePosition = null;
+      _resumePosition = resume;
       _playError = null;
       for (final row in _lines) {
         row.nowPlaying = row.id == line.id;
@@ -1820,11 +1841,44 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 页自带）。取流直接回当前已备好的地址，不重走竞速。
   /// 退出整页后回读它存进历史的进度（读不到就用进全屏时
   /// 的进度兜底），原地恢复内嵌播放，进度不丢。
+  /// 内嵌播放进度落盘（记忆播放）：条目形状与全屏 PlayerPage
+  /// 写的逐字同形、同一个键（[_historyBookId]），两个面共用
+  /// 一条记忆。episodeId 记当次线路 id（与全屏面一致）；恢复
+  /// 时不按线路对位——同一作品换线路也续同一时间轴。
+  /// watchedSeconds 不传：观看时长/修为由全屏面与会话各自的
+  /// 既有记账负责，这里不重复记。
+  void _saveInlineProgress(Duration position, Duration duration) {
+    final bookId = _historyBookId;
+    final durationMs = duration.inMilliseconds;
+    final positionMs = position.inMilliseconds.clamp(
+      0,
+      durationMs > 0 ? durationMs : position.inMilliseconds,
+    );
+    unawaited(
+      PlayerHistory(LibraryStore.instance).save({
+        'id': bookId,
+        'kind': 'video',
+        'title': _title.isEmpty ? _code : _title,
+        'bookId': bookId,
+        'seriesId': bookId,
+        'episodeId': _playingLineId ?? bookId,
+        'chapterId': _playingLineId ?? bookId,
+        'episode': 0,
+        'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+        'position': positionMs / 1000,
+        'duration': durationMs / 1000,
+        'maxScroll': durationMs / 1000,
+        'cover': _poster,
+        'time': DateTime.now().millisecondsSinceEpoch,
+      }),
+    );
+  }
+
   Future<void> _openFullscreenPlayer(Duration position) async {
     final url = _playingUrl;
     final lineId = _playingLineId;
     if (url == null) return;
-    final bookId = 'actress:work:${widget.localVodId ?? _code}';
+    final bookId = _historyBookId;
     final title = _title.isEmpty ? _code : _title;
     setState(() => _playingUrl = null);
     await Navigator.of(context).push<void>(
@@ -1852,9 +1906,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     var back = position;
     try {
       final saved = await PlayerHistory(LibraryStore.instance).load(bookId);
-      final raw = saved?['position'];
-      if (raw is num && raw.isFinite && raw > 0) {
-        back = Duration(milliseconds: (raw.toDouble() * 1000).round());
+      if (saved != null) {
+        // 有条目就按统一判定：看完/开头几秒回零，不再把满位
+        // 位置原样塞回内嵌面（此前读裸 position，看完一遍再
+        // 回来会停在片尾）。
+        back =
+            PlaybackResume.resumePositionFromEntry(saved) ?? Duration.zero;
       }
     } catch (_) {
       // 历史读不到不挡恢复：用进全屏时的进度兜底。
@@ -2079,6 +2136,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               onPlaybackStarted: _handlePlaybackStarted,
               onFullscreen: (position) =>
                   unawaited(_openFullscreenPlayer(position)),
+              onProgressReport: _saveInlineProgress,
               startPosition: _resumePosition,
             )
           : _magnetPlayProgress != null

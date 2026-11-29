@@ -116,6 +116,46 @@ class PlaybackResume {
     return _point(winner, index, fromCloud: fromCloud);
   }
 
+  /// 记忆播放的统一位置判定（各播放面共用，不许各写各的）：
+  /// 开头不到 [minResumeMs] 等于没看、剩不到 [finishedRemainMs]
+  /// （与 [PlaybackResumePoint.finished] 同口径）等于看完、位置
+  /// 达到总时长，都不续播（返回 null＝从头播）。
+  static const int minResumeMs = 5000;
+  static const int finishedRemainMs = 5000;
+
+  /// 已存条目里某一集的可续播位置：先按 [resumeEpisodeIndex] 对集
+  /// （认 id 再认下标），集对不上绝不把别集的位置套过来。
+  static Duration? resumePositionForEpisode({
+    required Map<String, dynamic>? saved,
+    required List<Chapter> episodes,
+    required int episodeIndex,
+  }) {
+    if (saved == null || episodes.isEmpty) return null;
+    final index = resumeEpisodeIndex(saved, episodes);
+    if (index == null || index != episodeIndex) return null;
+    return resumePositionFromEntry(saved);
+  }
+
+  /// 单片作品的可续播位置：条目按作品键存、只有一条，集 id 是当次
+  /// 线路 id 会变，不做集匹配，只判位置本身。
+  static Duration? resumePositionFromEntry(Map<String, dynamic>? saved) {
+    if (saved == null) return null;
+    final position = saved['position'];
+    final duration = saved['duration'];
+    final positionMs = position is num
+        ? (position.toDouble() * 1000).round()
+        : 0;
+    final durationMs = duration is num
+        ? (duration.toDouble() * 1000).round()
+        : 0;
+    if (positionMs < minResumeMs) return null;
+    if (durationMs > 0 && positionMs >= durationMs) return null;
+    if (durationMs > 0 && durationMs - positionMs <= finishedRemainMs) {
+      return null;
+    }
+    return Duration(milliseconds: positionMs);
+  }
+
   static int? _locateEpisode(
     HongguoCloudProgress progress,
     List<Chapter> episodes,

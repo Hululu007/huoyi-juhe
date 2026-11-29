@@ -16,6 +16,7 @@ import 'episode_source_cache.dart';
 import 'library_store.dart';
 import 'native_player.dart';
 import 'playback_issue.dart';
+import 'playback_resume.dart';
 import 'player_history.dart';
 import 'player_menu_preferences.dart';
 import 'player_panel_preferences.dart';
@@ -33,7 +34,10 @@ import 'user_facing_error.dart';
 /// superseded activation is disposed instead of being adopted.
 ///
 /// Progress is saved when a player is stopped or released, using the same
-/// fields as the full page player (`player_page.dart`). Deliberately *not*
+/// fields as the full page player (`player_page.dart`). On a fresh create
+/// the saved position is restored too (see [PlaybackResume]): previously
+/// only the episode index was resumed and every re-entry restarted the
+/// episode from zero. Deliberately *not*
 /// implemented in this round: 累计阅读时长/统计、诊断日志 — the inline feed
 /// only starts, stops and remembers where the viewer was. 倍速（面板选档 +
 /// 长按快进）与横滑 seek 已在会话内支持。
@@ -397,10 +401,21 @@ class InlineVideoPlayback {
           );
       _episodes = episodes;
       _activeIndex = index;
-      // 听书回传的位置先挂上进度条再等首帧；弹幕调度器读 [position] 做
-      // 首批起始毫秒，方向才会对。
-      if (startPosition != null && startPosition > Duration.zero) {
-        position.value = startPosition;
+      // 记忆播放：显式 startPosition 优先；没有时按统一判定从历史条目
+      // 算续播位置（集对上才套、开头几秒不续、看完不续，见
+      // [PlaybackResume.resumePositionForEpisode]）。此前这里只恢复了
+      // 集下标、位置从不应用，重进短剧页永远从集头播。
+      final effectiveStart =
+          startPosition ??
+          PlaybackResume.resumePositionForEpisode(
+            saved: saved,
+            episodes: episodes,
+            episodeIndex: index,
+          );
+      // 续播位置先挂上进度条再等首帧；弹幕调度器读 [position] 做
+      // 首批起始毫秒，方向才会对（听书回传位置同理）。
+      if (effectiveStart != null && effectiveStart > Duration.zero) {
+        position.value = effectiveStart;
       }
       activeVid.value = episodes[index].itemId;
       var source = await _sources.request(episodes[index]).future;
@@ -446,11 +461,11 @@ class InlineVideoPlayback {
       // to be pushed back on it before the first frame shows.
       await _applyPlaybackPrefs(player);
       if (!_current(generation, player)) return;
-      if (startPosition != null && startPosition > Duration.zero) {
+      if (effectiveStart != null && effectiveStart > Duration.zero) {
         // 越界（听完一整集）就从头起播；时长未知时信任调用方。
         final total = player.duration;
-        if (total <= Duration.zero || startPosition < total) {
-          await player.seek(startPosition);
+        if (total <= Duration.zero || effectiveStart < total) {
+          await player.seek(effectiveStart);
           if (!_current(generation, player)) return;
         }
       }

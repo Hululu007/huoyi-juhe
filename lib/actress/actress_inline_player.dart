@@ -32,6 +32,7 @@ class ActressInlinePlayer extends StatefulWidget {
     this.onPlaybackError,
     this.onPlaybackStarted,
     this.onFullscreen,
+    this.onProgressReport,
     this.startPosition,
     this.loadTimeout = const Duration(seconds: 30),
   });
@@ -60,6 +61,13 @@ class ActressInlinePlayer extends StatefulWidget {
   /// 全屏：点按时本控件先销毁自有播放器，再把当前播放
   /// 进度交给外层推整页播放器。为空则不显示全屏按钮。
   final void Function(Duration position)? onFullscreen;
+
+  /// 记忆播放的进度回报：播放中每 5 秒节流一次，暂停/退后台/
+  /// 控件销毁时补报一次。外层据此落历史条目，下次打开同作品
+  /// 续播。此前内嵌面从不落进度，退页即丢、只有绕全屏一圈才
+  /// 有记忆——本回调就是补这个缺口的线。
+  final void Function(Duration position, Duration duration)?
+  onProgressReport;
 
   /// 起播位置（从整页播放器退回时续播用）：经原生 create
   /// 的 startMs 下发，零/空则从头播。
@@ -121,9 +129,33 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // 退后台先把进度报出去：进程可能随后被杀，靠销毁回调
+      // 兜底来不及。
+      _reportProgress(force: true);
+    }
     if (state == AppLifecycleState.resumed && _pipOwner != null) {
       unawaited(_stopPip());
     }
+  }
+
+  /// 进度回报节流点：播放中靠位置流每 5 秒报一次，其余时机
+  /// （暂停/退后台/销毁）强制报。位置为零不报（等于没看）。
+  DateTime? _lastProgressReportAt;
+
+  void _reportProgress({bool force = false}) {
+    final callback = widget.onProgressReport;
+    if (callback == null || _position <= Duration.zero) return;
+    final now = DateTime.now();
+    final last = _lastProgressReportAt;
+    if (!force &&
+        last != null &&
+        now.difference(last) < const Duration(seconds: 5)) {
+      return;
+    }
+    _lastProgressReportAt = now;
+    callback(_position, _duration);
   }
 
   Future<void> _stopPip() async {
@@ -217,6 +249,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
 
   @override
   void dispose() {
+    // 销毁前最后一报：退页/换线路时把进度交给外层落盘。
+    _reportProgress(force: true);
     _stamp++;
     WidgetsBinding.instance.removeObserver(this);
     final pipOwner = _pipOwner;
@@ -279,6 +313,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
           if (playing) {
             _scheduleHide();
           } else {
+            // 暂停即落点：把当前进度报给外层存下。
+            _reportProgress(force: true);
             _hideTimer?.cancel();
             if (!_controlsVisible) setState(() => _controlsVisible = true);
           }
@@ -297,6 +333,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
         if (mounted && stamp == _stamp) {
           setState(() => _position = position);
           _maybeNotifyStarted();
+          // 播放中 5 秒节流回报（_reportProgress 内部节流）。
+          if (_playing) _reportProgress();
         }
       }),
     );
