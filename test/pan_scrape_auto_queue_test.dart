@@ -662,4 +662,106 @@ void main() {
       });
     }
   });
+
+  // 竞态自查探针（2026-11-30）：对火蚁 scrape_verify 在同源运行器里
+  // 钉死的三点逐项验证——①起轮登记时机、②在途摘除与后处理时序、
+  // ③见进度条测试文件的聚焦完成名探针。凡人实现结构不同（登记同
+  // 步、后处理同步），探针钉的是「外部可观察的不变量」，若日后把
+  // 登记/后处理改成异步跨段，这些探针会先红。
+  group('竞态自查探针（对火蚁定性三点）', () {
+    test('①起轮同步登记：登录信号返回瞬间 discovering 已为真', () async {
+      final rig = Rig(handler: (_) async => metaOk);
+      rig.pages['pan115|root'] = {
+        1: (files: [file('v1', 'IPX-001.mp4')], hasMore: false),
+      };
+      rig.listerGate = Completer<void>();
+      rig.queue.onLoggedInProviders({'pan115'});
+      // 不让出任何一次微任务：登记若排在首个 await 之后（火蚁原病
+      // 形态：先等装配再登记），此处读到的必然是 false/null。
+      expect(rig.queue.progress.value['pan115']?.discovering, isTrue);
+      rig.listerGate!.complete();
+      await settle();
+      expect(rig.adapter.calls, 1);
+    });
+
+    test('①并发起轮不穿透：同帧多起只跑一轮列取', () async {
+      final rig = Rig(handler: (_) async => metaOk);
+      rig.pages['pan115|root'] = {
+        1: (files: [file('v1', 'IPX-001.mp4')], hasMore: false),
+      };
+      rig.listerGate = Completer<void>();
+      rig.queue.onLoggedInProviders({'pan115'});
+      // 第一轮已被登录信号同步登记在跑，同帧再并发两起必须被挡下；
+      // 穿透的话同一页会被多轮重复列取。
+      await Future.wait([
+        rig.queue.startRound('pan115'),
+        rig.queue.startRound('pan115'),
+      ]);
+      rig.listerGate!.complete();
+      await settle();
+      expect(rig.listerCalls.where((c) => c == 'pan115|root|1').length, 1);
+      expect(rig.adapter.calls, 1);
+    });
+
+    test('②后处理原子性：终局的计数/已办账/处置在摘除前全落地、无空窗帧', () async {
+      final rig = Rig(handler: (_) async => null, maxAttempts: 1);
+      rig.pages['pan115|root'] = {
+        1: (files: [file('v1', 'ZZZ-999.mp4')], hasMore: false),
+      };
+      final seen = <PanScrapeProviderProgress>[];
+      void listener() {
+        final p = rig.queue.progress.value['pan115'];
+        if (p != null) seen.add(p);
+      }
+
+      rig.queue.progress.addListener(listener);
+      await rig.queue.restore();
+      rig.queue.onLoggedInProviders({'pan115'});
+      await settle(200);
+      rig.queue.progress.removeListener(listener);
+      // 链真跑满（maxAttempts=1）判终局：完成计数、指纹已办账、
+      // 处置执行与账本记录全部落地。
+      expect(rig.adapter.calls, 1);
+      expect(rig.queue.progress.value['pan115']!.scrapeDone, 1);
+      final key = panAutoItemKey('pan115', 'v1');
+      expect(
+        rig.stateStore.savedDone[key],
+        isNotNull,
+        reason: '指纹回写（已办账）必须在任务离队前落地',
+      );
+      expect(rig.moverCalls, ['pan115|v1']);
+      expect((await rig.disposalStore.all()).length, 1);
+      // 全程不得出现「任务已从计数里消失、但完成数还没加上」的帧
+      // （火蚁原病形态：在途先摘除、后处理还在异步段里，观察者
+      // 在空窗里误判静止并丢掉回写/计数/处置）。
+      final started = seen.indexWhere((p) => p.scrapeTotal >= 1);
+      expect(started, isNonNegative);
+      for (final p in seen.sublist(started)) {
+        expect(
+          p.scrapeTotal == 0 && p.scrapeDone == 0,
+          isFalse,
+          reason: '在途空窗帧：total 归 0 而 done 仍 0',
+        );
+      }
+    });
+
+    test('②后处理原子性：未终局回队在摘除前落地（含落盘快照）', () async {
+      final rig = Rig(handler: (_) async => null, maxAttempts: 3);
+      rig.pages['pan115|root'] = {
+        1: (files: [file('v1', 'ZZZ-999.mp4')], hasMore: false),
+      };
+      await rig.queue.restore();
+      rig.queue.onLoggedInProviders({'pan115'});
+      await settle();
+      expect(rig.adapter.calls, 1);
+      // 才跑 1 次未满 3 次：任务必须已回队（待刮 1、在途 0），
+      // 且落盘快照里就是这条 attempts=1 的待刮——回队若排在
+      // 摘除之后的异步段里，快照会丢掉它。
+      final snap = rig.queue.progress.value['pan115']!;
+      expect(snap.scrapeDone, 0);
+      expect(snap.scrapeTotal, 1);
+      expect(rig.stateStore.savedPending.map((j) => j.fileId), ['v1']);
+      expect(rig.stateStore.savedPending.single.attempts, 1);
+    });
+  });
 }

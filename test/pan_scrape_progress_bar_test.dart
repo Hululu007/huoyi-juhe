@@ -162,6 +162,56 @@ void main() {
     expect(find.byKey(const ValueKey('pan-scrape-progress-bar')), findsNothing);
   });
 
+  testWidgets('③聚焦单家跑完：完成闪现仍是那家名字、不跳「全部网盘」', (
+    tester,
+  ) async {
+    // 竞态自查探针（2026-11-30，对火蚁定性第 3 点）：火蚁原病是
+    // 快照 primary 在单家跑完瞬间从那家跳成汇总，条上名字乱跳。
+    // 凡人条上的名字只来自聚焦 id（_focusName），不来自快照——
+    // 本例钉死聚焦 pan115 时从发现→刮削→完成闪现全程同名。
+    final listerGate = Completer<void>();
+    final scrapeGate = Completer<PanScrapedMeta?>();
+    final queue = _queue(listerGate: listerGate, scrapeGate: scrapeGate);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PanScrapeProgressBar(queue: queue, focusProviderId: 'pan115'),
+        ),
+      ),
+    );
+    queue.onLoggedInProviders({'pan115'});
+    await tester.pump();
+    expect(find.textContaining('115网盘'), findsOneWidget);
+    expect(find.textContaining('全部网盘'), findsNothing);
+
+    listerGate.complete();
+    await tester.runAsync(() async {
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    await tester.pump();
+    expect(find.textContaining('115网盘 正在刮削'), findsOneWidget);
+
+    scrapeGate.complete(
+      const PanScrapedMeta(
+        title: '标题',
+        cover: 'https://img.example/c.jpg',
+        sourceSite: 'fake',
+      ),
+    );
+    await tester.runAsync(() async {
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    await tester.pump();
+    // 跑完瞬间：完成闪现的名字必须还是「115网盘」，不许跳汇总名。
+    expect(find.textContaining('115网盘 刮削完成'), findsOneWidget);
+    expect(find.textContaining('全部网盘'), findsNothing);
+    expect(find.text('1/1'), findsOneWidget);
+  });
+
   testWidgets('聚焦某家时只报那家', (tester) async {
     final listerGate = Completer<void>();
     final scrapeGate = Completer<PanScrapedMeta?>();
