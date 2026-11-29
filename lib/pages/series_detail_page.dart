@@ -1239,16 +1239,47 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// store 本页没有现成字段，照 main.dart / search_page.dart 里
   /// pushPlayer 调用方的同法取共享单例（XiuxianAppRepository.shared
   /// + LocalStore.instance）。AppFailure 的 message 已是中文，直接提示。
+  /// 预约切线（2026-11-30）：起播失败时先自动切用户预约的
+  /// 那条线，切成就不提示；预约线就是刚失败的这条、或预约
+  /// 线也切不成，才把原失败原因提示出来。
   Future<void> _playJavdbOnlineLine(
     CrossSiteVersion version,
     CrossSiteLine line,
   ) async {
     final error = await _tryPushJavdbOnlineLine(version, line);
     if (error == null || !mounted) return;
+    final reservedVersion = _reservedJavdbVersion;
+    final reservedLine = _reservedJavdbLine;
+    if (reservedVersion != null &&
+        reservedLine != null &&
+        !_sameJavdbLine(reservedVersion, reservedLine, version, line)) {
+      final reservedError = await _tryPushJavdbOnlineLine(
+        reservedVersion,
+        reservedLine,
+      );
+      if (reservedError == null || !mounted) return;
+    }
+    if (!mounted) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(error)));
   }
+
+  /// 预约登记（组件 onReserveChanged 同步过来）：只活在本
+  /// 页会话内，退出即清，不落盘、不跨作品串。
+  CrossSiteVersion? _reservedJavdbVersion;
+  CrossSiteLine? _reservedJavdbLine;
+
+  bool _sameJavdbLine(
+    CrossSiteVersion aVersion,
+    CrossSiteLine aLine,
+    CrossSiteVersion bVersion,
+    CrossSiteLine bLine,
+  ) =>
+      aLine.episodeIndex == bLine.episodeIndex &&
+      aVersion.label == bVersion.label &&
+      aVersion.detail.drama.id == bVersion.detail.drama.id &&
+      aVersion.detail.drama.source == bVersion.detail.drama.source;
 
   /// 页签线路起播本体：成功回 null，失败回中文原因（手点由
   /// 调用方提示，自动播静默换下一行）。搜到的线路经
@@ -1472,6 +1503,13 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                   onPlayLine: _playJavdbOnlineLine,
                   localPlans: _localPlansForJavdbSections,
                   onAutoPlayLine: _autoPlayJavdbOnlineLine,
+                  // 预约切线（2026-11-30）：片库页开预约模
+                  // 式，点候选 = 预约，起播判死先切预约线。
+                  reserveEnabled: true,
+                  onReserveChanged: (version, line) {
+                    _reservedJavdbVersion = version;
+                    _reservedJavdbLine = line;
+                  },
                 ),
               ),
             _filmFillEmptyNote(),

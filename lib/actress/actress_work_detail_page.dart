@@ -388,6 +388,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// ——真播成功过的来源中途报错不误删（与火蚁同口径）。
   final _startedLineIds = <String>{};
 
+  /// 系统自动预约的线路 id（2026-11-30 预搜＋预约切线）：
+  /// 预搜/搜线结果落定后由 [_refreshAutoReservation] 按
+  /// 「已探明（ready）＞已验活＞地址已备＞分层＞池序」挑
+  /// 最优候选记下，播中判死时先切它、再回落既有池序扫描。
+  /// 只活在本页会话内，退出即清，不落盘、不上屏（线路隐
+  /// 藏令不动，预约无任何界面行）。
+  String? _autoReservedLineId;
+
   /// 生产线路缓存本体（widget 未注入时用；独立小存储，
   /// 不写合并库本体）。
   late final ActressLineCache _defaultLineCache = ActressLineCache();
@@ -707,6 +715,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         );
       }
     });
+    _refreshAutoReservation();
   }
 
   Future<void> _runLineSearch(_Line line) async {
@@ -728,6 +737,69 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         line.note = _lineErrorText(error);
       });
     }
+    // 搜线落定即重挑自动预约（新候选可能更优）。
+    _refreshAutoReservation();
+  }
+
+  /// 线路分层（与 _playBest 竞速分层同口径）：数据库线路
+  /// 0、缓存线路 1、搜线 2。
+  int _tierOfLine(_Line line) => line.id.startsWith('local-')
+      ? 0
+      : line.id.startsWith(_cacheLinePrefix)
+      ? 1
+      : 2;
+
+  /// 挑自动预约线：正在播的、已试判死的、探空/探失败的都
+  /// 不够格；还在搜（没落定、地址也没备着）的同样不够格
+  /// ——预约必须是预搜「落定」的候选，判死切过去要能立刻
+  /// 解址起播，不能先卡在它自己的搜索上。够格里按（已探
+  /// 明 ready 在前、已验活在前、地址已备在前、分层、池序）
+  /// 取最优。没有够格的回 null。
+  _Line? _pickAutoReservedLine() {
+    _Line? best;
+    List<int>? bestKey;
+    for (var i = 0; i < _lines.length; i++) {
+      final line = _lines[i];
+      if (line.id == _playingLineId) continue;
+      if (_autoTried.contains(line.id)) continue;
+      if (line.status == _LineStatus.empty ||
+          line.status == _LineStatus.failed) {
+        continue;
+      }
+      if (line.target == null && line.resolver == null) continue;
+      // 未落定（还在搜）且地址没备着：不作预约，只留给
+      // 报错换线的池序回落（既有口径）。
+      if (line.status != _LineStatus.ready && line.target == null) {
+        continue;
+      }
+      final key = <int>[
+        line.status == _LineStatus.ready ? 0 : 1,
+        line.verified ? 0 : 1,
+        line.target != null ? 0 : 1,
+        _tierOfLine(line),
+        i,
+      ];
+      var better = bestKey == null;
+      if (bestKey != null) {
+        for (var k = 0; k < key.length; k++) {
+          if (key[k] != bestKey[k]) {
+            better = key[k] < bestKey[k];
+            break;
+          }
+        }
+      }
+      if (better) {
+        best = line;
+        bestKey = key;
+      }
+    }
+    return best;
+  }
+
+  /// 重挑自动预约并记下（内部状态，不上屏、不触发重建）。
+  void _refreshAutoReservation() {
+    if (!mounted) return;
+    _autoReservedLineId = _pickAutoReservedLine()?.id;
   }
 
   Future<ActressPlayTarget?> _resolveDartLine(
@@ -1632,6 +1704,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         } finally {
           remaining[tierOf(line)] = (remaining[tierOf(line)] ?? 1) - 1;
           maybeComplete();
+          // 每条线落定都可能改自动预约的最优人选。
+          _refreshAutoReservation();
         }
       }());
     }
@@ -1703,6 +1777,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         setState(() {
           if (!_lines.any((row) => row.id == line.id)) _lines.add(line);
         });
+        _refreshAutoReservation();
       } catch (_) {
         // 后补线入池失败静默：主线照常播。
       }
@@ -1747,6 +1822,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         row.nowPlaying = row.id == line.id;
       }
     });
+    // 起播落定：为新一条正在播的线重挑自动预约（排除它自己）。
+    _refreshAutoReservation();
   }
 
   /// 真出画回调（内嵌播放器 playing＋进度>0 才报）：搜线
@@ -1781,8 +1858,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     );
   }
 
-  /// 页内播放器报错：自动换下一条还没试过的线路（先验活
-  /// 再换），全试完就把错误留在播放器区，不死循环。
+  /// 页内播放器报错：自动换线——先切系统自动预约的那条
+  /// （2026-11-30，预搜落定的最优候选），切不成再回落既
+  /// 有池序第一条还没试过的线路（先验活再换）；试过的线
+  /// 都记进 [_autoTried] 不重复试，全试完就把错误留在播
+  /// 放器区，不死循环。
   void _onInlinePlaybackError(String message) {
     if (!mounted) return;
     final current = _playingLineId;
@@ -1802,9 +1882,21 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         );
       }
     }
-    _Line? next;
+    // 判死当口重挑预约（池状态可能刚被迟到的搜线结果改过）。
+    _refreshAutoReservation();
+    final attempts = <_Line>[];
+    final reservedId = _autoReservedLineId;
+    if (reservedId != null) {
+      final reserved = _lines
+          .where((row) => row.id == reservedId)
+          .firstOrNull;
+      if (reserved != null && !_autoTried.contains(reserved.id)) {
+        attempts.add(reserved);
+      }
+    }
     for (final line in _lines) {
       if (_autoTried.contains(line.id)) continue;
+      if (attempts.any((row) => row.id == line.id)) continue;
       // 已探空/已失败的线路没有可播地址，挑中它只会让换线
       // 空转收场（网盘池未登入时恒为空线）：跳过，落到后面
       // 真能搜的线路上——缓存线播死回落重搜靠这一步成立。
@@ -1813,24 +1905,28 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         continue;
       }
       if (line.target != null || line.resolver != null) {
-        next = line;
+        attempts.add(line);
         break;
       }
     }
-    if (next == null) return;
-    final candidate = next;
+    if (attempts.isEmpty) return;
     unawaited(() async {
-      try {
-        final target = await candidate.resolve().timeout(
-          const Duration(seconds: 40),
-        );
-        if (!mounted || target == null) return;
-        if (!await _verify(target)) return;
-        candidate.verified = true;
-        await _startPlayback(candidate, target);
-      } catch (_) {
-        // 换线失败就停在当前错误态，等用户点行重试。
+      for (final candidate in attempts) {
+        _autoTried.add(candidate.id);
+        try {
+          final target = await candidate.resolve().timeout(
+            const Duration(seconds: 40),
+          );
+          if (!mounted || target == null) continue;
+          if (!await _verify(target)) continue;
+          candidate.verified = true;
+          await _startPlayback(candidate, target);
+          return;
+        } catch (_) {
+          // 这条切不成，试下一条（预约 → 池序）。
+        }
       }
+      // 全试完：停在当前错误态，等用户点海报重试。
     }());
   }
 
@@ -2512,6 +2608,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 探活已 found：状态直接 ready，地址点播/竞速时按需解。
     created.status = _LineStatus.ready;
     _lines.add(created);
+    // 跨站候选入池即纳入自动预约挑选（探明存在、ready 在前）。
+    _refreshAutoReservation();
     return created;
   }
 

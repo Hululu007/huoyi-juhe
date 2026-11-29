@@ -21,11 +21,18 @@
 //   剔除），探活走同一 CrossSiteProbeService；探到线路经
 //   onProbeFound 交宿主接入其播放线路体系（新令「搜出来自动
 //   接入播放线路」）。
-// - 线路自动播放（2026-11-28 补接）：点开在线页签后才探活；
-//   任一行探到 found 即经 onAutoPlayLine 交宿主起播，全页签
-//   只触发一次、先到先得；用户手动点过或宿主以
-//   autoPlaySuppressed 压住（数据库有自带线路、先播数据库）
-//   时不触发。
+// - 线路自动播放（2026-11-28 补接）：任一行探到 found 即
+//   经 onAutoPlayLine 交宿主起播，全页签只触发一次、先到先
+//   得；用户手动点过或宿主以 autoPlaySuppressed 压住（数据
+//   库有自带线路、先播数据库）时不触发。
+// - 并行预搜 + 预约切线（2026-11-30，Yumilo B 档吸收）：
+//   番号解析命中即起探活（不等用户点开在线页签），候选随
+//   命中逐行落定、先到先显；自动播仍以「用户打开过在线页
+//   签」为门——预搜只备候选，绝不在用户没看页签时抢播。
+//   宿主开 reserveEnabled（片库详情页）时点 chip = 预约：
+//   明确选中态 + onReserveChanged 通知宿主；本页会话还没
+//   起播过任何搜线时预约即起播，已在播则只预约不打断；
+//   自动播链里预约行优先于行序，起播失败先切预约行。
 // - 探活/拉数结果回来时组件已卸载或已切番号一律丢弃（代次守卫）。
 import 'dart:async';
 
@@ -119,6 +126,8 @@ class JavdbDetailSections extends StatefulWidget {
     this.onAutoPlayLine,
     this.onProbeFound,
     this.autoPlaySuppressed = false,
+    this.reserveEnabled = false,
+    this.onReserveChanged,
   });
 
   final String code;
@@ -148,6 +157,18 @@ class JavdbDetailSections extends StatefulWidget {
   /// true 时探活与接入照常，自动播不触发；由 true 变 false
   /// （宿主判定数据库无线路落定）时再补触发。
   final bool autoPlaySuppressed;
+
+  /// 预约模式（片库详情页开）：点线路 chip = 预约/取消预
+  /// 约（明确选中态），不再是无条件点播；关时 chip 照旧
+  /// 点播（演员库页签保持点播口径，其预约在页内线路池里
+  /// 由系统自动完成、不经页签点选）。
+  final bool reserveEnabled;
+
+  /// 预约变化通知：预约时带 (version, line)，取消/切番号
+  /// 清空时带 (null, null)。宿主据此在自己起播失败时先切
+  /// 预约线。预约只活在本组件会话内，不落盘。
+  final void Function(CrossSiteVersion? version, CrossSiteLine? line)?
+  onReserveChanged;
 
   @override
   State<JavdbDetailSections> createState() => _JavdbDetailSectionsState();
@@ -204,6 +225,14 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
   var _manualPlayed = false;
   final _autoPlayTried = <String>{};
 
+  // 预搜/预约状态（2026-11-30）：_onlineTabOpened 是自动播
+  // 的门（预搜在解析命中即起跑，但用户没打开过在线页签前
+  // 自动播不触发）；预约三件套只活在本页会话内。
+  var _onlineTabOpened = false;
+  String? _reservedProviderId;
+  CrossSiteVersion? _reservedVersion;
+  CrossSiteLine? _reservedLine;
+
   /// 页签行：固定六家 + 本地计划行（合并规则见
   /// [javdbMergedOnlineRows]）。
   List<JavdbOnlineRow> get _rows =>
@@ -237,6 +266,10 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
   Future<void> _resolve() async {
     final generation = ++_generation;
     final code = widget.code;
+    // 切番号：上一部的预约作废，通知宿主清掉（预约不跨作品串）。
+    if (_reservedProviderId != null) {
+      widget.onReserveChanged?.call(null, null);
+    }
     setState(() {
       _movieId = null;
       _tab = 0;
@@ -257,6 +290,10 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
       _autoPlayBusy = false;
       _manualPlayed = false;
       _autoPlayTried.clear();
+      _onlineTabOpened = false;
+      _reservedProviderId = null;
+      _reservedVersion = null;
+      _reservedLine = null;
     });
     final target = actressCodeKey(code);
     if (target.isEmpty) return;
@@ -276,6 +313,10 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
     if (movieId == null || movieId.isEmpty) return;
     setState(() => _movieId = movieId);
     unawaited(_loadReviews());
+    // 并行预搜（2026-11-30）：解析命中即起探活，候选在后
+    // 台逐行备好；用户点开在线页签时多半已出结果。自动播
+    // 仍受 _onlineTabOpened 门控，预搜本身不抢播。
+    _startOnlineIfNeeded();
   }
 
   // ---- 评论 ----
@@ -385,23 +426,96 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
     unawaited(widget.onPlayLine(version, line));
   }
 
-  /// 自动播：按行序找第一个还没试过的 found 行，把其首版本
-  /// 首线路交宿主预检起播；宿主真起播了才算触发（置
+  /// 线路 chip 点按分流：非预约模式照旧点播；预约模式走
+  /// [_reserveLine]。
+  void _tapLineChip(
+    String providerId,
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) {
+    if (!widget.reserveEnabled) {
+      _playLineManually(version, line);
+      return;
+    }
+    _reserveLine(providerId, version, line);
+  }
+
+  bool _isReserved(
+    String providerId,
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) =>
+      _reservedProviderId == providerId &&
+      _reservedVersion?.label == version.label &&
+      _reservedLine?.episodeIndex == line.episodeIndex;
+
+  /// 预约/取消预约（2026-11-30）：点已预约的同一条 = 取消；
+  /// 点别的 = 改预约到那条。通知宿主同步（宿主起播失败时
+  /// 先切预约线）。本页会话还没起播过任何搜线（自动播没
+  /// 成、没手点过、自动播没在忙）时预约即起播——用户点了
+  /// 就是想看这条，不让他干等判死才切；已在播/在起播则
+  /// 只预约不打断。
+  void _reserveLine(
+    String providerId,
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) {
+    if (_isReserved(providerId, version, line)) {
+      setState(() {
+        _reservedProviderId = null;
+        _reservedVersion = null;
+        _reservedLine = null;
+      });
+      widget.onReserveChanged?.call(null, null);
+      return;
+    }
+    setState(() {
+      _reservedProviderId = providerId;
+      _reservedVersion = version;
+      _reservedLine = line;
+    });
+    widget.onReserveChanged?.call(version, line);
+    if (!_autoPlayDone && !_manualPlayed && !_autoPlayBusy) {
+      _playLineManually(version, line);
+    }
+  }
+
+  /// 自动播：找第一个还没试过的 found 行，把其首版本首线
+  /// 路交宿主预检起播；宿主真起播了才算触发（置
   /// [_autoPlayDone]），没起播（解不出地址等）换下一行试。
   /// 压住中 / 已触发 / 正在试 / 用户手动播过，一律不触发。
+  /// 预约行（2026-11-30）优先于行序：预约行先试、且试的
+  /// 是预约的那条线本身；预约行已试过/没探到时回落行序。
+  /// 用户没打开过在线页签时不触发（预搜只备候选不抢播）。
   void _maybeAutoPlay() {
     if (widget.onAutoPlayLine == null) return;
     if (widget.autoPlaySuppressed) return;
+    if (!_onlineTabOpened) return;
     if (_autoPlayDone || _autoPlayBusy || _manualPlayed) return;
-    for (final row in _rows) {
+    final ordered = <JavdbOnlineRow>[
+      if (_reservedProviderId != null)
+        ..._rows.where((row) => row.provider.id == _reservedProviderId),
+      ..._rows.where((row) => row.provider.id != _reservedProviderId),
+    ];
+    for (final row in ordered) {
       final result = _probeResults[row.provider.id];
       if (result == null || result.status != CrossSiteProbeStatus.found) {
         continue;
       }
       if (_autoPlayTried.contains(row.provider.id)) continue;
       if (result.versions.isEmpty) continue;
-      final version = result.versions.first;
-      if (version.lines.isEmpty) continue;
+      final CrossSiteVersion version;
+      final CrossSiteLine line;
+      if (row.provider.id == _reservedProviderId &&
+          _reservedVersion != null &&
+          _reservedLine != null) {
+        version = _reservedVersion!;
+        line = _reservedLine!;
+      } else {
+        version = result.versions.first;
+        if (version.lines.isEmpty) continue;
+        line = version.lines.first;
+      }
       _autoPlayTried.add(row.provider.id);
       _autoPlayBusy = true;
       final generation = _generation;
@@ -409,7 +523,7 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
       unawaited(() async {
         var started = false;
         try {
-          started = await callback(version, version.lines.first);
+          started = await callback(version, line);
         } catch (_) {
           started = false;
         }
@@ -433,7 +547,14 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
       unawaited(_loadReviews());
     }
     if (index == 1) unawaited(_loadLists());
-    if (index == 2) _startOnlineIfNeeded();
+    if (index == 2) {
+      // 打开在线页签 = 自动播开门：预搜多半已备好候选，
+      // 直接按现行竞速口径试播（压住/预约优先在
+      // _maybeAutoPlay 内裁决）。
+      _onlineTabOpened = true;
+      _startOnlineIfNeeded();
+      _maybeAutoPlay();
+    }
   }
 
   void _snack(String message) {
@@ -862,33 +983,66 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
             ),
           ),
           const SizedBox(height: 6),
-          Wrap(spacing: 8, runSpacing: 8, children: _lineChips(version)),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _lineChips(result.provider.id, version),
+          ),
         ],
       ],
     );
   }
 
-  List<Widget> _lineChips(CrossSiteVersion version) {
+  List<Widget> _lineChips(String providerId, CrossSiteVersion version) {
     final chips = <Widget>[];
     var mainCount = 0;
     for (final line in version.lines) {
       final isMain = line.label.trim().isEmpty || line.label.trim() == '正片';
       final label = isMain ? '线路${++mainCount}' : line.label;
+      // 预约选中态（仅预约模式有）：渐变填充 + 「已预约」
+      // 标，与普通 chip 的描边样式明确分开。
+      final reserved =
+          widget.reserveEnabled && _isReserved(providerId, version, line);
       chips.add(
         GestureDetector(
           key: ValueKey('javdb-line-chip-$label-${line.episodeIndex}'),
           behavior: HitTestBehavior.opaque,
-          onTap: () => _playLineManually(version, line),
+          onTap: () => _tapLineChip(providerId, version, line),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
-              color: Neon.surfaceHigh,
+              gradient: reserved ? Neon.edgeGradient : null,
+              color: reserved ? null : Neon.surfaceHigh,
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: Neon.cyan.withValues(alpha: .6)),
+              border: Border.all(
+                color: reserved
+                    ? Colors.transparent
+                    : Neon.cyan.withValues(alpha: .6),
+              ),
             ),
-            child: Text(
-              label,
-              style: const TextStyle(color: Neon.cyan, fontSize: 12.5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: reserved ? Neon.text : Neon.cyan,
+                    fontSize: 12.5,
+                    fontWeight: reserved ? FontWeight.w700 : FontWeight.w400,
+                  ),
+                ),
+                if (reserved) ...[
+                  const SizedBox(width: 5),
+                  const Text(
+                    '已预约',
+                    style: TextStyle(
+                      color: Neon.text,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),
