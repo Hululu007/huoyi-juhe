@@ -209,6 +209,15 @@ class NvkuEntryCache {
     );
   }
 
+  /// 只清作品第一页缓存（2026-11-29 MissAV 映射纪律）：映射
+  /// 指纹变化时旧映射下缓存的第一页作废——里面可能是映射
+  /// 没就绪时的空页，不许再端出来冒充新映射结果。
+  static void clearWorks() => _works.clear();
+
+  /// 只清名单第一页缓存（同上）：映射变化时名单页缓存的
+  /// 第一页一律作废，按新映射重查。
+  static void clearPersons() => _persons.clear();
+
   /// 手动刷新 / 库内容变了时全清，下次进库重查。
   /// 只清缓存，不碰数据库连接与页面状态。
   static void clear() {

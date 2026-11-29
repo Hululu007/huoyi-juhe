@@ -597,13 +597,12 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       );
       return;
     }
-    var online = const <CatalogCategory>[];
-    var offline = false;
-    try {
-      online = await widget.repository.categories(nvkuSourceId);
-    } catch (_) {
-      offline = true;
-    }
+    // 本地先行（2026-11-29 纪律修，照火蚁五条根因①②的定案）：
+    // 原先串行先等在线 who's 目录才算本地分类——真机上在线
+    // 慢/挂时本地分类迟到、当前页不刷；且库没加载成
+    // （loaded=false）时算出的空 local/mains 被无条件写进
+    // 会话缓存、整场翻不回。现在：本地分类与库主分类先算
+    // 先落页，在线目录挪到最后，只喂站点分类行与离线标记。
     final library = WhosLocalLibrary.shared;
     final loaded = await library.ensureLoaded();
     final local = loaded
@@ -618,13 +617,38 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       for (final row in mains)
         CatalogCategory('main:${row.name}', '${row.name} · ${row.count}'),
     ];
-    NvkuEntryCache.putSiteCategories(
-      nvkuSourceId,
-      online,
-      offline: offline || online.isEmpty,
+    // ② 库没加载成时 local/mains 是“还没算出来”不是“没有”，
+    // 不写缓存——下次进页/重载还有机会算对。
+    if (loaded) {
+      NvkuEntryCache.putLocalCategories(_dbStamp, local);
+      NvkuEntryCache.putMainCategories(_dbStamp, mainCats);
+    }
+    if (!mounted) return;
+    _applyCategories(
+      site: siteCached?.items ?? const [],
+      local: local,
+      mains: mainCats,
+      offline: siteCached?.offline ?? false,
     );
-    NvkuEntryCache.putLocalCategories(_dbStamp, local);
-    NvkuEntryCache.putMainCategories(_dbStamp, mainCats);
+    // 在线 who's 目录最后取。
+    var online = const <CatalogCategory>[];
+    var offline = false;
+    var fetchFailed = false;
+    try {
+      online = await widget.repository.categories(nvkuSourceId);
+    } catch (_) {
+      offline = true;
+      fetchFailed = true;
+    }
+    // ② 在线失败/取空不写站点分类缓存：空结果入缓存整场
+    // 就是空分类行；成功且非空才缓存。
+    if (!fetchFailed && online.isNotEmpty) {
+      NvkuEntryCache.putSiteCategories(
+        nvkuSourceId,
+        online,
+        offline: false,
+      );
+    }
     if (!mounted) return;
     _applyCategories(
       site: online,

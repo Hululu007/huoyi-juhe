@@ -47,6 +47,8 @@ class _FakeDb implements ActressDatabase {
     String tag = '',
     String category = '',
     String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   }) {
     listPersonsCalls++;
     return onListPersons();
@@ -59,6 +61,13 @@ class _FakeDb implements ActressDatabase {
     String tag = '',
     String videoTag = '',
   }) async => 0;
+
+  @override
+  Future<List<({String name, int count})>> mainCategoryFacets() async =>
+      const [];
+
+  @override
+  Future<List<({String brand, int count})>> brandFacets() async => const [];
 
   @override
   Future<List<ActressPerson>> allPersonsForRanking({

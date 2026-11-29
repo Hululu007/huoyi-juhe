@@ -239,6 +239,10 @@ class ActressLibraryDbFallback {
           return await _sameCode(query, tables, params);
         case 'magnetCategories':
           return await _magnetCategories(query, tables);
+        case 'categoryFacets':
+          return await _categoryFacets(query, tables);
+        case 'categoryWorks':
+          return await _categoryWorks(query, tables, params);
         case 'magnetWorks':
           return await _magnetWorks(query, tables, params);
         case 'magnetUrls':
@@ -1110,6 +1114,114 @@ class ActressLibraryDbFallback {
   /// - q 非空 = 按番号/标题包含搜索（叠加在范围之上）；
   /// - page/limit 分页同全仓口径。结果带 total（同谓词去重
   ///   计数），页面显示「共 N 部」与判尾页用。
+  /// MissAV 框架映射输入（2026-11-29 自火蚁合并批搬入的凡
+  /// 人桥等价物）：当前库的主分类清单 + 厂牌清单，与
+  /// ActressDatabase 的 mainCategoryFacets/brandFacets 同
+  /// 口径（原生页经桥取数，映射在页内现算、换库重算）。
+  Future<Map<String, dynamic>> _categoryFacets(
+    ActressLibRawQuery query,
+    Set<String> tables,
+  ) async {
+    final mains = <Map<String, dynamic>>[];
+    if (_isSlim) {
+      final rows = await query(
+        "SELECT COALESCE(category, '') AS name, COUNT(*) AS c "
+        'FROM videos GROUP BY 1 ORDER BY c DESC',
+      );
+      for (final row in rows) {
+        mains.add({
+          'name': row['name']?.toString() ?? '',
+          'count': (row['c'] as num?)?.toInt() ?? 0,
+        });
+      }
+    } else if (tables.contains('video_category')) {
+      final rows = await query(
+        "SELECT COALESCE(main_category, '') AS name, COUNT(*) AS c "
+        'FROM video_category GROUP BY 1 ORDER BY c DESC',
+      );
+      for (final row in rows) {
+        mains.add({
+          'name': row['name']?.toString() ?? '',
+          'count': (row['c'] as num?)?.toInt() ?? 0,
+        });
+      }
+    }
+    final brands = <Map<String, dynamic>>[];
+    final brandRows = await query(
+      "SELECT SUBSTR(vod_id, 1, INSTR(vod_id, '-') - 1) AS brand, "
+      'COUNT(*) AS c FROM videos '
+      "WHERE INSTR(vod_id, '-') > 1 "
+      'GROUP BY brand ORDER BY c DESC, brand ASC LIMIT 60',
+    );
+    for (final row in brandRows) {
+      final brand = row['brand']?.toString() ?? '';
+      if (brand.length < 2) continue;
+      brands.add({
+        'brand': brand.toLowerCase(),
+        'count': (row['c'] as num?)?.toInt() ?? 0,
+      });
+    }
+    return {'ok': true, 'mains': mains, 'brands': brands};
+  }
+
+  /// MissAV 框架分类的本地作品段（映射口径）：一组库主分
+  /// 类名（mains）+ 一组厂牌键（brands），主分类命中任一
+  /// 名或番号厂牌命中任一键即归属，两组 OR；谓词与影视库
+  /// listLibraryFilms 的 videoCategories/brands 同语义（含
+  /// 硬线排除）。两组皆空回空列表（本地没有这类作品，页
+  /// 面接在线尾段）。
+  Future<Map<String, dynamic>> _categoryWorks(
+    ActressLibRawQuery query,
+    Set<String> tables,
+    Map<String, dynamic> params,
+  ) async {
+    final mains = <String>[
+      for (final value in (params['mains'] as List? ?? const []))
+        if (value.toString().trim().isNotEmpty) value.toString().trim(),
+    ];
+    final brands = <String>[
+      for (final value in (params['brands'] as List? ?? const []))
+        if (value.toString().trim().isNotEmpty)
+          value.toString().trim().toLowerCase(),
+    ];
+    if (mains.isEmpty && brands.isEmpty) {
+      return {'ok': true, 'items': const []};
+    }
+    final branches = <String>[];
+    final args = <Object?>[..._exclusionArgs];
+    for (final name in mains) {
+      if (_isSlim) {
+        branches.add('(v.category = ?)');
+        args.add(name);
+      } else if (tables.contains('video_category')) {
+        branches.add(
+          '(v.vod_id IN (SELECT vod_id FROM video_category '
+          'WHERE main_category = ?))',
+        );
+        args.add(name);
+      }
+    }
+    if (brands.isNotEmpty) {
+      branches.add(
+        '(${List.filled(brands.length, "v.vod_id LIKE ? ESCAPE '\\\\'").join(' OR ')})',
+      );
+      args.addAll([for (final brand in brands) '${_escapeLike(brand)}-%']);
+    }
+    if (branches.isEmpty) return {'ok': true, 'items': const []};
+    final page = _page(params);
+    final limit = _limit(params);
+    final items = await _videoRows(
+      query,
+      tables,
+      where: '$_exclusionSql AND (${branches.join(' OR ')})',
+      whereArgs: args,
+      orderBy: _latestOrder,
+      limit: limit,
+      offset: (page - 1) * limit,
+    );
+    return {'ok': true, 'items': items};
+  }
+
   Future<Map<String, dynamic>> _magnetWorks(
     ActressLibRawQuery query,
     Set<String> tables,

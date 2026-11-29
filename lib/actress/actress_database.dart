@@ -119,6 +119,11 @@ abstract class ActressDatabase {
   /// 欧美那行）；[videoTag] 是作品标签（video_tag.tag_name）——
   /// 只留有该标签作品的人（2026-11-24 标签筛选）。[category]
   /// 是视频主分类（video_category.main_category）。
+  /// [categoryNames]/[categoryBrands] 是 MissAV 框架映射口径
+  /// （2026-11-29 自火蚁合并批搬入）：映射到的库主分类名集合
+  /// + 厂牌键集合，任一非空时按集合条件筛人（见
+  /// actressCategorySetCondition），与 [tag]/[category] 二选
+  /// 一（调用方不许同时传）。
   Future<List<ActressPerson>> listPersons({
     required ActressSexFilter sex,
     required ActressSort sort,
@@ -128,6 +133,8 @@ abstract class ActressDatabase {
     String tag = '',
     String category = '',
     String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   });
 
   /// 人物总数（与 [listPersons] 同一过滤口径，含 [videoTag]）。
@@ -142,6 +149,17 @@ abstract class ActressDatabase {
   Future<List<ActressPerson>> allPersonsForRanking({
     required ActressSexFilter sex,
   });
+
+  /// 当前库的主分类清单（名 + 作品数，作品数倒序）：MissAV
+  /// 框架映射的主分类输入（分类框架按当前库现算，换库跟着
+  /// 变，不写死分类表）。没有库/没有分类维度时回空。
+  Future<List<({String name, int count})>> mainCategoryFacets() async =>
+      const [];
+
+  /// 当前库的厂牌清单（番号前缀小写 + 作品数，作品数倒
+  /// 序）：MissAV 框架映射的厂牌输入（与主分类清单并列，
+  /// 见 [mainCategoryFacets]）。没有库/没有番号维度时回空。
+  Future<List<({String brand, int count})>> brandFacets() async => const [];
 
   Future<List<ActressWork>> worksForPerson(
     int personId, {
@@ -328,6 +346,98 @@ ActressWork _workFromRow(Map<String, Object?> row) => ActressWork(
   fromCrossSite: (row['from_cross_site'] as num?)?.toInt() == 1,
   category: (row['category'] as String?) ?? '',
 );
+
+/// 伪演员名（不是真人、只是作品归属桶的名字）：「素人」是
+/// 库里按题材归出来的合集名。这类名字照常出现在分类与名
+/// 录里（2026-11-29 用户定版：分类里要有素人、名录不动），
+/// 只是不许进头像轮播类「真人榜」名单（没有真头像）。自
+/// 火蚁合并批搬入，凡人侧目前仅作数据层口径对齐（凡人原
+/// 生页没有女优框轮播构件，名单/分类不引用它）。
+const actressPseudoNames = <String>{'素人'};
+
+/// MissAV 框架筛人的集合条件（2026-11-29 自火蚁合并批搬
+/// 入，按凡人口径适配）：一个 MissAV 分类映射到的库主分类
+/// 名集合 + 厂牌键集合，名下有任一主分类作品、或任一厂牌
+/// 作品（番号 vod_id 以「厂牌-」打头，与影视库厂牌谓词同
+/// 一口径）的人即归属，两组之间 OR。任一组为空就只剩另
+/// 一组；两组都空回 null（调用方按无条件处理，不许拼出
+/// 恒假条件把名单清空）。
+///
+/// 与火蚁实现的一处不同：主分类名走**精确匹配**（COALESCE
+/// (main_category, '') = ?，与本文件既有单值分类条件同一
+/// 口径）。火蚁版对有码/无码走 LIKE 关联，LIKE '%有码%'
+/// 会把未映射命中的「日本有码/中文有码」一并塞进来，与
+/// 「匹配不到不硬塞」的用户令相悖，故凡人按精确匹配。
+(String, List<Object?>)? actressCategorySetCondition(
+  String outerName, {
+  required List<String> mains,
+  required List<String> brands,
+}) {
+  final branches = <String>[];
+  final args = <Object?>[];
+  for (final name in mains) {
+    branches.add(
+      'EXISTS (SELECT 1 FROM video_actress va2 '
+      'JOIN videos v2 ON v2.vod_id = va2.vod_id '
+      'LEFT JOIN video_category vc2 ON vc2.vod_id = va2.vod_id '
+      'JOIN actresses a3 ON a3.cate_id = va2.cate_id '
+      'WHERE a3.name = $outerName '
+      "AND COALESCE(vc2.main_category, '') = ?)",
+    );
+    args.add(name);
+  }
+  final cleanBrands = [
+    for (final brand in brands)
+      if (brand.trim().isNotEmpty) brand.trim().toLowerCase(),
+  ];
+  if (cleanBrands.isNotEmpty) {
+    branches.add(
+      '$outerName IN (SELECT a9.name FROM videos v9 '
+      'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
+      'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
+      'WHERE ${List.filled(cleanBrands.length, 'v9.vod_id LIKE ?').join(' OR ')})',
+    );
+    args.addAll([for (final brand in cleanBrands) '$brand-%']);
+  }
+  if (branches.isEmpty) return null;
+  // 整体加括号：调用方把这条与其它条件 AND 拼接，OR 不括
+  // 起来会被 AND 的优先级拆散。
+  return ('(${branches.join(' OR ')})', args);
+}
+
+/// 同上的 cate_id 口径版（没有 actresses 表的外来库：人物
+/// 就是 video_actress.cate_id 本人）：主分类名走
+/// video_category 关联精确匹配，厂牌走 vod_id 前缀。两组
+/// 都空回 null。
+(String, List<Object?>)? actressCateIdSetCondition(
+  String cateIdExpr, {
+  required List<String> mains,
+  required List<String> brands,
+}) {
+  final branches = <String>[];
+  final args = <Object?>[];
+  for (final name in mains) {
+    branches.add(
+      'EXISTS (SELECT 1 FROM video_actress va2 '
+      'LEFT JOIN video_category vc2 ON vc2.vod_id = va2.vod_id '
+      'WHERE va2.cate_id = $cateIdExpr '
+      "AND COALESCE(vc2.main_category, '') = ?)",
+    );
+    args.add(name);
+  }
+  for (final brand in brands) {
+    final key = brand.trim().toLowerCase();
+    if (key.isEmpty) continue;
+    branches.add(
+      'EXISTS (SELECT 1 FROM video_actress va2 '
+      'JOIN videos v2 ON v2.vod_id = va2.vod_id '
+      'WHERE va2.cate_id = $cateIdExpr AND v2.vod_id LIKE ?)',
+    );
+    args.add('$key-%');
+  }
+  if (branches.isEmpty) return null;
+  return ('(${branches.join(' OR ')})', args);
+}
 
 /// 视频库（女优库.db）行 → 人：localId 用 actresses.rowid，人一律
 /// sex 'female'；worksCount/rosterWorks/exactWorks 都是 LEFT JOIN
@@ -1407,6 +1517,8 @@ class SqfliteActressDatabase implements ActressDatabase {
     String tag = '',
     String category = '',
     String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   }) => retryOnceOnClosedDb(
     () => _listPersonsImpl(
       sex: sex,
@@ -1417,6 +1529,8 @@ class SqfliteActressDatabase implements ActressDatabase {
       tag: tag,
       category: category,
       videoTag: videoTag,
+      categoryNames: categoryNames,
+      categoryBrands: categoryBrands,
     ),
   );
 
@@ -1429,6 +1543,8 @@ class SqfliteActressDatabase implements ActressDatabase {
     String tag = '',
     String category = '',
     String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
@@ -1470,6 +1586,15 @@ class SqfliteActressDatabase implements ActressDatabase {
             'WHERE va2.cate_id = pc.cate_id '
             "AND COALESCE(vc2.main_category, '') = ?)",
           );
+        }
+        final cateSet = actressCateIdSetCondition(
+          'pc.cate_id',
+          mains: categoryNames,
+          brands: categoryBrands,
+        );
+        if (cateSet != null) {
+          args.addAll(cateSet.$2);
+          conditions.add(cateSet.$1);
         }
         if (tag.isNotEmpty) {
           // 2026-11-24 册别筛按视频主分类筛人（guochang 口径）：
@@ -1531,7 +1656,13 @@ class SqfliteActressDatabase implements ActressDatabase {
       //（2026-11-26 只读化，替代 actress_rollup 汇总表路）：同一
       // 个人被拆成两行时按名字合回一人、作品数相加（217+739）。
       // 带筛选时仍走下面的现算 SQL（EXISTS 口径不变）。
-      if (category.isEmpty && tag.isEmpty && !useVideoTag) {
+      // MissAV 框架集合筛选（categoryNames/categoryBrands）也
+      // 是筛选，不许走无过滤的汇总快路。
+      if (category.isEmpty &&
+          tag.isEmpty &&
+          !useVideoTag &&
+          categoryNames.isEmpty &&
+          categoryBrands.isEmpty) {
         if (sort == ActressSort.recentDesc) {
           await _ensureSummaryDates(db);
         }
@@ -1565,6 +1696,34 @@ class SqfliteActressDatabase implements ActressDatabase {
             for (final person in filtered)
               if (names.contains(person.name)) person,
           ];
+        }
+        if (categoryNames.isNotEmpty || categoryBrands.isNotEmpty) {
+          // MissAV 框架集合口径（瘦身）：主分类名读行内
+          // category 列精确匹配、厂牌读 vod_id 前缀，两组
+          // OR 后求人名集（与全库分支同一语义）。
+          final branches = <String>[];
+          final setArgs = <Object?>[];
+          for (final name in categoryNames) {
+            branches.add('v2.category = ?');
+            setArgs.add(name);
+          }
+          for (final brand in categoryBrands) {
+            final key = brand.trim().toLowerCase();
+            if (key.isEmpty) continue;
+            branches.add('v2.vod_id LIKE ?');
+            setArgs.add('$key-%');
+          }
+          if (branches.isNotEmpty) {
+            final names = await _slimPersonNamesWhere(
+              db,
+              '(${branches.join(' OR ')})',
+              setArgs,
+            );
+            filtered = [
+              for (final person in filtered)
+                if (names.contains(person.name)) person,
+            ];
+          }
         }
         if (useVideoTag) {
           final (predicate, predicateArgs) = _slimTagsTextPredicate(
@@ -1629,6 +1788,15 @@ class SqfliteActressDatabase implements ActressDatabase {
           "AND COALESCE(vc2.main_category, '') = ?)",
         );
       }
+      final nameSet = actressCategorySetCondition(
+        'a.name',
+        mains: categoryNames,
+        brands: categoryBrands,
+      );
+      if (nameSet != null) {
+        args.addAll(nameSet.$2);
+        conditions.add(nameSet.$1);
+      }
       if (useVideoTag) {
         // 该人有该标签的作品才留（与分类同一口径：EXISTS 半连接，
         // 不走大 JOIN 逐行回表）。
@@ -1687,9 +1855,28 @@ class SqfliteActressDatabase implements ActressDatabase {
     // 回空，不暗地里回未过滤的列表。
     if (videoTag.isNotEmpty) return const [];
     final args = <Object?>[];
-    final where =
-        '${_sexWhere(sex, args)} AND ${_queryWhere(query, args)} '
-        'AND ${_tagWhere(tag, args)} AND ${_categoryWhere(category, args)}';
+    final sexClause = _sexWhere(sex, args);
+    final queryClause = _queryWhere(query, args);
+    final tagClause = _tagWhere(tag, args);
+    final String categoryClause;
+    if (categoryNames.isNotEmpty) {
+      // MissAV 框架集合口径（旧结构尽力版）：works.category
+      // 命中任一名（精确匹配，与新结构同一口径）即留；厂牌
+      // 键旧结构没有番号维度，不参与。与单值 category 二
+      // 选一（调用方不许同时传，见接口注释）。
+      final branches = <String>[];
+      for (final name in categoryNames) {
+        branches.add('w.category = ?');
+        args.add(name);
+      }
+      categoryClause =
+          'EXISTS (SELECT 1 FROM works w WHERE w.person_id = persons.id '
+          'AND (${branches.join(' OR ')}))';
+    } else {
+      categoryClause = _categoryWhere(category, args);
+    }
+    final where = '$sexClause AND $queryClause AND $tagClause AND '
+        '$categoryClause';
     final rows = await db.query(
       'persons',
       where: where,
@@ -1868,6 +2055,68 @@ class SqfliteActressDatabase implements ActressDatabase {
       args,
     );
     return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<List<({String name, int count})>> mainCategoryFacets() async {
+    try {
+      final db = await _open();
+      if (_slimLibraryMode) {
+        // 瘦身库：分类就是 videos.category 行内列，现算分组
+        //（没有 video_category 表）。
+        final slimRows = await db.rawQuery(
+          "SELECT COALESCE(category, '') AS name, COUNT(*) AS c "
+          'FROM videos GROUP BY 1 ORDER BY c DESC',
+        );
+        return [
+          for (final row in slimRows)
+            (
+              name: row['name']?.toString() ?? '',
+              count: (row['c'] as num?)?.toInt() ?? 0,
+            ),
+        ];
+      }
+      final rows = await db.rawQuery(
+        "SELECT COALESCE(main_category, '') AS name, COUNT(*) AS c "
+        'FROM video_category GROUP BY 1 ORDER BY c DESC',
+      );
+      return [
+        for (final row in rows)
+          (
+            name: row['name']?.toString() ?? '',
+            count: (row['c'] as num?)?.toInt() ?? 0,
+          ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 厂牌清单（番号前缀分组计数）：名单页 MissAV 映射的厂
+  /// 牌输入——只给主分类清单时，厂牌类分类（GANA/FC2…）
+  /// 在名单页永远映射不到、筛人必空。瘦身库同样有
+  /// vod_id，同一口径适用；没有 videos 表的库回空。
+  @override
+  Future<List<({String brand, int count})>> brandFacets() async {
+    try {
+      final db = await _open();
+      final rows = await db.rawQuery(
+        "SELECT SUBSTR(vod_id, 1, INSTR(vod_id, '-') - 1) AS brand, "
+        'COUNT(*) AS c FROM videos '
+        "WHERE INSTR(vod_id, '-') > 1 "
+        'GROUP BY brand ORDER BY c DESC, brand ASC LIMIT 60',
+      );
+      return [
+        for (final row in rows)
+          if ((row['brand']?.toString() ?? '').length >= 2)
+            (
+              brand: row['brand'].toString().toLowerCase(),
+              count: (row['c'] as num?)?.toInt() ?? 0,
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
   }
 
   @override
@@ -2584,6 +2833,40 @@ class MemoryActressDatabase implements ActressDatabase {
       .toList();
 
   @override
+  Future<List<({String name, int count})>> mainCategoryFacets() async {
+    final counts = <String, int>{};
+    for (final work in _works.values) {
+      final name = work.category.trim();
+      if (name.isEmpty) continue;
+      counts[name] = (counts[name] ?? 0) + 1;
+    }
+    final out = [
+      for (final entry in counts.entries)
+        (name: entry.key, count: entry.value),
+    ]..sort((a, b) => b.count.compareTo(a.count));
+    return out;
+  }
+
+  /// 内存库的厂牌清单：名下作品番号前缀分组计数（与 SQL
+  /// 版同一口径）。
+  @override
+  Future<List<({String brand, int count})>> brandFacets() async {
+    final counts = <String, int>{};
+    for (final work in _works.values) {
+      final code = work.codeDisplay.trim().toLowerCase();
+      final dash = code.indexOf('-');
+      if (dash < 2) continue;
+      final brand = code.substring(0, dash);
+      counts[brand] = (counts[brand] ?? 0) + 1;
+    }
+    final out = [
+      for (final entry in counts.entries)
+        (brand: entry.key, count: entry.value),
+    ]..sort((a, b) => b.count.compareTo(a.count));
+    return out;
+  }
+
+  @override
   Future<List<ActressPerson>> listPersons({
     required ActressSexFilter sex,
     required ActressSort sort,
@@ -2593,13 +2876,38 @@ class MemoryActressDatabase implements ActressDatabase {
     String tag = '',
     String category = '',
     String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   }) async {
-    final filtered = _filtered(
+    var filtered = _filtered(
       sex: sex,
       query: query,
       tag: tag,
       category: category,
-    ).where(
+    );
+    if (categoryNames.isNotEmpty || categoryBrands.isNotEmpty) {
+      // MissAV 框架集合口径（内存版）：名下作品的主分类命
+      // 中任一名（精确匹配，与 SQL 版同一语义）或番号厂牌
+      // 命中任一键即留。
+      final brandKeys = {
+        for (final brand in categoryBrands)
+          if (brand.trim().isNotEmpty) brand.trim().toLowerCase(),
+      };
+      filtered = filtered
+          .where(
+            (person) => _works.values.any((work) {
+              if (work.personId != person.localId) return false;
+              if (categoryNames.contains(work.category)) return true;
+              if (brandKeys.isEmpty) return false;
+              final code = work.codeDisplay.trim().toLowerCase();
+              final dash = code.indexOf('-');
+              final brand = dash > 0 ? code.substring(0, dash) : code;
+              return brandKeys.contains(brand);
+            }),
+          )
+          .toList();
+    }
+    filtered = filtered.where(
       // 作品标签：只留有该标签作品的人（与严格库 video_tag
       // EXISTS 同一口径）。
       (person) =>

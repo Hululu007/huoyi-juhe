@@ -40,7 +40,9 @@ class _FakeDb {
     List<Object?>? args,
   ]) async {
     if (sql.contains('sqlite_master')) {
-      return [for (final t in tables) {'name': t}];
+      return [
+        for (final t in tables) {'name': t},
+      ];
     }
     if (sql.contains('FROM video_ranking')) {
       return [_videoRow('rank-001')];
@@ -96,7 +98,10 @@ class _FakeRepository extends AppRepository {
   Future<List<CatalogCategory>> categories(
     String source, {
     bool force = false,
-  }) async => const [CatalogCategory('all', '全部'), CatalogCategory('new', '最新')];
+  }) async => const [
+    CatalogCategory('all', '全部'),
+    CatalogCategory('new', '最新'),
+  ];
 
   @override
   Future<CatalogPage> catalog(
@@ -174,10 +179,7 @@ Future<void> _settleReal(WidgetTester tester) async {
 
 /// 123AV / PH 的 Dart 直连假取数：按域名回一段能解析出 1 张
 /// 卡的页面（结构照两站真页），不碰真网络。
-Future<String> _fakeOnlineFetch(
-  String url,
-  Map<String, String> headers,
-) async {
+Future<String> _fakeOnlineFetch(String url, Map<String, String> headers) async {
   final text = url;
   if (text.contains('123av.com')) {
     return '''
@@ -229,10 +231,7 @@ void main() {
     expect(find.byKey(const ValueKey('native-source-whos')), findsNothing);
     expect(find.text("who's"), findsNothing);
     expect(find.byKey(const ValueKey('native-source-123av')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('native-source-pornhub')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('native-source-pornhub')), findsOneWidget);
     // 在线段（123AV/PH/MissAV/潮流/18AV＋2026-11-27 桥接
     // 批平铺的 110 个桥接站）都带未验标；桥接段在横滑源条
     // 尾段、懒建数量随布局变，断言至少五段在位。段集合与
@@ -247,12 +246,29 @@ void main() {
     );
     expect(barRect.bottom <= searchRect.top, isTrue);
     expect(barRect.top < 120, isTrue);
-    // 本地一级页签四维齐全。
+    // 本地一级页签三维：2026-11-29 MissAV 合并批删独立
+    // 「标签」页签（用户令），只剩最新/排行榜/演员。
     expect(find.text('最新'), findsOneWidget);
     expect(find.text('排行榜'), findsOneWidget);
     expect(find.text('演员'), findsOneWidget);
-    expect(find.text('标签'), findsOneWidget);
-    // 厂牌二级条有 FC2。
+    expect(find.text('标签'), findsNothing);
+    // 二级行换成 MissAV 分类框架（34 项原序、无计数）：
+    // 无码流出胶囊在位，中的是框架不是旧厂牌条。框架行是
+    // 横滑懒建列表，FC2 在屏外、滚到才建，先滚再断言。
+    expect(
+      find.byKey(const ValueKey('native-missav-uncensored-leak')),
+      findsOneWidget,
+    );
+    expect(find.text('无码流出'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('native-missav-fc2')),
+      200,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('native-missav-row')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await _settle(tester);
     expect(find.text('FC2'), findsOneWidget);
   });
 
@@ -386,13 +402,16 @@ void main() {
   testWidgets('库层抛英文异常时界面只出中文人话、不露原文', (tester) async {
     final throwing = ActressLibraryDbFallback(
       pathResolver: () async => '/fake/女优库.db',
-      opener: (path) async => (
-        String sql, [
-        List<Object?>? args,
-      ]) async => throw StateError('Bad state: 详情为空'),
+      opener: (path) async =>
+          (String sql, [List<Object?>? args]) async =>
+              throw StateError('Bad state: 详情为空'),
     );
     await tester.pumpWidget(app(fallback: throwing));
-    await _settle(tester);
+    // 2026-11-29 MissAV 批后：进页并发多了一路映射现算
+    // （categoryFacets），失败路径的定点日志是真文件 IO，
+    // 假时钟定步等不到整链落定，改用真时间等待（同本文件
+    // 详情页链的口径）。
+    await _settleReal(tester);
     expect(find.textContaining('Bad state'), findsNothing);
     expect(find.textContaining('本地女优库不可用'), findsOneWidget);
   });

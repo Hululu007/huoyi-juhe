@@ -378,6 +378,7 @@ class WhosLocalLibrary {
     required String category,
     required String query,
     required String videoCategory,
+    List<String> brands = const [],
     required int page,
     required int pageSize,
   }) {
@@ -387,6 +388,31 @@ class WhosLocalLibrary {
       return const [];
     }
     final offset = (page - 1) * pageSize;
+    final brandKeys = {
+      for (final key in brands)
+        if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+    };
+    if (brandKeys.isNotEmpty) {
+      // MissAV 框架映射的资产模式口径：资产索引没有主分类
+      // 数据，只按厂牌键在全量视频里筛（与 JSON 模式同口径）。
+      var rows = [
+        for (final video in index.allVideos)
+          if (brandKeys.contains(WhosLocalWork.brandOfCode(video.code)))
+            video,
+      ];
+      final q = query.trim().toLowerCase();
+      if (q.isNotEmpty) {
+        rows = [
+          for (final video in rows)
+            if (video.code.toLowerCase().contains(q) ||
+                video.title.toLowerCase().contains(q))
+              video,
+        ];
+      }
+      if (offset >= rows.length) return const [];
+      final end = (offset + pageSize).clamp(0, rows.length);
+      return [for (final video in rows.sublist(offset, end)) _assetWork(video)];
+    }
     if (category.startsWith(whosLocalBrandPrefix)) {
       final brand = category
           .substring(whosLocalBrandPrefix.length)
@@ -441,10 +467,17 @@ class WhosLocalLibrary {
   /// 取一页（异步版）：数据库模式按页查库，JSON 模式走内存同步取。
   /// 同步版 page() 只服务 JSON 模式（测试与旧调用方），数据库模式
   /// 下它回空——调用方一律用这个。
+  /// [videoCategories]/[brands] 是 MissAV 框架映射口径
+  /// （2026-11-29 自火蚁合并批搬入）：一组库主分类名 + 一
+  /// 组厂牌键，命中任一即归属（数据库模式走影视库的同名
+  /// 参数；JSON/资产模式没有主分类数据，只能按厂牌在内存
+  /// 里筛，主分类组忽略）。
   Future<List<WhosLocalWork>> pageAsync({
     String category = '',
     String query = '',
     String videoCategory = '',
+    List<String> videoCategories = const [],
+    List<String> brands = const [],
     int page = 1,
     int pageSize = 24,
   }) async {
@@ -455,6 +488,7 @@ class WhosLocalLibrary {
           category: category,
           query: query,
           videoCategory: videoCategory,
+          brands: brands,
           page: page,
           pageSize: pageSize,
         );
@@ -463,6 +497,7 @@ class WhosLocalLibrary {
       return this.page(
         category: category,
         query: query,
+        brands: brands,
         page: page,
         pageSize: pageSize,
       );
@@ -479,6 +514,8 @@ class WhosLocalLibrary {
       brand: brand,
       query: query,
       videoCategory: videoCategory,
+      videoCategories: videoCategories,
+      brands: brands,
       offset: (page - 1) * pageSize,
       limit: pageSize,
     );
@@ -490,14 +527,26 @@ class WhosLocalLibrary {
     String category = '',
     String query = '',
     String videoCategory = '',
+    List<String> videoCategories = const [],
+    List<String> brands = const [],
   }) async {
     final db = _dbService;
     if (db == null) {
       if (_assetIndex != null) {
         if (videoCategory.isNotEmpty && videoCategory != '日本AV') return 0;
+        if (brands.isNotEmpty) {
+          return _assetPage(
+            category: category,
+            query: query,
+            videoCategory: videoCategory,
+            brands: brands,
+            page: 1,
+            pageSize: 1 << 30,
+          ).length;
+        }
         return _assetCount(category: category, query: query);
       }
-      return countFor(category: category, query: query);
+      return countFor(category: category, query: query, brands: brands);
     }
     var brand = '';
     if (category.startsWith(whosLocalBrandPrefix)) {
@@ -510,6 +559,8 @@ class WhosLocalLibrary {
       brand: brand,
       query: query,
       videoCategory: videoCategory,
+      videoCategories: videoCategories,
+      brands: brands,
     );
   }
 
@@ -785,25 +836,35 @@ class WhosLocalLibrary {
 
   /// 分类里有多少条（不含分页）。category 支持
   /// `new` / `rank` / `brand:<前缀>` / 空（= 全部）。
-  int countFor({String category = '', String query = ''}) =>
-      _match(category: category, query: query).length;
+  int countFor({
+    String category = '',
+    String query = '',
+    List<String> brands = const [],
+  }) => _match(category: category, query: query, brands: brands).length;
 
-  /// 取一页。page 从 1 开始。
+  /// 取一页。page 从 1 开始。[brands] 非空时按厂牌键集合
+  /// 在内存里筛（MissAV 框架映射的 JSON 模式口径，见
+  /// [pageAsync]）。
   List<WhosLocalWork> page({
     String category = '',
     String query = '',
+    List<String> brands = const [],
     int page = 1,
     int pageSize = 24,
   }) {
     if (page < 1 || pageSize <= 0) return const [];
-    final rows = _match(category: category, query: query);
+    final rows = _match(category: category, query: query, brands: brands);
     final start = (page - 1) * pageSize;
     if (start >= rows.length) return const [];
     final end = start + pageSize > rows.length ? rows.length : start + pageSize;
     return rows.sublist(start, end);
   }
 
-  List<WhosLocalWork> _match({String category = '', String query = ''}) {
+  List<WhosLocalWork> _match({
+    String category = '',
+    String query = '',
+    List<String> brands = const [],
+  }) {
     var rows = _all;
     if (category.startsWith(whosLocalBrandPrefix)) {
       final brand = category
@@ -811,6 +872,15 @@ class WhosLocalLibrary {
           .trim()
           .toLowerCase();
       rows = _brands[brand] ?? const <WhosLocalWork>[];
+    }
+    final brandKeys = {
+      for (final key in brands)
+        if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+    };
+    if (brandKeys.isNotEmpty) {
+      rows = rows
+          .where((work) => brandKeys.contains(work.brand.toLowerCase()))
+          .toList(growable: false);
     }
     final keyword = query.trim().toLowerCase();
     if (keyword.isEmpty) return rows;

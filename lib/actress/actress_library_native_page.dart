@@ -8,9 +8,14 @@
 // 三个源（2026-11-27 用户令：演员库模块删除 who's 在线源）：
 // - 女优库（本地，默认）：走 ActressLibraryDbFallback 的只读
 //   查询 ops（list / search / works / actresses / tags /
-//   detail），分类照 whos 官方五维（最新 / 排行榜 / 演员 /
-//   标签 + 20 厂牌二级条）；查询层已整体排除硬线类型，本页
-//   不另设口子、不直查数据库表。
+//   detail / categoryFacets / categoryWorks）。2026-11-29
+//   MissAV 合并批（自火蚁搬入，用户令双边一致）：作品流分
+//   类改 MissAV 站点分类为唯一框架——库内分类经名称模糊
+//   映射归进框架（missav_categories.dart），本地作品段在
+//   前、MissAV 在线段按同分类接后、番号去重；原 whos 五
+//   维（最新/排行榜/演员/标签+厂牌条）撤下，「标签」独立
+//   入口按令删除。查询层已整体排除硬线类型，本页不另设
+//   口子、不直查数据库表。
 // - 123AV（'123av'）、PH（'pornhub'）：2026-11-27 起走 Dart
 //   直连新链（actress_online_sources.dart，照魔蚁侧修正版逐
 //   项对齐：123AV 内联 player JSON 取址 + /stream 换流、PH
@@ -41,7 +46,8 @@ import 'actress_ios_import.dart';
 import 'actress_library_db.dart';
 import 'actress_list_page.dart';
 import 'actress_magnet_state.dart';
-import 'actress_models.dart' show actressNameKey;
+import 'actress_models.dart' show actressNameKey, normalizeAvCode;
+import 'missav_categories.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
 import 'actress_nvku_page.dart';
@@ -52,8 +58,11 @@ import 'actress_py_lines.dart';
 import 'actress_site_bridge.dart';
 import 'actress_work_detail_page.dart';
 
-/// 本地源一级页签（照 whos 官方五维的前四维，厂牌是二级条）。
-const _localTabs = ['最新', '排行榜', '演员', '标签'];
+/// 本地源一级页签（2026-11-29 MissAV 合并批搬入后）：最新
+/// （作品流，二级条是 MissAV 分类框架）/ 排行榜 / 演员。
+/// 原「标签」页签按用户令撤除（独立标签入口整维删除；详
+/// 情页标签片与按标签下钻不动，与火蚁同口径）。
+const _localTabs = ['最新', '排行榜', '演员'];
 
 /// 磁力三态徽标配色（照魔蚁口径）：网盘可播绿 / 离线中橙 /
 /// 未下载灰。
@@ -62,33 +71,6 @@ Color _magnetStateColor(MagnetDriveState state) => switch (state) {
   MagnetDriveState.offlineRunning => const Color(0xFFE8A33D),
   MagnetDriveState.notDownloaded => const Color(0xFF9E9E9E),
 };
-
-/// 最新页签下的二级厂牌条：全部 + 20 厂牌（展示名，检索前缀）。
-/// 前缀口径照 whos 官方分类与库映射文档（SIRO 的前缀就是 sir、
-/// STARS 是 sta，照实写、不猜）。
-const _brands = <(String, String)>[
-  ('全部', ''),
-  ('FC2', 'fc2ppv'),
-  ('SDAM', 'sdam'),
-  ('SSIS', 'ssis'),
-  ('IPZZ', 'ipzz'),
-  ('IPZ', 'ipz'),
-  ('IPX', 'ipx'),
-  ('MIDV', 'midv'),
-  ('MIDE', 'mide'),
-  ('MIAA', 'miaa'),
-  ('SONE', 'sone'),
-  ('SOE', 'soe'),
-  ('SIRO', 'sir'),
-  ('CNT', 'cnt'),
-  ('STARS', 'sta'),
-  ('PRTD', 'prtd'),
-  ('HNTD', 'hntd'),
-  ('CJVR', 'cjvr'),
-  ('DSVR', 'dsvr'),
-  ('VVVD', 'vvvd'),
-  ('JUQ', 'juq'),
-];
 
 /// 在线源页签顺序（与统一搜索分段顺序一致）：123AV / PH
 /// 走 Dart 直连，MissAV / 潮流走 py 桥，18AV 走 Dart 直连
@@ -199,15 +181,43 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
 
   // ---- 本地源浏览态 ----
   var _localTab = 0;
-  var _brand = '';
   var _localItems = <Map<String, dynamic>>[];
   var _localActresses = <Map<String, dynamic>>[];
-  var _localTags = <Map<String, dynamic>>[];
   var _localPage = 1;
   var _localHasMore = false;
   var _localLoading = false;
   var _localLoaded = false;
   String? _localError;
+
+  // ---- MissAV 分类框架（本地源作品流，2026-11-29 搬入） ----
+  /// 当前选中的 MissAV 分类 tid（分类行只出框架，见
+  /// missav_categories.dart）；默认「新作上市」（与火蚁主
+  /// 页默认同一落点）。
+  var _missavTid = 'release';
+
+  /// 当前库分类 → MissAV 框架的映射（经桥 categoryFacets
+  /// 取主分类/厂牌清单现算，换库重算）：点开一个 MissAV
+  /// 分类时，本地主体就是映射到该类的库作品。
+  var _mapping = const MissavMapping(
+    mainsByTid: {},
+    brandsByTid: {},
+    unmatchedMains: [],
+    unmatchedBrands: [],
+  );
+  var _mappingReady = false;
+  var _mappingLoading = false;
+
+  /// 合并流状态：本地段翻完（单页不满一页）才轮到 MissAV
+  /// 在线尾段；[_tailCards] 是已接上的尾段卡（与 _localItems
+  /// 同网格出，点卡走 MissAV 源详情）；[_shownCodes] 是已
+  /// 摆出作品的归一番号集合，两段都按它去重。随每次 reset
+  /// （换分类/换页签/刷新）清零。
+  var _localSegDone = false;
+  var _tailCards = <OnlineVideoCard>[];
+  var _tailPage = 1;
+  var _tailDone = false;
+  var _tailFetching = false;
+  final _shownCodes = <String>{};
 
   /// 作品下钻（点演员行 / 标签 chip 后）：非空时内容区改出 works
   /// 网格，顶部带回退 chip。两者只会有一个非空。
@@ -305,6 +315,9 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     }
     unawaited(_loadLocal(reset: true));
     unawaited(_loadMagnetCategories());
+    // MissAV 映射随后就到（只依赖本地库清单，不等任何在线
+    // 取数）：默认分类是时间轴类、不靠映射，作品首屏不等它。
+    unawaited(_loadMissavMapping());
     unawaited(_refreshFallbackFlag());
     final searchQuery = widget.initialSearchQuery?.trim() ?? '';
     if (searchQuery.isNotEmpty) {
@@ -347,13 +360,269 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     }
   }
 
+  /// MissAV 映射加载：经桥取当前库的主分类/厂牌清单现算映
+  /// 射（本地先行纪律：只依赖本地库，不等在线目录）。映射
+  /// 指纹变化（首次就绪/换库/兜底接管）时，当前停在映射驱
+  /// 动的分类（非时间轴/非热门）就自愈重刷——此前映射迟到
+  /// 只换映射不重查，用户停在分类上看的是没就绪时的空列表
+  ///（火蚁真机定案，凡人同型预防）。读不到清单时
+  /// _mappingReady 保持假，下次点分类再试（失败不冒充就绪）。
+  Future<void> _loadMissavMapping() async {
+    if (_mappingLoading) return;
+    _mappingLoading = true;
+    try {
+      final result = await _fallback
+          .handle({'op': 'categoryFacets'})
+          .timeout(_loadTimeout);
+      if (!mounted || result['ok'] != true) return;
+      final mains = <({String name, int count})>[
+        for (final row in (result['mains'] as List? ?? const []))
+          if (row is Map)
+            (
+              name: (row['name'] ?? '').toString(),
+              count: (row['count'] as num?)?.toInt() ?? 0,
+            ),
+      ];
+      final brands = <({String brand, int count})>[
+        for (final row in (result['brands'] as List? ?? const []))
+          if (row is Map)
+            (
+              brand: (row['brand'] ?? '').toString(),
+              count: (row['count'] as num?)?.toInt() ?? 0,
+            ),
+      ];
+      final newMapping = buildMissavMapping(mains: mains, brands: brands);
+      final ready = mains.isNotEmpty || brands.isNotEmpty;
+      final changed = newMapping.signature != _mapping.signature;
+      setState(() {
+        _mapping = newMapping;
+        _mappingReady = ready;
+      });
+      if (!changed) return;
+      final tid = _missavTid;
+      if (_sourceIndex == 0 &&
+          _localTab == 0 &&
+          !_inWorks &&
+          !_inMagnet &&
+          !kMissavTimeTids.contains(tid) &&
+          !kMissavHotTids.contains(tid)) {
+        unawaited(_loadLocal(reset: true));
+      }
+    } catch (_) {
+      // 映射只是分类输入，读不到就留未就绪、不挡作品流。
+    } finally {
+      _mappingLoading = false;
+    }
+  }
+
+  /// 点 MissAV 分类：同类再点原是空转；但映射还没就绪时列
+  /// 表是按空映射出的，借这次点按重试读映射（没就绪态的自
+  /// 愈机会，别空转掉，与火蚁名单页同口径）。
+  void _pickMissavCategory(String tid) {
+    if (_missavTid == tid) {
+      if (!_mappingReady) unawaited(_loadMissavMapping());
+      return;
+    }
+    setState(() => _missavTid = tid);
+    unawaited(_loadLocal(reset: true));
+  }
+
+  /// 当前分类要不要挂 MissAV 在线尾段：索引型分类（女优一
+  /// 览/女优排行/类型/发行商）站内是索引页、没有在线作品
+  /// 段，不挂（与火蚁 kMissavIndexTids 同口径）。
+  bool get _tailEligible => !kMissavIndexTids.contains(_missavTid);
+
+  /// 尾段卡的归一番号键（详情地址尾段 slug → 归一键；提不
+  /// 出番号回空，调用方按「不去重、保留出卡」处理，与火蚁
+  /// _isShown 对无番号条目回 false 同口径）。
+  String _tailCardCodeKey(OnlineVideoCard card) {
+    var slug = card.pageUrl.trim();
+    final cut = slug.lastIndexOf('/');
+    if (cut >= 0) slug = slug.substring(cut + 1);
+    if (slug.isEmpty) return '';
+    return normalizeAvCode(slug);
+  }
+
+  void _registerShownCode(String raw) {
+    if (raw.isEmpty) return;
+    final key = normalizeAvCode(raw);
+    if (key.isNotEmpty) _shownCodes.add(key);
+  }
+
+  /// 本地源作品流（最新页签）的合并取数：本地段在前（时
+  /// 间轴类走库内总流、热门类走本地排行榜、其余分类走映
+  /// 射集合），本地段翻完接 MissAV 在线尾段（番号去重、
+  /// 失败按取空收尾不挡本地主体）。状态落点与 _loadLocal
+  /// 的其余分支共用（_localItems/_localPage/_localHasMore）。
+  Future<void> _loadCategoryWorks({
+    required int generation,
+    required bool reset,
+    required bool more,
+  }) async {
+    try {
+      if (reset) {
+        _localSegDone = false;
+        _tailCards = const [];
+        _tailPage = 1;
+        _tailDone = false;
+        _shownCodes.clear();
+        _localPage = 1;
+      }
+      if (more && _localSegDone) {
+        await _appendTailBatch(generation);
+        return;
+      }
+      final tid = _missavTid;
+      final isTime = kMissavTimeTids.contains(tid);
+      final isHot = kMissavHotTids.contains(tid);
+      final page = more ? _localPage + 1 : 1;
+      Map<String, dynamic> result;
+      if (isTime) {
+        result = await _fallback
+            .handle({'op': 'list', 'kind': 'latest', 'page': page})
+            .timeout(_loadTimeout);
+      } else if (isHot) {
+        result = await _fallback
+            .handle({'op': 'list', 'kind': 'rank'})
+            .timeout(_loadTimeout);
+      } else {
+        if (!_mappingReady) await _loadMissavMapping();
+        if (!mounted || generation != _generation) return;
+        final mains = _mapping.mainsFor(tid);
+        final brands = _mapping.brandsFor(tid);
+        if (mains.isEmpty && brands.isEmpty) {
+          // 本地没有这类作品：本地段直接算尽，尾段接上。
+          result = const {'ok': true, 'items': []};
+        } else {
+          result = await _fallback
+              .handle({
+                'op': 'categoryWorks',
+                'mains': mains,
+                'brands': brands,
+                'page': page,
+              })
+              .timeout(_loadTimeout);
+        }
+      }
+      if (!mounted || generation != _generation) return;
+      if (result['ok'] != true) {
+        setState(() {
+          _localLoading = false;
+          _localLoaded = true;
+          _localError = actressDbErrorText(
+            result['error'],
+            fallback: '本地女优库不可用',
+          );
+        });
+        return;
+      }
+      final rows = [
+        for (final row in (result['items'] as List? ?? const []))
+          Map<String, dynamic>.from(row as Map),
+      ];
+      final segDone = isHot || rows.length < 24;
+      setState(() {
+        _localLoading = false;
+        _localLoaded = true;
+        _localError = null;
+        _localItems = more ? [..._localItems, ...rows] : rows;
+        _localPage = page;
+        _localSegDone = segDone;
+        for (final row in rows) {
+          _registerShownCode((row['vodId'] ?? '').toString());
+        }
+        _localHasMore = !segDone || (_tailEligible && !_tailDone);
+      });
+      if (rows.isNotEmpty) unawaited(_resolveMagnetBadges(rows));
+      // 本地段已尽且首屏不足一页：立刻接尾段把首屏填上
+      //（不等用户滚动，与火蚁主流翻完接尾段同口径）。
+      if (segDone &&
+          _tailEligible &&
+          !_tailDone &&
+          _localItems.length + _tailCards.length < 24) {
+        await _appendTailBatch(generation);
+      }
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _localLoading = false;
+        _localLoaded = true;
+        _localError = actressErrorText(error, fallback: '本地女优库加载失败，点按重试');
+      });
+    }
+  }
+
+  /// MissAV 在线尾段取下一批：按番号去重，整页都是已摆番
+  /// 号时继续翻下一页（一次最多试 4 页防空转）；取数失败
+  /// 按本段取空收尾（_tailDone），不抛错、不挡本地主体。
+  Future<void> _appendTailBatch(int generation) async {
+    if (_tailDone || _tailFetching || !_tailEligible) return;
+    _tailFetching = true;
+    try {
+      var attempts = 0;
+      List<OnlineVideoCard>? fresh;
+      while (attempts < 4) {
+        attempts++;
+        List<OnlineVideoCard> cards;
+        try {
+          cards = await _pyBridge.browseCards(
+            siteId: ActressPyBridge.missavSiteId,
+            category: _missavTid,
+            query: '',
+            page: _tailPage,
+          );
+        } catch (_) {
+          _tailDone = true;
+          break;
+        }
+        if (cards.isEmpty) {
+          _tailDone = true;
+          break;
+        }
+        _tailPage++;
+        final kept = <OnlineVideoCard>[];
+        for (final card in cards) {
+          final key = _tailCardCodeKey(card);
+          if (key.isNotEmpty && _shownCodes.contains(key)) continue;
+          if (key.isNotEmpty) _shownCodes.add(key);
+          kept.add(card);
+        }
+        if (kept.isNotEmpty) {
+          fresh = kept;
+          break;
+        }
+      }
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _localLoading = false;
+        _localLoaded = true;
+        if (fresh != null) _tailCards = [..._tailCards, ...fresh];
+        _localHasMore = !_tailDone;
+      });
+    } finally {
+      _tailFetching = false;
+    }
+  }
+
+  /// 分类空态说明（与火蚁 _emptyCategoryNote 同文案口径）：
+  /// 本地有这个分类的作品但没取出来、与本地没有且在线也
+  /// 没取到，是两种不同的空，不许只剩一句「暂时没有」让
+  /// 人分不清是库里真没有还是取数坏了。重试会连映射一起
+  /// 重算（_loadLocal 的分类支路在映射未就绪时先补映射）。
+  String _emptyCategoryNote() {
+    final category = missavCategoryOf(_missavTid);
+    if (category == null) return '暂时取不到作品，可以点重试再试一次';
+    final hasLocal = _mapping.hasLocal(category.tid);
+    return hasLocal
+        ? '本地库里有这个分类的作品，但这次没取出来，可以点重试再试一次'
+        : '本地库里没有「${category.name}」的作品，在线也暂时没取到，可以点重试再试一次';
+  }
+
   /// 卡片三态徽标合成：本页新作品先批量取磁力地址（查询层
   /// 一次查），再用解析器快照一次合成（任务列表 + 已提交表
   /// 各取一次），不逐卡查网盘。没有磁力地址的作品不算、不
   /// 显示徽标；解析失败保持无徽标，不拖垮列表。
-  Future<void> _resolveMagnetBadges(
-    List<Map<String, dynamic>> rows,
-  ) async {
+  Future<void> _resolveMagnetBadges(List<Map<String, dynamic>> rows) async {
     final targets = <String>[];
     final codeByVodId = <String, String>{};
     for (final row in rows) {
@@ -378,17 +647,14 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
           if (entry.value is List && (entry.value as List).isNotEmpty)
             MagnetWorkRef(
               vodId: entry.key.toString(),
-              code:
-                  codeByVodId[entry.key.toString()] ??
-                  entry.key.toString(),
+              code: codeByVodId[entry.key.toString()] ?? entry.key.toString(),
               magnetUrls: [
                 for (final url in entry.value as List) url.toString(),
               ],
             ),
       ];
       if (refs.isEmpty) return;
-      final resolver =
-          widget.magnetStateResolver ?? MagnetDriveStateResolver();
+      final resolver = widget.magnetStateResolver ?? MagnetDriveStateResolver();
       final states = await resolver.snapshotForWorks(refs);
       if (!mounted || states.isEmpty) return;
       setState(() => _magnetStates.addAll(states));
@@ -425,8 +691,9 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
   /// 页面退出 cancel 即停，不阻塞切换。
   final _preheatHandle = ActressAvatarPreheatHandle();
   var _preheatQueued = false;
-  late final ActressAvatarBytesFetcher _avatarFetcher =
-      javdbAvatarBytesFetcher(JavdbApiClient());
+  late final ActressAvatarBytesFetcher _avatarFetcher = javdbAvatarBytesFetcher(
+    JavdbApiClient(),
+  );
 
   /// 演员列表加载后后台预热：合并行里没头像地址的演员按作
   /// 品数从高到低排队去 JavDB 补、落本地缓存（策略见
@@ -457,8 +724,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
 
   // ================= 本地源 =================
 
-  bool get _inWorks =>
-      _worksActress != null || _worksTag != null;
+  bool get _inWorks => _worksActress != null || _worksTag != null;
 
   /// 本地一页数据：按当前页签/下钻组 op。排行榜单页 50 条不分页；
   /// 其余带 page，返回不足一整页（24）即没有下一页。
@@ -473,6 +739,16 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     });
     try {
       Map<String, dynamic> result;
+      if (_localTab == 0 && !_inWorks && !_inMagnet) {
+        // 最新页签 = MissAV 框架作品流（本地段 + MissAV 尾
+        // 段合并），自有取数与状态落点（见 _loadCategoryWorks）。
+        await _loadCategoryWorks(
+          generation: generation,
+          reset: reset,
+          more: more,
+        );
+        return;
+      }
       if (_inWorks) {
         result = await _fallback
             .handle({
@@ -502,16 +778,11 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
               if (_actressNameQuery.isNotEmpty) 'q': _actressNameQuery,
             })
             .timeout(_loadTimeout);
-      } else if (_localTab == 3) {
-        result = await _fallback.handle({'op': 'tags'}).timeout(_loadTimeout);
       } else {
+        // 到不了这里（页签只有 0/1/2，0 已在上方分流）；保
+        // 底按最新总流取数，不留空分支。
         result = await _fallback
-            .handle({
-              'op': 'list',
-              'kind': 'latest',
-              if (_brand.isNotEmpty) 'q': _brand,
-              'page': page,
-            })
+            .handle({'op': 'list', 'kind': 'latest', 'page': page})
             .timeout(_loadTimeout);
       }
       if (!mounted || generation != _generation) return;
@@ -531,13 +802,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
         _localLoading = false;
         _localLoaded = true;
         _localError = null;
-        if (_localTab == 3 && !_inWorks && !_inMagnet) {
-          _localTags = [
-            for (final row in (result['tags'] as List? ?? const []))
-              Map<String, dynamic>.from(row as Map),
-          ];
-          _localHasMore = false;
-        } else if (_localTab == 2 && !_inWorks && !_inMagnet) {
+        if (_localTab == 2 && !_inWorks && !_inMagnet) {
           final rows = [
             for (final row in (result['actresses'] as List? ?? const []))
               Map<String, dynamic>.from(row as Map),
@@ -572,10 +837,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       setState(() {
         _localLoading = false;
         _localLoaded = true;
-        _localError = actressErrorText(
-          error,
-          fallback: '本地女优库加载失败，点按重试',
-        );
+        _localError = actressErrorText(error, fallback: '本地女优库加载失败，点按重试');
       });
     }
   }
@@ -588,12 +850,6 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       _worksTag = null;
       _magnetCategory = null;
     });
-    unawaited(_loadLocal(reset: true));
-  }
-
-  void _pickBrand(String prefix) {
-    if (_brand == prefix) return;
-    setState(() => _brand = prefix);
     unawaited(_loadLocal(reset: true));
   }
 
@@ -619,9 +875,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
   /// 小写）再叠一层全角 ASCII 转半角。同键多行合并成一张卡：
   /// 显示名与头像取第一行非空值，作品数取最大值不相加（库里
   /// 同名多行本是同一人的重复计数，相加会虚增）。
-  List<Map<String, dynamic>> _mergedActresses(
-    List<Map<String, dynamic>> rows,
-  ) {
+  List<Map<String, dynamic>> _mergedActresses(List<Map<String, dynamic>> rows) {
     final order = <String>[];
     final byKey = <String, Map<String, dynamic>>{};
     for (final row in rows) {
@@ -676,10 +930,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       setState(() {
         state.loading = false;
         state.loaded = true;
-        state.error = actressErrorText(
-          error,
-          fallback: '这个源暂时取不到内容，点按重试',
-        );
+        state.error = actressErrorText(error, fallback: '这个源暂时取不到内容，点按重试');
       });
     }
   }
@@ -791,10 +1042,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
         if (!mounted || generation != _searchGeneration) return;
         setState(() {
           section.loading = false;
-          section.error = actressErrorText(
-            error,
-            fallback: '本地搜索失败，点按重试',
-          );
+          section.error = actressErrorText(error, fallback: '本地搜索失败，点按重试');
         });
       }
     }());
@@ -826,10 +1074,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
           if (!mounted || generation != _searchGeneration) return;
           setState(() {
             section.loading = false;
-            section.error = actressErrorText(
-              error,
-              fallback: '搜索失败，点按重试',
-            );
+            section.error = actressErrorText(error, fallback: '搜索失败，点按重试');
           });
         }
       }());
@@ -909,6 +1154,8 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     // 换新兜底实例：旧实例可能还握着旧库连接/旧文件戳。
     setState(() => _fallback = ActressLibraryDbFallback());
     unawaited(_loadMagnetCategories());
+    // 换库后 MissAV 映射按新库重算（指纹变化自带自愈重刷）。
+    unawaited(_loadMissavMapping());
     if (_sourceIndex == 0) {
       await _loadLocal(reset: true);
     }
@@ -959,9 +1206,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
                         style: const TextStyle(color: Neon.text, fontSize: 13),
                       ),
                       subtitle: Text(
-                        bind.hasVideoDb
-                            ? '数据库已绑定'
-                            : (bind.note ?? '未绑定或无可用库'),
+                        bind.hasVideoDb ? '数据库已绑定' : (bind.note ?? '未绑定或无可用库'),
                         style: const TextStyle(
                           color: Neon.textDim,
                           fontSize: 12,
@@ -981,9 +1226,9 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
                     Navigator.of(sheetContext).pop();
                     await _reloadLocalSource();
                     if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已重新加载数据库')),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(const SnackBar(content: Text('已重新加载数据库')));
                   },
                 ),
                 if (Platform.isAndroid) ...[
@@ -1322,8 +1567,8 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
                 label: '磁力：$_magnetCategory ✕',
                 selected: true,
                 onTap: _closeMagnet,
-            ),
-          )
+              ),
+            )
           else if (_localTab == 2 && _actressNameQuery.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
@@ -1338,22 +1583,26 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
               ),
             )
           else if (_localTab == 0)
+            // MissAV 分类框架行（2026-11-29 搬入）：只出框架
+            // 分类、只带名字不带计数，库分类经映射归进框架
+            // 不单独成行（见 missav_categories.dart）。
             SizedBox(
               height: 42,
               child: ListView.separated(
+                key: const ValueKey('native-missav-row'),
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                itemCount: _brands.length,
+                itemCount: kMissavCategories.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (context, index) {
-                  final (label, prefix) = _brands[index];
+                  final category = kMissavCategories[index];
                   return Center(
                     child: ActressNeonPill(
-                      key: ValueKey('native-brand-$prefix'),
-                      label: label,
-                      selected: _brand == prefix,
+                      key: ValueKey('native-missav-${category.tid}'),
+                      label: category.name,
+                      selected: _missavTid == category.tid,
                       compact: true,
-                      onTap: () => _pickBrand(prefix),
+                      onTap: () => _pickMissavCategory(category.tid),
                     ),
                   );
                 },
@@ -1388,9 +1637,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
                         final category = _magnetCategories[index];
                         return Center(
                           child: ActressNeonPill(
-                            key: ValueKey(
-                              'native-magnet-cat-${category.name}',
-                            ),
+                            key: ValueKey('native-magnet-cat-${category.name}'),
                             label: '${category.name} · ${category.count}',
                             selected: false,
                             compact: true,
@@ -1411,59 +1658,59 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     // 分类）。选中态以 state 里的页签 id 为准（未加载时用
     // 源缺省页签）。
     final source = _sourceById(id)!;
-      final state = _online[id]!;
-      final primary = state.primaryId.isEmpty
-          ? source.defaultPrimaryId
-          : state.primaryId;
-      final secondary = state.secondaryId.isEmpty
-          ? source.defaultSecondaryId
-          : state.secondaryId;
-      Widget tabRow(
-        List<OnlineTabOption> tabs,
-        String current,
-        void Function(String tabId) onPick,
-        String keyPrefix,
-      ) {
-        return SizedBox(
-          height: 46,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            itemCount: tabs.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final tab = tabs[index];
-              return Center(
-                child: ActressNeonPill(
-                  key: ValueKey('$keyPrefix-${tab.id}'),
-                  label: tab.name,
-                  selected: current == tab.id,
-                  onTap: () => onPick(tab.id),
-                ),
-              );
-            },
-          ),
-        );
-      }
-
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          tabRow(
-            source.primaryTabs,
-            primary,
-            (tabId) => _pickDartTab(id, primary: tabId),
-            'native-dart-primary',
-          ),
-          if (source.secondaryTabs.isNotEmpty)
-            tabRow(
-              source.secondaryTabs,
-              secondary,
-              (tabId) => _pickDartTab(id, secondary: tabId),
-              'native-dart-secondary',
-            ),
-        ],
+    final state = _online[id]!;
+    final primary = state.primaryId.isEmpty
+        ? source.defaultPrimaryId
+        : state.primaryId;
+    final secondary = state.secondaryId.isEmpty
+        ? source.defaultSecondaryId
+        : state.secondaryId;
+    Widget tabRow(
+      List<OnlineTabOption> tabs,
+      String current,
+      void Function(String tabId) onPick,
+      String keyPrefix,
+    ) {
+      return SizedBox(
+        height: 46,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          itemCount: tabs.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final tab = tabs[index];
+            return Center(
+              child: ActressNeonPill(
+                key: ValueKey('$keyPrefix-${tab.id}'),
+                label: tab.name,
+                selected: current == tab.id,
+                onTap: () => onPick(tab.id),
+              ),
+            );
+          },
+        ),
       );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        tabRow(
+          source.primaryTabs,
+          primary,
+          (tabId) => _pickDartTab(id, primary: tabId),
+          'native-dart-primary',
+        ),
+        if (source.secondaryTabs.isNotEmpty)
+          tabRow(
+            source.secondaryTabs,
+            secondary,
+            (tabId) => _pickDartTab(id, secondary: tabId),
+            'native-dart-secondary',
+          ),
+      ],
+    );
   }
 
   Widget _browseBody() {
@@ -1482,8 +1729,11 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       );
     }
     if (state.loaded && count == 0) {
-      return _stateArea(message: '这个源暂时没有内容', retryLabel: '重试',
-          onRetry: () => unawaited(_loadOnline(id)));
+      return _stateArea(
+        message: '这个源暂时没有内容',
+        retryLabel: '重试',
+        onRetry: () => unawaited(_loadOnline(id)),
+      );
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (note) {
@@ -1501,11 +1751,8 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
           crossAxisSpacing: 10,
           childAspectRatio: 0.56,
         ),
-        itemBuilder: (context, index) => _onlineCard(
-          _sourceById(id)!,
-          state.cards[index],
-          badge: null,
-        ),
+        itemBuilder: (context, index) =>
+            _onlineCard(_sourceById(id)!, state.cards[index], badge: null),
       ),
     );
   }
@@ -1524,9 +1771,13 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       );
     }
     if (_inWorks || _inMagnet || _localTab == 0 || _localTab == 1) {
-      if (_localLoaded && _localItems.isEmpty) {
+      // 最新页签（MissAV 框架作品流）的网格含在线尾段卡；
+      // 其余流只有本地行。
+      final isCategoryFlow = _localTab == 0 && !_inWorks && !_inMagnet;
+      final tailCount = isCategoryFlow ? _tailCards.length : 0;
+      if (_localLoaded && _localItems.isEmpty && tailCount == 0) {
         return _stateArea(
-          message: '这里暂时没有作品',
+          message: isCategoryFlow ? _emptyCategoryNote() : '这里暂时没有作品',
           retryLabel: '重试',
           onRetry: () => unawaited(_loadLocal(reset: true)),
         );
@@ -1540,7 +1791,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
         },
         child: GridView.builder(
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
-          itemCount: _localItems.length + (_localLoading ? 1 : 0),
+          itemCount: _localItems.length + tailCount + (_localLoading ? 1 : 0),
           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
             maxCrossAxisExtent: 130,
             mainAxisSpacing: 12,
@@ -1548,12 +1799,19 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
             childAspectRatio: 0.56,
           ),
           itemBuilder: (context, index) {
-            if (index >= _localItems.length) {
+            if (index >= _localItems.length + tailCount) {
               return const Center(
                 child: CircularProgressIndicator(color: Neon.pink),
               );
             }
-            return _localCard(_localItems[index], badge: null);
+            if (index < _localItems.length) {
+              return _localCard(_localItems[index], badge: null);
+            }
+            return _onlineCard(
+              _sourceById('missav')!,
+              _tailCards[index - _localItems.length],
+              badge: 'MissAV',
+            );
           },
         ),
       );
@@ -1598,7 +1856,10 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
               onTap: () => _openWorks(actress: name),
               borderRadius: BorderRadius.circular(10),
               child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 10,
+                  horizontal: 6,
+                ),
                 decoration: actressNeonCardDecoration(radius: 10),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1628,10 +1889,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
                     const SizedBox(height: 2),
                     Text(
                       '作品 $count 部',
-                      style: const TextStyle(
-                        color: Neon.textDim,
-                        fontSize: 11,
-                      ),
+                      style: const TextStyle(color: Neon.textDim, fontSize: 11),
                     ),
                   ],
                 ),
@@ -1641,29 +1899,13 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
         ),
       );
     }
-    // 标签页签：chips 云。
-    if (_localLoaded && _localTags.isEmpty) {
-      return _stateArea(
-        message: '本地库里暂时没有标签数据',
-        retryLabel: '重试',
-        onRetry: () => unawaited(_loadLocal(reset: true)),
-      );
-    }
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final row in _localTags)
-            ActressNeonPill(
-              key: ValueKey('native-tag-${row['name']}'),
-              label: '${row['name']} · ${row['count']}',
-              selected: false,
-              onTap: () => _openWorks(tag: (row['name'] ?? '').toString()),
-            ),
-        ],
-      ),
+    // 页签只有 0/1/2 且都在上方分支回了；这里是防御性兜底
+    //（「标签」页签已按 2026-11-29 用户令撤除，不再有第
+    // 四种正文）。
+    return _stateArea(
+      message: '这里暂时没有内容',
+      retryLabel: '重试',
+      onRetry: () => unawaited(_loadLocal(reset: true)),
     );
   }
 
@@ -1677,55 +1919,60 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (final section in _searchSections) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(2, 14, 2, 8),
-            child: Text(
-              section.loading
-                  ? '${section.label} · 搜索中…'
-                  : section.error != null
-                  ? '${section.label} · 失败'
-                  : '${section.label} · ${section.count}条',
-              style: const TextStyle(
-                color: Neon.text,
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 14, 2, 8),
+              child: Text(
+                section.loading
+                    ? '${section.label} · 搜索中…'
+                    : section.error != null
+                    ? '${section.label} · 失败'
+                    : '${section.label} · ${section.count}条',
+                style: const TextStyle(
+                  color: Neon.text,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-          ),
-          if (section.loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Center(child: CircularProgressIndicator(color: Neon.pink)),
-            )
-          else if (section.error != null)
-            Text(
-              section.error!,
-              style: const TextStyle(color: Neon.textDim, fontSize: 12),
-            )
-          else if (section.count == 0)
-            const Text(
-              '没有找到',
-              style: TextStyle(color: Neon.textDim, fontSize: 12),
-            )
-          else
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: section.count,
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 130,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 10,
-                childAspectRatio: 0.56,
+            if (section.loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Center(
+                  child: CircularProgressIndicator(color: Neon.pink),
+                ),
+              )
+            else if (section.error != null)
+              Text(
+                section.error!,
+                style: const TextStyle(color: Neon.textDim, fontSize: 12),
+              )
+            else if (section.count == 0)
+              const Text(
+                '没有找到',
+                style: TextStyle(color: Neon.textDim, fontSize: 12),
+              )
+            else
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: section.count,
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 130,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: 0.56,
+                ),
+                itemBuilder: (context, index) => section.sourceId == null
+                    ? _localCard(
+                        section.localItems[index],
+                        badge: section.label,
+                      )
+                    : _onlineCard(
+                        _sourceById(section.sourceId!)!,
+                        section.cards[index],
+                        badge: section.label,
+                      ),
               ),
-              itemBuilder: (context, index) => section.sourceId == null
-                  ? _localCard(section.localItems[index], badge: section.label)
-                  : _onlineCard(
-                      _sourceById(section.sourceId!)!,
-                      section.cards[index],
-                      badge: section.label,
-                    ),
-            ),
           ],
         ],
       ),
@@ -1801,9 +2048,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       subtitle: subtitle,
       badge: badge,
       magnetText: magnetState == null ? null : '115 · ${magnetState.label}',
-      magnetColor: magnetState == null
-          ? null
-          : _magnetStateColor(magnetState),
+      magnetColor: magnetState == null ? null : _magnetStateColor(magnetState),
       placeholder: code.isEmpty ? 'NV' : code,
       onTap: () => _openLocalDetail(item),
     );
@@ -1948,8 +2193,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
   Widget _sourceStrip() {
     final segments = <(String, String, bool)>[
       ('native-source-local', '女优库', false),
-      for (final (id, label) in _onlineTabs)
-        ('native-source-$id', label, true),
+      for (final (id, label) in _onlineTabs) ('native-source-$id', label, true),
     ];
     return SizedBox(
       height: 40,

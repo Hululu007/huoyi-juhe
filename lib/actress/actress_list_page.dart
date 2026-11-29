@@ -14,6 +14,7 @@ import 'actress_ios_import.dart';
 import 'actress_json_fallback.dart';
 import 'actress_models.dart';
 import 'actress_multi_db_fallback.dart';
+import 'missav_categories.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
 import 'actress_nvku_cache.dart';
@@ -164,21 +165,31 @@ class _ActressListPageState extends State<ActressListPage> {
   final _playableCountCache = <String, (int, DateTime, int)>{};
 
   var _sex = ActressSexFilter.all;
-  var _tagFilter = ActressTagFilter.all;
   var _sort = ActressSort.worksDesc;
 
-  /// 作品标签筛选（2026-11-24 用户令：who's.json 分类是日本AV，
-  /// 标签在数据库里，底部弹窗显示里面的标签）：默认全部；选标签
-  /// 后列表只留有该标签作品的人（人物列表页的诚实语义：标签是按
-  /// 作品的，人只按“有没有该标签的作品”留，不把人本身算成有标签）。
-  /// 与分类是 AND 关系（既是该分类、又有该标签的作品才留人）。
-  /// 标签列表只在打开弹窗时才查库（GROUP BY 一次），之后走缓存；
-  /// 换库时清空（标签是旧库的数据），切分类/搜词/换排序时保留。
-  var _videoTag = '';
-  String? _dbTagsCacheKey;
-  List<(String, int)>? _dbTagsCache;
+  /// MissAV 分类筛选（2026-11-29 自火蚁合并批搬入，替代原
+  /// ActressTagFilter 固定枚举行与独立「标签」行——两者均
+  /// 按用户令撤除）：分类行只出 MissAV 框架（全部 + 34
+  /// 项），选中的是框架行 id（`missav:<tid>`），空 = 全部。
+  /// 筛人语义按 missavPersonsSemanticsOf 分四种（见
+  /// _personsSemantics）：只有普通内容分类按映射集合筛人。
+  var _missavCategory = '';
 
-  /// 通用模式标签筛选：与 [_videoTag] 同一口径，筛的是当前通用库
+  /// 当前库分类 → MissAV 框架的映射（主分类/厂牌清单现
+  /// 算，见 _loadCategoryFacets）；[_facetsReady] 是就绪
+  /// 门——清单没读到之前，内容分类先按空出但不作结论，
+  /// 就绪后指纹变化即清缓存自愈重查（火蚁真机定案：映射
+  /// 没就绪被当没作品、整场假空）。
+  var _missavMapping = const MissavMapping(
+    mainsByTid: {},
+    brandsByTid: {},
+    unmatchedMains: [],
+    unmatchedBrands: [],
+  );
+  var _facetsReady = false;
+  var _facetsLoading = false;
+
+  /// 通用模式标签筛选：筛的是当前通用库
   /// 的作品；[_genericTagKey] 是筛选键（`video_tag.tag_name` 或
   /// 作品表里的标签列，见 GenericDbReader.tagFacet），空 = 该库
   /// 没有标签维度，弹窗如实显示“暂无标签”。
@@ -399,6 +410,9 @@ class _ActressListPageState extends State<ActressListPage> {
     });
     // 兜底后台读、不堵首屏：列表站点过滤要用它，但不能在首屏等它。
     unawaited(_fallback.load());
+    // MissAV 映射后台现算、不堵首屏：就绪后若当前停在内容
+    // 分类上，指纹变化会自愈重查（见 _loadCategoryFacets）。
+    unawaited(_loadCategoryFacets());
     // 2026-11-26 名单槽先上屏：NvkuEntryCache 里有本筛选的第一页
     // 就先摆出来（切区回来不再从头转圈查库）；新鲜（5 分钟内）
     // 直接用、连总览都只后台补；过期先上屏再后台刷新。
@@ -500,13 +514,6 @@ class _ActressListPageState extends State<ActressListPage> {
     }
   }
 
-  /// 外来库文件指纹字符串（分类缓存 key 用）：文件没了记 'missing'。
-  String _dbFileFingerprintKey(String path) {
-    final fp = _dbFileFingerprint(path);
-    if (fp == null) return 'missing';
-    return '${fp.$1.millisecondsSinceEpoch}|${fp.$2}';
-  }
-
   /// 该库的可播视频数（带缓存）：文件没变直接用缓存数，变了才重数。
   /// -1（打不开）不缓存，下次重试。缓存只活在本页实例里，
   /// 文件变了（指纹变）自动失效。
@@ -590,9 +597,8 @@ class _ActressListPageState extends State<ActressListPage> {
         ..addAll(keep);
       _personHomeDb.clear();
       if (selectionChanged) {
-        _videoTag = '';
-        _dbTagsCacheKey = null;
-        _dbTagsCache = null;
+        // 勾选的库变了：MissAV 映射是旧库清单算的，作废重算。
+        _facetsReady = false;
       }
     });
     for (final entry in oldExtras.entries) {
@@ -627,12 +633,13 @@ class _ActressListPageState extends State<ActressListPage> {
     final window = offset + limit;
     final rawLists = <(List<ActressPerson>, ActressDatabase)>[];
     var anyFullWindow = false;
+    final (setMains, setBrands) = _filterSets;
     Future<List<ActressPerson>> queryDb(ActressDatabase db) => db.listPersons(
       sex: _sex,
-      sort: _sort,
+      sort: _effectiveSort,
       query: _query,
-      tag: _tagFilter.tagValue,
-      videoTag: _videoTag,
+      categoryNames: setMains,
+      categoryBrands: setBrands,
       offset: 0,
       limit: window,
     );
@@ -710,7 +717,7 @@ class _ActressListPageState extends State<ActressListPage> {
       await _dedupMergedWorksCounts(merged, personDbs);
     }
     final persons = merged.values.toList();
-    switch (_sort) {
+    switch (_effectiveSort) {
       case ActressSort.nameAsc:
         persons.sort((a, b) => a.displayName.compareTo(b.displayName));
       case ActressSort.worksDesc:
@@ -845,11 +852,9 @@ class _ActressListPageState extends State<ActressListPage> {
       // 重新绑定后可能有库了：退出 JSON 顶首页，回库路。
       _jsonTopMode = false;
       _jsonWorksPerson = null;
-      // 2026-11-24 标签筛选：重新绑定可能换了库文件，旧标签作废。
-      _videoTag = '';
       _genericTag = '';
-      _dbTagsCacheKey = null;
-      _dbTagsCache = null;
+      // 重新绑定可能换了库文件：MissAV 映射按新库重算。
+      _facetsReady = false;
     });
     if (_ownsFallback) {
       _fallback.bindLocalDirs(
@@ -897,9 +902,9 @@ class _ActressListPageState extends State<ActressListPage> {
         _jsonTopMode = false;
         _jsonWorksPerson = null;
         _mytvBind = ActressMytvBind.instance.current ?? _mytvBind;
-        // 2026-11-24 标签筛选：重读可能换了库文件，旧标签作废。
-        _videoTag = '';
         _genericTag = '';
+        // 重读可能换了库文件：MissAV 映射按新库重算。
+        _facetsReady = false;
       });
       final generic = await _db.genericReader();
       if (!mounted) return;
@@ -937,6 +942,9 @@ class _ActressListPageState extends State<ActressListPage> {
     if (!mounted) return;
     await _loadPage(reset: true);
     if (!mounted) return;
+    // 库可能已换：MissAV 映射按新库清单重算（映射变了会
+    // 自愈重查当前内容分类）。
+    unawaited(_loadCategoryFacets());
   }
 
   void _onScroll() {
@@ -1233,6 +1241,18 @@ class _ActressListPageState extends State<ActressListPage> {
       });
       _rawOffset = 0;
       try {
+        if (_filterMapsToNothing) {
+          // MissAV 内容分类映射为空（或映射还没就绪）：名单
+          // 如实为空，不查库、不拿未过滤名单冒充。就绪后映
+          // 射指纹变化会自愈重查（见 _loadCategoryFacets）。
+          setState(() {
+            _persons = const [];
+            _hasMore = false;
+            _loading = false;
+            _refreshing = false;
+          });
+          return;
+        }
         // 2026-11-23 多库勾选：勾了外来库时按人名归并查（每库各取一个
         // 窗口再合并，见 _loadMergedPersons）；只勾主库走老路。
         if (_hasExtraDbs) {
@@ -1250,13 +1270,14 @@ class _ActressListPageState extends State<ActressListPage> {
           _storeNvkuPersons(persons, _mergedHasMore, _rawOffset);
           return;
         }
+        final (setMains, setBrands) = _filterSets;
         final raw = await _db
             .listPersons(
               sex: _sex,
-              sort: _sort,
+              sort: _effectiveSort,
               query: _query,
-              tag: _tagFilter.tagValue,
-              videoTag: _videoTag,
+              categoryNames: setMains,
+              categoryBrands: setBrands,
               offset: 0,
               limit: _pageSize,
             )
@@ -1295,13 +1316,14 @@ class _ActressListPageState extends State<ActressListPage> {
         });
         return;
       }
+      final (setMains, setBrands) = _filterSets;
       final raw = await _db
           .listPersons(
             sex: _sex,
-            sort: _sort,
+            sort: _effectiveSort,
             query: _query,
-            tag: _tagFilter.tagValue,
-            videoTag: _videoTag,
+            categoryNames: setMains,
+            categoryBrands: setBrands,
             offset: _rawOffset,
             limit: _pageSize,
           )
@@ -1327,8 +1349,7 @@ class _ActressListPageState extends State<ActressListPage> {
     final dbs = _extraDbs.keys.toList()..sort();
     return [
       _sex.name,
-      _videoTag,
-      _tagFilter.name,
+      _missavCategory,
       _sort.name,
       _query,
       _source.siteId,
@@ -1435,8 +1456,6 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 下次进库重查。
   void _clearListCaches() {
     _pageCache.clear();
-    _dbTagsCacheKey = null;
-    _dbTagsCache = null;
     NvkuEntryCache.clear();
   }
 
@@ -1607,9 +1626,8 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 任一非默认 → 整表置空并亮专门文案（_jsonFilterUnsupported），
   /// 不假装“暂无人物”。recentDesc 没有日期数据，回落作品数序。
   List<ActressPerson> _jsonFilteredActors(WhosJsonIndex index) {
-    final unsupported = _sex == ActressSexFilter.male ||
-        _tagFilter != ActressTagFilter.all ||
-        _videoTag.isNotEmpty;
+    final unsupported =
+        _sex == ActressSexFilter.male || _missavCategory.isNotEmpty;
     _jsonFilterUnsupported = unsupported;
     if (unsupported) return const [];
     var rows = index.actorsByWorks();
@@ -1814,7 +1832,6 @@ class _ActressListPageState extends State<ActressListPage> {
           store: widget.store,
           database: homeDb,
           siteFilter: _source,
-          initialTag: _videoTag,
           fallback: _fallback,
         ),
       ),
@@ -1958,28 +1975,42 @@ class _ActressListPageState extends State<ActressListPage> {
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
               child: _buildSearchField(),
             ),
-          // 2026-11-24 第二排就是视频分类：三册全部/有码/无码/欧美/
-          // 国产/4K/动漫/三级/其他，值取自数据库 video_category
-          // 主分类（见 ActressTagFilter），接在欧美后面同一排平铺；
-          // 9 个胶囊排不下就横向滑，不另起一排。
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final filter in ActressTagFilter.values) ...[
-                    ChoiceChip(
-                      label: Text(filter.label),
-                      selected: _tagFilter == filter,
-                      onSelected: (_) => _setTagFilter(filter),
+          // 第二排视频分类（2026-11-29 自火蚁合并批搬入）：
+          // 只出 MissAV 分类框架（全部 + 34 项原序），样式照
+          // 本页分类行（霓虹药丸钮横滑）；原 ActressTagFilter
+          // 固定枚举行按用户令撤除。筛人语义按框架分类分
+          // 四种（见 _personsSemantics），不是作品分类的不
+          // 硬套映射。通用/站源作品/JSON 顶首页模式各有自
+          // 己的分类行，本行只在主库模式出。
+          if (!_genericMode && !_siteWorksMode && !_jsonTopMode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    ActressNeonPill(
+                      key: const ValueKey('actress-missav-category-all'),
+                      label: '全部',
+                      selected: _missavCategory.isEmpty,
+                      onTap: () => _setMissavCategory(''),
                     ),
                     const SizedBox(width: 8),
+                    for (final category in kMissavCategories) ...[
+                      ActressNeonPill(
+                        key: ValueKey(
+                          'actress-missav-category-${category.rowId}',
+                        ),
+                        label: category.name,
+                        selected: _missavCategory == category.rowId,
+                        onTap: () => _setMissavCategory(category.rowId),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
           // 通用模式分类（2026-11-22：外来库视频列表页顶部的分类行，
           // 照活树改版）：从当前库自身的 video_category 表取分类
           // （见 GenericDbReader.categories），点分类只筛当前这个
@@ -2025,20 +2056,19 @@ class _ActressListPageState extends State<ActressListPage> {
                       ),
                     ),
             ),
-          // 2026-11-24 标签筛选：分类行下面独立一行放“标签”入口，
-          // 不依赖分类行——库没有分类时入口也在；没选时只显示“标签”，
-          // 选了显示“标签：<名>”高亮 + “清除”一键清掉。站源作品
-          // 模式（nvku 作品网格）不走数据库筛选，不显示。
-          if (!_siteWorksMode)
+          // 标签入口（2026-11-29 自火蚁合并批搬入后只剩通用
+          // 模式）：主库模式的独立「标签」行按用户令撤除
+          // （分类框架已含标签维度之外的全部入口，标签筛人
+          // 机件一并删除）；通用模式的标签筛选是外来库口径、
+          // 与主库框架无关，保留原样。站源作品模式不显示。
+          if (_genericMode && !_siteWorksMode)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
               child: Row(
                 children: _buildTagPills(
-                  selected: _genericMode ? _genericTag : _videoTag,
+                  selected: _genericTag,
                   onOpen: _openTagSheet,
-                  onClear: _genericMode
-                      ? () => _setGenericTag('')
-                      : () => _setVideoTag(''),
+                  onClear: () => _setGenericTag(''),
                 ),
               ),
             ),
@@ -2191,56 +2221,6 @@ class _ActressListPageState extends State<ActressListPage> {
     );
   }
 
-  /// 列表/分类/标签缓存的 key：主库路径+指纹 + 各外来库路径+指纹；
-  /// 文件没变就不跑 GROUP BY。库内容变了时 _clearListCaches 清掉
-  /// 缓存，指纹只是第二道防线（防文件在外面被换了）。
-  String _dbListCacheKey() {
-    final keyParts = <String>[
-      _dbFileFingerprintKey(_mytvBind?.dbPath ?? ''),
-    ];
-    final extraPaths = _extraDbs.keys.toList()..sort();
-    for (final p in extraPaths) {
-      keyParts.add('$p|${_dbFileFingerprintKey(p)}');
-    }
-    return keyParts.join(';');
-  }
-
-  /// 读数据库里的标签（video_tag.tag_name + 作品数，按作品数倒序）：
-  /// 只在打开标签弹窗时调（懒加载），之后走缓存；多库勾选时取各库
-  /// 并集（同一标签取最大单库数，与分类合并同一口径）。读不到
-  /// （没有 video_tag 表的库）回空，弹窗如实显示“暂无标签”。
-  Future<List<(String, int)>> _loadDbTags() async {
-    final cacheKey = _dbListCacheKey();
-    if (_dbTagsCacheKey == cacheKey && _dbTagsCache != null) {
-      return _dbTagsCache!;
-    }
-    var tags = <(String, int)>[];
-    try {
-      tags = await _db.dbTags();
-      if (_hasExtraDbs) {
-        final counts = <String, int>{
-          for (final t in tags) t.$1: t.$2,
-        };
-        for (final extra in _extraDbs.values) {
-          try {
-            for (final t in await extra.dbTags()) {
-              final prev = counts[t.$1];
-              if (prev == null || t.$2 > prev) counts[t.$1] = t.$2;
-            }
-          } catch (_) {}
-        }
-        final merged = counts.entries.toList()
-          ..sort((a, b) => b.value.compareTo(a.value));
-        tags = [for (final e in merged) (e.key, e.value)];
-      }
-    } catch (_) {
-      tags = const [];
-    }
-    _dbTagsCacheKey = cacheKey;
-    _dbTagsCache = tags;
-    return tags;
-  }
-
   /// 读通用库里的标签（见 GenericDbReader.tagFacet）：没有标签维度
   /// 时 key 为空、列表为空，弹窗如实显示“暂无标签”。
   Future<List<(String, int)>> _loadGenericTags() async {
@@ -2258,12 +2238,12 @@ class _ActressListPageState extends State<ActressListPage> {
     }
   }
 
-  /// 打开标签筛选底部弹窗（2026-11-24 用户令）：列出数据库里的
-  /// 全部标签（带作品数），点标签即筛，点“全部”即清空。弹窗打开
-  /// 前先查好标签（首次查库，之后走缓存）；没有标签也照常打开，
-  /// 如实显示“暂无标签”，不拦。
+  /// 打开标签筛选底部弹窗（只剩通用模式用，2026-11-29 主库
+  /// 模式的标签行已随 MissAV 合并批撤除）：列出通用库里的
+  /// 全部标签（带作品数），点标签即筛，点“全部”即清空。
+  /// 没有标签也照常打开，如实显示“暂无标签”，不拦。
   Future<void> _openTagSheet() async {
-    final tags = _genericMode ? await _loadGenericTags() : await _loadDbTags();
+    final tags = await _loadGenericTags();
     if (!mounted) return;
     final selected = await showModalBottomSheet<String>(
       context: context,
@@ -2274,24 +2254,13 @@ class _ActressListPageState extends State<ActressListPage> {
         height: MediaQuery.of(context).size.height * 0.75,
         child: ActressTagSheet(
           tags: tags,
-          selected: _genericMode ? _genericTag : _videoTag,
+          selected: _genericTag,
           onSelected: (tag) => Navigator.of(sheetContext).pop(tag),
         ),
       ),
     );
     if (selected == null || !mounted) return;
-    if (_genericMode) {
-      _setGenericTag(selected);
-    } else {
-      _setVideoTag(selected);
-    }
-  }
-
-  void _setVideoTag(String tag) {
-    if (tag == _videoTag) return;
-    _saveScrollOffsetForCache();
-    setState(() => _videoTag = tag);
-    _reloadAfterFilterChange();
+    _setGenericTag(selected);
   }
 
   void _setGenericTag(String tag) {
@@ -2340,11 +2309,110 @@ class _ActressListPageState extends State<ActressListPage> {
     _reloadAfterFilterChange();
   }
 
-  void _setTagFilter(ActressTagFilter filter) {
-    if (filter == _tagFilter) return;
+  /// 当前选中分类在名单页的筛人语义（见
+  /// missavPersonsSemanticsOf）：只有普通内容分类按作品
+  /// 分类筛人；女优一览是名单本体、女优排行/热门是榜单
+  /// 序、时间轴类按最近更新——这些都不是作品分类，硬套
+  /// 映射筛人只会筛出空名单（火蚁真机实报，搬入时同口径
+  /// 预防）。没选分类（全部）按 roster（不筛）。
+  MissavPersonsSemantics get _personsSemantics {
+    final category = missavCategoryOf(_missavCategory);
+    if (category == null) return MissavPersonsSemantics.roster;
+    return missavPersonsSemanticsOf(category.tid);
+  }
+
+  /// 当前选中 MissAV 分类的映射集合（库主分类名 + 厂牌
+  /// 键）：全部与非内容语义时两组皆空（不筛）。
+  (List<String>, List<String>) get _filterSets {
+    if (_personsSemantics != MissavPersonsSemantics.content) {
+      return (const [], const []);
+    }
+    final category = missavCategoryOf(_missavCategory);
+    if (category == null) return (const [], const []);
+    return (
+      _missavMapping.mainsFor(category.tid),
+      _missavMapping.brandsFor(category.tid),
+    );
+  }
+
+  /// 实际查名单用的排序：榜单语义按作品数倒序（人气序，
+  /// 与排行榜同口径）、时间轴语义按最近更新倒序，其余用
+  /// 用户选的排序。
+  ActressSort get _effectiveSort => switch (_personsSemantics) {
+    MissavPersonsSemantics.ranking => ActressSort.worksDesc,
+    MissavPersonsSemantics.recent => ActressSort.recentDesc,
+    _ => _sort,
+  };
+
+  /// 选中了内容分类、但映射里一条都没有：本地名单如实
+  /// 为空（不许退回未过滤名单冒充该分类的人）。映射还没
+  /// 就绪（分类清单没读到）时同样先按空出——那是没就绪
+  /// 不是没作品，清单就绪后会自愈重查（见
+  /// _loadCategoryFacets）；非内容语义永不走这条短路。
+  bool get _filterMapsToNothing {
+    if (_missavCategory.isEmpty) return false;
+    if (_personsSemantics != MissavPersonsSemantics.content) return false;
+    if (!_facetsReady) return true;
+    final (mains, brands) = _filterSets;
+    return mains.isEmpty && brands.isEmpty;
+  }
+
+  void _setMissavCategory(String rowId) {
+    if (rowId == _missavCategory) {
+      // 同类再点原是空转；但映射还没就绪时名单是按空出
+      // 的，借这次点按重试读分类清单——这是没就绪态唯一
+      // 的自愈机会，别空转掉。
+      if (!_facetsReady) unawaited(_loadCategoryFacets());
+      return;
+    }
     _saveScrollOffsetForCache();
-    setState(() => _tagFilter = filter);
+    setState(() => _missavCategory = rowId);
+    if (!_facetsReady) unawaited(_loadCategoryFacets());
     _reloadAfterFilterChange();
+  }
+
+  /// 重读当前库的分类清单（主分类＋厂牌）并现算 MissAV
+  /// 映射（分类行只出框架，清单只作映射输入）：开库/换
+  /// 库/导入完成后调；选中值不是框架行 id 时回落全部
+  /// （不留一个指不到的选中态），回落时顺带重查名单。
+  /// 映射实质变化时（首次就绪/换库）：旧映射或没就绪时
+  /// 缓存的名单第一页一律作废，当前停在内容分类上就按
+  /// 新映射自愈重查——此前映射迟到后只换映射不重查，用
+  /// 户停在分类上看的是没就绪时的空名单（火蚁真机实报：
+  /// 中文字幕「暂无人物」而库里明明有）。
+  Future<void> _loadCategoryFacets() async {
+    if (_facetsLoading) return;
+    _facetsLoading = true;
+    try {
+      final facets = await _db.mainCategoryFacets();
+      final brands = await _db.brandFacets();
+      if (!mounted) return;
+      final newMapping = buildMissavMapping(mains: facets, brands: brands);
+      final ready = facets.isNotEmpty || brands.isNotEmpty;
+      final changed = newMapping.signature != _missavMapping.signature;
+      final dropped =
+          _missavCategory.isNotEmpty &&
+          missavCategoryOf(_missavCategory) == null;
+      setState(() {
+        _missavMapping = newMapping;
+        _facetsReady = ready;
+        if (dropped) _missavCategory = '';
+      });
+      if (changed) {
+        _pageCache.clear();
+        NvkuEntryCache.clearPersons();
+        if (_personsSemantics == MissavPersonsSemantics.content) {
+          _reloadAfterFilterChange();
+          return;
+        }
+      }
+      if (dropped) _reloadAfterFilterChange();
+    } catch (_) {
+      // 分类只是筛选入口，读不到就留空、不挡名单；
+      // _facetsReady 保持假，下次点分类会再试。
+    } finally {
+      _facetsLoading = false;
+    }
   }
 
   /// 标签入口药丸（2026-11-24 标签筛选）：分类行下面独立一行；
@@ -2603,6 +2671,30 @@ class _ActressListPageState extends State<ActressListPage> {
       return _buildLoadError(colors);
     }
     if (_persons.isEmpty) {
+      // MissAV 内容分类但映射还没就绪：这是没就绪不是没
+      // 作品，单独说明并给重试（重试读分类清单，就绪后会
+      // 自愈重查）；别显示“暂无人物”误导成这个分类没人。
+      if (!_jsonTopMode &&
+          _missavCategory.isNotEmpty &&
+          _personsSemantics == MissavPersonsSemantics.content &&
+          !_facetsReady) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '这个分类的名单还在准备中',
+                style: TextStyle(color: colors.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => unawaited(_loadCategoryFacets()),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+        );
+      }
       // 空态分流：没有外置库就是没有库（放库、重新加载）；搜不到就是
       // 搜不到；选了站、该站没匹配上的人就说该站没有；确实一个人
       // 才是“暂无人物”——四种情况不混着说。JSON 顶首页时按它自己
@@ -2628,7 +2720,11 @@ class _ActressListPageState extends State<ActressListPage> {
       );
     }
     // 按名字排序时按姓名首字母分组显示（通讯录式）；按作品数时不变。
-    if (_sort == ActressSort.nameAsc) return _buildGroupedList(colors);
+    // 用有效排序判定：框架分类的榜单/时间轴语义会改写实际
+    // 排序，数据序与分组渲染必须一致。
+    if (_effectiveSort == ActressSort.nameAsc) {
+      return _buildGroupedList(colors);
+    }
     return GridView.builder(
       key: const ValueKey('actress-person-list'),
       controller: _scrollController,

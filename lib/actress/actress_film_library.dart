@@ -1033,10 +1033,18 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   /// query 搜标题/番号（前导 % LIKE，大库上本来就慢，只在用户
   /// 主动搜时跑）；videoCategory 按 video_category 主分类筛
   /// （有码/无码/国产…，空着不过滤；空分类的只在“全部”里出现）。
+  /// [videoCategories]/[brands] 是 MissAV 框架映射口径
+  /// （2026-11-29 自火蚁合并批搬入）：一组库主分类名 + 一
+  /// 组厂牌键，作品的主分类命中任一名或番号厂牌命中任一
+  /// 键即归属，两组之间是 OR；任一组非空时启用这套口径，
+  /// 单值 [brand]/[videoCategory] 被忽略（旧调用方不传新
+  /// 参，行为不变）。
   Future<List<FilmLibraryEntry>> listLibraryFilms({
     String brand = '',
     String query = '',
     String videoCategory = '',
+    List<String> videoCategories = const [],
+    List<String> brands = const [],
     required int offset,
     required int limit,
   }) async {
@@ -1046,20 +1054,48 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       if (db == null) return const [];
       final where = <String>[];
       final args = <Object?>[];
-      final cleanBrand = brand.trim().toLowerCase();
-      if (cleanBrand.isNotEmpty) {
-        where.add('v.vod_id LIKE ?');
-        args.add('$cleanBrand-%');
-      }
-      final cleanVideoCategory = videoCategory.trim();
-      if (cleanVideoCategory.isNotEmpty) {
-        where.add(
-          isSlim
-              ? 'v.category = ?'
-              : 'v.vod_id IN (SELECT vod_id FROM video_category '
-                    'WHERE main_category = ?)',
-        );
-        args.add(cleanVideoCategory);
+      final cleanCategories = [
+        for (final name in videoCategories)
+          if (name.trim().isNotEmpty) name.trim(),
+      ];
+      final cleanBrands = [
+        for (final key in brands)
+          if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+      ];
+      if (cleanCategories.isNotEmpty || cleanBrands.isNotEmpty) {
+        final branches = <String>[];
+        for (final name in cleanCategories) {
+          branches.add(
+            isSlim
+                ? '(v.category = ?)'
+                : '(v.vod_id IN (SELECT vod_id FROM video_category '
+                      'WHERE main_category = ?))',
+          );
+          args.add(name);
+        }
+        if (cleanBrands.isNotEmpty) {
+          branches.add(
+            '(${List.filled(cleanBrands.length, 'v.vod_id LIKE ?').join(' OR ')})',
+          );
+          args.addAll([for (final key in cleanBrands) '$key-%']);
+        }
+        where.add('(${branches.join(' OR ')})');
+      } else {
+        final cleanBrand = brand.trim().toLowerCase();
+        if (cleanBrand.isNotEmpty) {
+          where.add('v.vod_id LIKE ?');
+          args.add('$cleanBrand-%');
+        }
+        final cleanVideoCategory = videoCategory.trim();
+        if (cleanVideoCategory.isNotEmpty) {
+          where.add(
+            isSlim
+                ? 'v.category = ?'
+                : 'v.vod_id IN (SELECT vod_id FROM video_category '
+                      'WHERE main_category = ?)',
+          );
+          args.add(cleanVideoCategory);
+        }
       }
       final q = query.trim();
       if (q.isNotEmpty) {
@@ -1094,11 +1130,14 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     }
   }
 
-  /// 直播内置片库计数（与 [listLibraryFilms] 同一过滤条件）。
+  /// 直播内置片库计数（与 [listLibraryFilms] 同一过滤条件，
+  /// 含 MissAV 框架映射口径 [videoCategories]/[brands]）。
   Future<int> countLibraryFilms({
     String brand = '',
     String query = '',
     String videoCategory = '',
+    List<String> videoCategories = const [],
+    List<String> brands = const [],
   }) async {
     try {
       if (!await _ensureFilmOpen() || !isStrict) return 0;
@@ -1106,20 +1145,48 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       if (db == null) return 0;
       final where = <String>[];
       final args = <Object?>[];
-      final cleanBrand = brand.trim().toLowerCase();
-      if (cleanBrand.isNotEmpty) {
-        where.add('v.vod_id LIKE ?');
-        args.add('$cleanBrand-%');
-      }
-      final cleanVideoCategory = videoCategory.trim();
-      if (cleanVideoCategory.isNotEmpty) {
-        where.add(
-          isSlim
-              ? 'v.category = ?'
-              : 'v.vod_id IN (SELECT vod_id FROM video_category '
-                    'WHERE main_category = ?)',
-        );
-        args.add(cleanVideoCategory);
+      final cleanCategories = [
+        for (final name in videoCategories)
+          if (name.trim().isNotEmpty) name.trim(),
+      ];
+      final cleanBrands = [
+        for (final key in brands)
+          if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+      ];
+      if (cleanCategories.isNotEmpty || cleanBrands.isNotEmpty) {
+        final branches = <String>[];
+        for (final name in cleanCategories) {
+          branches.add(
+            isSlim
+                ? '(v.category = ?)'
+                : '(v.vod_id IN (SELECT vod_id FROM video_category '
+                      'WHERE main_category = ?))',
+          );
+          args.add(name);
+        }
+        if (cleanBrands.isNotEmpty) {
+          branches.add(
+            '(${List.filled(cleanBrands.length, 'v.vod_id LIKE ?').join(' OR ')})',
+          );
+          args.addAll([for (final key in cleanBrands) '$key-%']);
+        }
+        where.add('(${branches.join(' OR ')})');
+      } else {
+        final cleanBrand = brand.trim().toLowerCase();
+        if (cleanBrand.isNotEmpty) {
+          where.add('v.vod_id LIKE ?');
+          args.add('$cleanBrand-%');
+        }
+        final cleanVideoCategory = videoCategory.trim();
+        if (cleanVideoCategory.isNotEmpty) {
+          where.add(
+            isSlim
+                ? 'v.category = ?'
+                : 'v.vod_id IN (SELECT vod_id FROM video_category '
+                      'WHERE main_category = ?)',
+          );
+          args.add(cleanVideoCategory);
+        }
       }
       final q = query.trim();
       if (q.isNotEmpty) {
@@ -1327,7 +1394,29 @@ class FilmLibraryService implements FilmDbFallbackProvider {
 
   /// 兜底打开守卫：没打开过就打开；绑定路径变了（用户换了 db 文件）
   /// 就关旧连接重开。失败回 false，调用方回空、不拖垮兜底。
-  Future<bool> _ensureFilmOpen() async {
+  /// 在途打开任务（2026-11-29 并发修）：首开/换路径窗口内
+  /// 多个取数口并发调 _ensureFilmOpen 时共享同一次打开，
+  /// 不再各开各的、互关对方正在用的连接（查询打在被关的
+  /// 连接上抛错被外层 catch 吞成空列表——火蚁④同型病在
+  /// 凡人这边的窄窗口形态；守卫比对本身经实查无误，见
+  /// xiuxian_missav_categories_20261129 报告）。纪律同
+  /// actress_database 的 _openFuture。
+  Future<bool>? _ensureFilmOpenFuture;
+
+  Future<bool> _ensureFilmOpen() {
+    final inFlight = _ensureFilmOpenFuture;
+    if (inFlight != null) return inFlight;
+    final future = _ensureFilmOpenImpl();
+    _ensureFilmOpenFuture = future;
+    future.whenComplete(() {
+      if (identical(_ensureFilmOpenFuture, future)) {
+        _ensureFilmOpenFuture = null;
+      }
+    });
+    return future;
+  }
+
+  Future<bool> _ensureFilmOpenImpl() async {
     try {
       await ActressMytvBind.instance.ensureBound();
       // 双库批：守卫比对走来源层生效路径，切换后路径变了就重开。

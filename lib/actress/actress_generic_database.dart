@@ -287,6 +287,8 @@ class GenericActressDatabase implements ActressDatabase {
     String tag = '',
     String category = '',
     String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   }) async {
     final works = _works;
     final actressCol = _actressCol;
@@ -308,6 +310,33 @@ class GenericActressDatabase implements ActressDatabase {
       if (condition == null) return const [];
       conditions.add(condition.$1);
       args.addAll(condition.$2);
+    }
+    if (categoryNames.isNotEmpty || categoryBrands.isNotEmpty) {
+      // MissAV 框架集合口径（通用库尽力版）：主分类名各走
+      // 本类既有 _categoryCondition 精确匹配、OR 并联；厂牌
+      // 键走番号列前缀（没有番号列的库厂牌支不参与）。两组
+      // 都拼不出条件 = 这个库没有可筛的维度，按筛不出回空
+      //（不退回未过滤名单冒充）。
+      final branches = <String>[];
+      for (final name in categoryNames) {
+        final condition = _categoryCondition(name);
+        if (condition == null) continue;
+        branches.add('(${condition.$1})');
+        args.addAll(condition.$2);
+      }
+      final codeCol = _col(GenericDbRole.code);
+      final cleanBrands = [
+        for (final brand in categoryBrands)
+          if (brand.trim().isNotEmpty) brand.trim().toLowerCase(),
+      ];
+      if (codeCol != null && cleanBrands.isNotEmpty) {
+        branches.add(
+          '(${List.filled(cleanBrands.length, 'LOWER(CAST(${_q(codeCol)} AS TEXT)) LIKE ?').join(' OR ')})',
+        );
+        args.addAll([for (final brand in cleanBrands) '$brand-%']);
+      }
+      if (branches.isEmpty) return const [];
+      conditions.add('(${branches.join(' OR ')})');
     }
     if (videoTag.isNotEmpty) {
       final condition = _tagCondition(videoTag);
@@ -561,6 +590,19 @@ class GenericActressDatabase implements ActressDatabase {
   Future<List<(String, int)>> dbCategories() async {
     return _reader.categories();
   }
+
+  /// MissAV 映射输入（通用库）：主分类清单就是通用读法
+  /// 的分类清单；厂牌前缀普查不在通用读法接口内，回空
+  /// （通用库的 MissAV 映射只有主分类一维，与其余实现
+  /// 的口径差异在此注明）。
+  @override
+  Future<List<({String name, int count})>> mainCategoryFacets() async {
+    final rows = await _reader.categories();
+    return [for (final r in rows) (name: r.$1, count: r.$2)];
+  }
+
+  @override
+  Future<List<({String brand, int count})>> brandFacets() async => const [];
 
   /// 全库作品标签（通用读法的标签维度，见 [GenericDbReader.tagFacet]）。
   @override

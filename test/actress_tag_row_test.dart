@@ -1,11 +1,13 @@
-// 女优 tab 第二排分类 + 第三排删除（2026-11-24 用户令）：
-// - 第二排是视频分类：三册全部/有码/无码/欧美/国产/4K/动漫/三级/其他，
-//   接在欧美后面同一排平铺（横向滚动），不另起一排；值取自数据库
-//   video_category.main_category 在重合并库里的 DISTINCT 值。
-// - 第三排（数据库名分类，东瀛合集/综合合集那种库名 + 作品数）整排
-//   删除，含它管的筛选状态；女优 tab 只剩性别排 + 分类排。
-// - 男优：性别筛选接线不变（名册库上点男优只留 sex=male 的人）；
-//   男优头像走 ActressAvatar + 库里 avatarUrl，有就显示照片。
+// 女优 tab 第二排分类行（2026-11-29 MissAV 合并批改版）：
+// - 第二排只出 MissAV 分类框架（全部 + 34 项原序），原
+//   ActressTagFilter 固定枚举行（三册全部/有码/…/其他）与
+//   独立「标签」行均按用户令撤除；ActressTagFilter 枚举本
+//   身保留在 models 里（历史口径），页面不再用它。
+// - 点内容分类按映射集合筛人：映射命中的分类只留有该类
+//   作品的人；映射为空的分类如实空名单，不拿未过滤名单
+//   冒充；非作品分类（女优一览/排行/热门）不筛人。
+// - 男优：性别筛选接线不变；男优头像走 ActressAvatar +
+//   库里 avatarUrl，有就显示照片。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_database.dart';
@@ -58,7 +60,7 @@ Future<void> _waitForGone(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
-  group('ActressTagFilter 第二排分类', () {
+  group('ActressTagFilter 枚举（已退役出页面，口径留痕）', () {
     test('顺序：全部/有码/无码/欧美/国产/4K/动漫/三级/其他', () {
       expect(
         ActressTagFilter.values.map((f) => f.label).toList(),
@@ -74,32 +76,9 @@ void main() {
       expect(ActressTagFilter.other.tagValue, '其他');
       expect(ActressTagFilter.all.tagValue, '');
     });
-
-    test('覆盖重合并库的全部非空主分类', () {
-      // 2026-11-24 对 ~/workspace/roster_remrge_20261124/女优库.db
-      // 实查：video_category.main_category DISTINCT 非空值就是这 8 个
-      //（有码 251867、无码 86936、国产 35365、4K 24456、动漫 11110、
-      // 三级 10418、欧美 4950、其他 4501；空值 18187 + NULL 1278 不
-      // 单独成类，2026-11-23 已定：空着就算全部）。
-      const dbCategories = {
-        '有码',
-        '无码',
-        '国产',
-        '4K',
-        '动漫',
-        '三级',
-        '欧美',
-        '其他',
-      };
-      final enumValues = {
-        for (final f in ActressTagFilter.values)
-          if (f.tagValue.isNotEmpty) f.tagValue,
-      };
-      expect(enumValues, dbCategories);
-    });
   });
 
-  group('女优 tab 两排筛选', () {
+  group('女优 tab 框架分类行', () {
     late MemoryActressDatabase db;
     late LocalStore store;
 
@@ -112,8 +91,8 @@ void main() {
       String name, {
       String sex = 'female',
       int works = 0,
-      List<String> tags = const [],
       String avatarUrl = '',
+      List<RosterFilm> films = const [],
     }) async {
       final person = (await db.upsertRosterPerson(
         RosterPerson(
@@ -123,13 +102,19 @@ void main() {
           sex: sex,
           avatarUrl: avatarUrl,
           worksHint: works,
-          tags: tags,
         ),
       ))!;
-      if (works > 0) {
-        await db.upsertWorks(person.localId, [
-          for (var i = 0; i < works; i++) RosterFilm(code: 'TST-${i + 1}'),
-        ], site: ActressRosterSourceId.chaoliu.name);
+      final rows = films.isNotEmpty
+          ? films
+          : [
+              for (var i = 0; i < works; i++) RosterFilm(code: 'TST-${i + 1}'),
+            ];
+      if (rows.isNotEmpty) {
+        await db.upsertWorks(
+          person.localId,
+          rows,
+          site: ActressRosterSourceId.chaoliu.name,
+        );
       }
       return (await db.personById(person.localId))!;
     }
@@ -147,39 +132,55 @@ void main() {
       await _settle(tester);
     }
 
-    testWidgets('第二排 9 个胶囊都在，第三排库名行已删', (tester) async {
-      await seedPerson('有码女', tags: ['有码'], works: 3);
+    testWidgets('框架行在位：全部+MissAV 分类，旧三册行与标签行已删', (tester) async {
+      await seedPerson('甲女', works: 3);
       await pumpPage(tester);
-      await _waitFor(tester, find.text('有码女'));
-      for (final label in ['三册全部', '有码', '无码', '欧美', '国产', '4K', '动漫', '三级', '其他']) {
-        expect(find.text(label), findsOneWidget, reason: '第二排缺 $label');
-      }
-      expect(find.byKey(const ValueKey('actress-category-all')), findsNothing);
+      await _waitFor(tester, find.text('甲女'));
+      // 框架抽查（横滑行内胶囊都在树里）。「全部」文本在
+      // 本页有三处（性别行/站源行/框架行），按 key 认框架
+      // 的那一枚，其余按文本抽查。
       expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w.key is ValueKey<String> &&
-              (w.key as ValueKey<String>).value.startsWith('actress-category-'),
-        ),
-        findsNothing,
+        find.byKey(const ValueKey('actress-missav-category-all')),
+        findsOneWidget,
       );
-      expect(find.text('有码女'), findsOneWidget);
+      for (final label in ['中文字幕', '无码流出', 'FC2', '麻豆传媒']) {
+        expect(find.text(label), findsOneWidget, reason: '框架行缺 $label');
+      }
+      expect(
+        find.byKey(const ValueKey('actress-missav-category-missav:fc2')),
+        findsOneWidget,
+      );
+      // 旧行撤除：三册全部胶囊、标签入口都不在。
+      expect(find.text('三册全部'), findsNothing);
+      expect(find.byKey(const ValueKey('actress-tag-open')), findsNothing);
+      expect(find.text('甲女'), findsOneWidget);
     });
 
-    testWidgets('点国产：名册库没这个标签，如实空列表、不崩', (tester) async {
-      await seedPerson('有码女', tags: ['有码'], works: 3);
-      await seedPerson('无码男', sex: 'male', tags: ['无码'], works: 2);
+    testWidgets('点无码流出只留有无码作品的人；点中文字幕（映射空）如实空；点全部恢复',
+        (tester) async {
+      await seedPerson(
+        '无码女',
+        films: const [RosterFilm(code: 'IPX-707', category: '无码')],
+      );
+      await seedPerson(
+        '有码女',
+        films: const [RosterFilm(code: 'SSIS-001', category: '有码')],
+      );
       await pumpPage(tester);
-      await tester.tap(find.text('国产'));
-      await _waitFor(tester, find.text('暂无人物'));
-      // 名册里没有“国产”这个标签（roster 0 人），筛出空列表是诚实的，
-      // 不是 bug；视频库上国产走主分类筛（见 SQL 重放脚本）。
-      expect(find.text('暂无人物'), findsOneWidget);
+      await _waitFor(tester, find.text('无码女'));
+      await tester.tap(find.text('无码流出'));
+      await _waitForGone(tester, find.text('有码女'));
+      expect(find.text('无码女'), findsOneWidget);
       expect(find.text('有码女'), findsNothing);
-      await tester.tap(find.text('三册全部'));
-      await _settle(tester);
+      await tester.tap(find.text('中文字幕'));
+      await _waitFor(tester, find.text('暂无人物'));
+      expect(find.text('暂无人物'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('actress-missav-category-all')),
+      );
+      await _waitFor(tester, find.text('有码女'));
+      expect(find.text('无码女'), findsOneWidget);
       expect(find.text('有码女'), findsOneWidget);
-      expect(find.text('无码男'), findsOneWidget);
     });
 
     testWidgets('点男优只留男优，头像走库里的 avatarUrl', (tester) async {
