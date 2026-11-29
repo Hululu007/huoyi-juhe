@@ -188,6 +188,18 @@ class CloudDriveEngine {
   Timer? _diskWriteTimer;
   final Future<Directory> Function()? _catalogCacheDir;
 
+  /// 目录页静默刷新发现新文件的钩子（2026-11-29 刮削后台
+  /// 自动批挂）：刷新成功且新页里有旧页没有的文件 id 时，
+  /// 以 (网盘 id, 文件夹 id, 新出现的文件) 回调一次。队列
+  /// 侧据此把新文件喂进后台刮削；钩子本身不做任何判定，
+  /// 回调抛错不影响刷新主流程。
+  void Function(
+    String providerId,
+    String folderId,
+    List<CloudDriveFile> newFiles,
+  )?
+  onFolderPageRefreshed;
+
   /// STRM 内容读取上限（指针文件只有几行，8KB 足够；超了也只取前 8KB）。
   static const _strmMaxBytes = 8192;
 
@@ -363,6 +375,91 @@ class CloudDriveEngine {
     }
   }
 
+  /// 后台发现专用列取（2026-11-29 刮削后台自动批）：按页
+  /// 直取一家网盘一个文件夹的原始文件页（不经目录页缓存
+  /// 转换），顺手把文件条目记进条目缓存（已有不覆盖）——
+  /// 广告处置真移要靠条目缓存里的文件本体（百度 path 等
+  /// 在 extra 里）。失败抛 [AppFailure]，调用方（队列）按
+  /// 退避口径处理。
+  Future<({List<CloudDriveFile> files, bool hasMore})> listDriveFolderFiles(
+    String providerId,
+    String folderId,
+    int page,
+  ) async {
+    final provider = _provider(providerId);
+    if (provider == null) throw AppFailure('未知的网盘：$providerId');
+    final credentials = _credentials(providerId);
+    try {
+      final result = await provider.listFolder(
+        _httpClient,
+        credentials,
+        folderId,
+        page,
+      );
+      for (final file in result.files) {
+        final key = dramaId(providerId, file.id);
+        if (!_cache.containsKey(key)) {
+          _remember(key, file, CloudCoverSource.placeholder);
+        }
+      }
+      return (files: result.files, hasMore: result.hasMore);
+    } on CloudDriveException catch (e) {
+      throw AppFailure(e.message);
+    }
+  }
+
+  /// 网盘根文件夹 id（未知的网盘回空串）。
+  String driveRootFolderId(String providerId) =>
+      _provider(providerId)?.rootFolderId ?? '';
+
+  /// 已登录（存有凭证）的网盘 id 列表（限本引擎认识的网盘）。
+  List<String> loggedInDriveIds() =>
+      _credentialStore.loggedInProviderIds(_providers.keys);
+
+  /// 把文件移回指定 id 的文件夹（广告处置回退用）：文件与
+  /// 目标夹本体优先从条目缓存取（百度的路径在 extra 里），
+  /// 缓存没有时用只有 id 的最小条目——百度会因此如实报缺
+  /// 路径、回退失败，文件仍留在广告夹里可人工移回。失败
+  /// 回 (false, 原因)，不抛错。
+  Future<({bool moved, String reason})> moveDriveFileToFolderById({
+    required String providerId,
+    required String fileId,
+    required String targetFolderId,
+  }) async {
+    final provider = _provider(providerId);
+    if (provider == null) return (moved: false, reason: '未知的网盘：$providerId');
+    try {
+      final credentials = _credentials(providerId);
+      final file =
+          _cache[dramaId(providerId, fileId)]?.file ??
+          CloudDriveFile(
+            id: fileId,
+            name: '',
+            isFolder: false,
+            kind: CloudFileKind.other,
+          );
+      final cachedFolder = _cache[dramaId(providerId, targetFolderId)]?.file;
+      final targetPath = targetFolderId == provider.rootFolderId
+          ? (cachedFolder?.extra['path'] ?? '/')
+          : cachedFolder?.extra['path'];
+      await provider.moveFile(
+        _httpClient,
+        credentials,
+        file,
+        targetFolderId,
+        targetFolderPath: targetPath,
+      );
+      _clearCatalogCaches();
+      return (moved: true, reason: '已移回原文件夹');
+    } on AppFailure catch (e) {
+      return (moved: false, reason: e.message);
+    } on CloudDriveException catch (e) {
+      return (moved: false, reason: e.message);
+    } catch (e) {
+      return (moved: false, reason: '移动失败：$e');
+    }
+  }
+
   void _remember(String key, CloudDriveFile file, CloudCoverSource coverSource) {
     if (_cache.length >= _cacheCap) {
       _cache.remove(_cache.keys.first);
@@ -518,6 +615,7 @@ class CloudDriveEngine {
     bool isRoot,
   ) {
     if (!_refreshingPages.add(key)) return;
+    final oldFiles = _folderPages[key]?.files;
     unawaited(() async {
       try {
         await _backgroundGate();
@@ -544,6 +642,25 @@ class CloudDriveEngine {
             isRoot: isRoot,
           ),
         );
+        // 新文件信号（刮削后台自动批）：新页里旧页没有的
+        // 文件 id 喂给钩子，判定与入队都在队列侧。
+        final hook = onFolderPageRefreshed;
+        if (hook != null) {
+          final oldIds = <String>{
+            for (final file in oldFiles ?? const <CloudDriveFile>[]) file.id,
+          };
+          final fresh = [
+            for (final file in result.files)
+              if (!oldIds.contains(file.id)) file,
+          ];
+          if (fresh.isNotEmpty) {
+            try {
+              hook(provider.id, folderId, fresh);
+            } catch (_) {
+              // 钩子失败不影响刷新主流程。
+            }
+          }
+        }
       } catch (_) {
         // 静默：刷新失败不打扰正在看的旧页。
       } finally {

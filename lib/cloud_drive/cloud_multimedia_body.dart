@@ -45,13 +45,16 @@ import 'cloud_cover_scrape.dart';
 import 'cloud_drive_client.dart';
 import 'cloud_drive_factory.dart';
 import 'pan_scrape_adapter.dart';
+import 'pan_scrape_ad_disposal.dart';
 import 'pan_scrape_archiver.dart';
+import 'pan_scrape_auto_queue.dart';
 import 'pan_scrape_move_executor.dart';
 import 'pan_scrape_adapters_impl.dart';
 import 'pan_scrape_archive.dart';
 import 'pan_scrape_cache.dart';
 import 'pan_scrape_identify.dart';
 import 'pan_scrape_models.dart';
+import 'pan_scrape_progress_bar.dart';
 import 'pan_scrape_service.dart';
 import 'pan_scrape_settings.dart';
 import 'pan_scrape_settings_page.dart';
@@ -151,6 +154,15 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   /// 刮后真实归档编排器（补移动批）：与刮削服务共用同一
   /// 份缓存（归档标记打在那里）；服务重建时一并作废。
   PanScrapeArchiver? _archiver;
+
+  /// 后台自动刮削队列（2026-11-29 后台自动批）：进程级单
+  /// 例，登录起轮发现＋后台刮＋广告处置；本页只挂它的进
+  /// 度条与虚拟集中呈现，页面生死不影响队列。
+  PanScrapeAutoQueue? _autoQueue;
+
+  /// 虚拟集中（移不动转虚拟）的条目键集合：正常列表里隐
+  /// 藏、只在「广告·未识别」集合里露面。
+  var _virtualDisposedKeys = const <String>{};
   String _categoryFilter = '';
   final _pageCache = <String, ({List<_PanEntry> entries, String warning})>{};
   var _generation = 0;
@@ -193,6 +205,9 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       built = PanScrapeService(
         settings: _scrapeSettings,
         deps: deps,
+        // 与后台队列共用同一份缓存实例：两边同写同读一份，
+        // 免得两个 PrefsCache 实例整表互覆（后台自动批）。
+        cache: PanScrapeAutoQueue.sharedCacheFor(_scrapeSettings),
         avatarFiller: (name) => gfriends.avatarFor(name, deps),
       );
     }
@@ -219,6 +234,37 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       unawaited(_loadScrapeSettings());
     }
     if (_drives.isNotEmpty) unawaited(_load());
+    if (!_fakePipeline) unawaited(_attachAutoQueue());
+  }
+
+  /// 挂上后台自动队列：起单例（首开本页时装配）、订阅处置
+  /// 变更、把当前登录集合喂给它。队列起不来不挡浏览。
+  Future<void> _attachAutoQueue() async {
+    try {
+      final queue = await PanScrapeAutoBootstrap.start();
+      if (!mounted) return;
+      _autoQueue = queue;
+      queue.disposalVersion.addListener(_onDisposalChanged);
+      await _reloadVirtualDisposed();
+      queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
+      if (mounted) setState(() {});
+    } catch (_) {
+      // 后台队列是补数设施，装配失败静默、页面照常浏览。
+    }
+  }
+
+  void _onDisposalChanged() => unawaited(_reloadVirtualDisposed());
+
+  Future<void> _reloadVirtualDisposed() async {
+    final queue = _autoQueue;
+    if (queue == null) return;
+    try {
+      final keys = await queue.disposalStore.virtualItemKeys();
+      if (!mounted) return;
+      setState(() => _virtualDisposedKeys = keys);
+    } catch (_) {
+      // 账本读不到时不藏任何条目（防误藏，与处置口径一致）。
+    }
   }
 
   Future<void> _loadScrapeSettings() async {
@@ -230,6 +276,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         _scrapeService = null;
         _archiver = null;
       });
+      unawaited(PanScrapeAutoBootstrap.reloadSettings(loaded));
     } catch (_) {
       // 读不到就用出厂默认档，刮削是补数、不挡列表。
     }
@@ -262,6 +309,8 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       _categoryFilter = '';
       _pageCache.clear();
       _entries = const [];
+      // 登录集合变了同步给后台队列：新登录起发现轮、退出清队。
+      _autoQueue?.onLoggedInProviders(entries.map(_providerIdOf).toSet());
     }
     return changed;
   }
@@ -269,6 +318,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   @override
   void dispose() {
     _generation++;
+    _autoQueue?.disposalVersion.removeListener(_onDisposalChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -625,6 +675,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       _archiver = null;
       if (!_scrapeSettings.archiveViewEnabled) _categoryFilter = '';
     });
+    unawaited(PanScrapeAutoBootstrap.reloadSettings(next));
     unawaited(_enrichAll(_entries, _generation));
   }
 
@@ -715,9 +766,16 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     return Column(
       key: const ValueKey('pan-multimedia-body'),
       children: [
+        if (_autoQueue != null)
+          PanScrapeProgressBar(
+            queue: _autoQueue!,
+            focusProviderId: _selectedSource,
+          ),
         _driveRow(),
         _searchRow(),
-        if (_scrapeSettings.archiveViewEnabled) _categoryRow(),
+        if (_scrapeSettings.archiveViewEnabled ||
+            _entries.any((e) => _virtualDisposedKeys.contains(e.key)))
+          _categoryRow(),
         if (_drillStack.isNotEmpty) _breadcrumbRow(),
         if (_error.isNotEmpty && _entries.isNotEmpty)
           Padding(
@@ -826,18 +884,24 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
 
   /// 刮后分类筛选行（虚拟归档视图）：只列当前页真出现
   /// 过、且设置里勾选启用的分类；选中后海报墙只显该类。
+  /// 广告处置的虚拟集中集合（「广告·未识别」）也挂在这行：
+  /// 与归档视图开关无关，本页有虚拟集中条目时就出现。
   Widget _categoryRow() {
     final present = <String>{
       for (final entry in _entries)
         if (_scrapeCategory[entry.key] != null) _scrapeCategory[entry.key]!,
     };
     final chips = [
-      for (final category in panScrapeCategories)
-        if (present.contains(category.id) &&
-            _scrapeSettings.enabledCategories.contains(category.id))
-          category,
+      if (_scrapeSettings.archiveViewEnabled)
+        for (final category in panScrapeCategories)
+          if (present.contains(category.id) &&
+              _scrapeSettings.enabledCategories.contains(category.id))
+            category,
     ];
-    if (chips.isEmpty) return const SizedBox.shrink();
+    final hasAdEntries = _entries.any(
+      (e) => _virtualDisposedKeys.contains(e.key),
+    );
+    if (chips.isEmpty && !hasAdEntries) return const SizedBox.shrink();
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
@@ -856,6 +920,16 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
               label: Text(category.label),
               selected: _categoryFilter == category.id,
               onSelected: (_) => setState(() => _categoryFilter = category.id),
+            ),
+            const SizedBox(width: 8),
+          ],
+          if (hasAdEntries) ...[
+            ChoiceChip(
+              key: const ValueKey('pan-multimedia-category-ad_unidentified'),
+              label: const Text(panAdCollectionLabel),
+              selected: _categoryFilter == panAdCollectionCategoryId,
+              onSelected: (_) =>
+                  setState(() => _categoryFilter = panAdCollectionCategoryId),
             ),
             const SizedBox(width: 8),
           ],
@@ -944,12 +1018,23 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     if (_entries.isEmpty) {
       return const Center(child: Text('这里空空如也'));
     }
-    final visible = _categoryFilter.isEmpty
-        ? _entries
+    // 虚拟集中条目（广告处置移不动的）：正常视图与归档分
+    // 类里都隐藏，只在「广告·未识别」集合里露面。
+    final visible = _categoryFilter == panAdCollectionCategoryId
+        ? [
+            for (final entry in _entries)
+              if (_virtualDisposedKeys.contains(entry.key)) entry,
+          ]
+        : _categoryFilter.isEmpty
+        ? [
+            for (final entry in _entries)
+              if (!_virtualDisposedKeys.contains(entry.key)) entry,
+          ]
         : [
             for (final entry in _entries)
-              if ((_scrapeCategory[entry.key] ?? 'unidentified') ==
-                  _categoryFilter)
+              if (!_virtualDisposedKeys.contains(entry.key) &&
+                  (_scrapeCategory[entry.key] ?? 'unidentified') ==
+                      _categoryFilter)
                 entry,
           ];
     if (visible.isEmpty) {

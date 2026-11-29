@@ -35,6 +35,7 @@ class PanScrapeOutcome {
     required this.categoryId,
     required this.fromCache,
     required this.visitedSites,
+    this.chainErrored = false,
   });
 
   final PanScrapeIdentity identity;
@@ -52,6 +53,11 @@ class PanScrapeOutcome {
 
   /// 本次实际打过的站（记账/排障用）。
   final List<String> visitedSites;
+
+  /// 本次链上有没有站是「抛错重试用尽」而非「查不到」：
+  /// 后台队列判「终局未识别」时用——抛错不算链走完，
+  /// 不能据此判广告（2026-11-29 广告处置口径）。
+  final bool chainErrored;
 }
 
 class PanScrapeService {
@@ -130,12 +136,15 @@ class PanScrapeService {
     final chain = settings.chainFor(identity.chainKey);
     final bySite = <String, PanScrapedMeta>{};
     final visited = <String>[];
+    var chainErrored = false;
     PanScrapedMeta? merged;
     for (final siteId in chain) {
       final adapter = adapters[siteId];
       if (adapter == null) continue;
       visited.add(siteId);
-      final meta = await _fetchWithRateLimit(adapter, identity);
+      final fetched = await _fetchWithRateLimit(adapter, identity);
+      if (fetched.errored) chainErrored = true;
+      final meta = fetched.meta;
       if (meta != null && !meta.isEmpty) {
         bySite[siteId] = meta;
         merged = PanScrapeMerger.merge(bySite, settings);
@@ -188,7 +197,13 @@ class PanScrapeService {
     }
 
     await cache.put(itemKey, identity.stableKey, merged);
-    return _outcome(identity, merged, fromCache: false, visited: visited);
+    return _outcome(
+      identity,
+      merged,
+      fromCache: false,
+      visited: visited,
+      chainErrored: chainErrored,
+    );
   }
 
   bool _isComplete(PanScrapedMeta meta) =>
@@ -199,6 +214,7 @@ class PanScrapeService {
     PanScrapedMeta? meta, {
     required bool fromCache,
     required List<String> visited,
+    bool chainErrored = false,
   }) {
     return PanScrapeOutcome(
       identity: identity,
@@ -207,11 +223,14 @@ class PanScrapeService {
       categoryId: panClassify(identity, meta),
       fromCache: fromCache,
       visitedSites: visited,
+      chainErrored: chainErrored,
     );
   }
 
   /// 单站取数：串行化同站请求＋最小间隔＋重试上限。
-  Future<PanScrapedMeta?> _fetchWithRateLimit(
+  /// 返回 (meta, errored)：errored 表示本站是抛错重试用尽
+  /// （与「查不到」回 null 区分，见 [PanScrapeOutcome.chainErrored]）。
+  Future<({PanScrapedMeta? meta, bool errored})> _fetchWithRateLimit(
     PanScrapeAdapter adapter,
     PanScrapeIdentity identity,
   ) async {
@@ -233,6 +252,7 @@ class PanScrapeService {
         deps: deps,
       );
       PanScrapedMeta? result;
+      var errored = false;
       var attempts = 0;
       while (true) {
         attempts++;
@@ -243,11 +263,12 @@ class PanScrapeService {
         } catch (_) {
           if (attempts > rate.maxRetries) {
             result = null;
+            errored = true;
             break;
           }
         }
       }
-      return result;
+      return (meta: result, errored: errored);
     } finally {
       completer.complete();
     }

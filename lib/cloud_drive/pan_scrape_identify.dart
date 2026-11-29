@@ -9,6 +9,7 @@
 /// （无码标记、连写 cid、国产前缀）与 DMM cid 换算。
 library;
 
+import '../actress/actress_models.dart';
 import 'cloud_cover_scrape.dart';
 import 'cloud_filename.dart';
 
@@ -221,13 +222,39 @@ String? panExtractCid(String strippedName) {
   return null;
 }
 
+/// 渠道前缀救援：名字以「0 开头 3 位序号＋字母」打头时，用
+/// [actressCanonicalCode] 的规范形作番号候选；规范形不是标准
+/// 番号形态（字母头-数字尾 / FC2 形）时不认，回 null 交回后
+/// 续分型。本函数只决定「要不要问规范形」，归一规则全在规
+/// 范形函数里，刮削侧不另立规则。
+String? _prefixedCanonicalRescue(String stripped) {
+  final upper = stripped.toUpperCase();
+  if (!RegExp(r'^0\d{2}[A-Z]').hasMatch(upper)) return null;
+  final canon = actressCanonicalCode(upper);
+  if (canon.startsWith('FC2-')) return canon;
+  if (RegExp(r'^[A-Z][A-Z0-9]*-\d{2,8}$').hasMatch(canon)) return canon;
+  return null;
+}
+
 /// 主识别：文件名/文件夹名 → 分型与钥匙。
 PanScrapeIdentity panIdentify(String rawName) {
   final stripped = panStripNoise(rawName);
   final upper = stripped.toUpperCase();
 
   // 1) 番号提取（既有提取器，内含 FC2/HEYZO/日期素人等形态）。
-  final code = panCoverExtractCode(rawName);
+  // 归一收敛（2026-11-29 番号归一批口径）：提取到的番号一律
+  // 过唯一的 [actressCanonicalCode] 定形为 bare 形（渠道序号
+  // 前缀 001hmnf-071 → HMNF-071），刮削侧不自写第二份归一；
+  // 提取器提不到时走 [_prefixedCanonicalRescue]（连写前缀形
+  // 001HMNF071 提取器不认）。连写 cid 文法（259luxu 等数字
+  // 厂牌本体）不经此口——其判别在下方 panExtractCid，不受
+  // 归一影响（与番号归一批报告 §三⑦ 口径一致）。
+  var code = panCoverExtractCode(rawName);
+  if (code != null && code.isNotEmpty) {
+    code = actressCanonicalCode(code);
+  } else {
+    code = _prefixedCanonicalRescue(stripped);
+  }
   if (code != null && code.isNotEmpty) {
     if (code.startsWith('FC2')) {
       return PanScrapeIdentity(
