@@ -288,7 +288,7 @@ extension _PlayerPagePreload on _PlayerPageState {
     final offline = await _offlineSource(episode);
     if (offline != null) {
       trace?.source = 'offline';
-      return (offline, null);
+      return (await _withPreparedSubs(offline), null);
     }
     // 跨部预取：信息流已提前取到的下一部第一集地址，播放页直接用，不再发一次
     // 网络请求。只在 ApiClient 默认路径（contentLoader 为空）时读共享存储，
@@ -359,7 +359,7 @@ extension _PlayerPagePreload on _PlayerPageState {
         height = next.height > 0 ? next.height : null;
       }
     }
-    return (online, height);
+    return (await _withPreparedSubs(online), height);
   }
 }
 

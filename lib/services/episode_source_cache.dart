@@ -65,6 +65,17 @@ class EpisodeSource {
     originalUrl,
   );
 
+  /// 只换外挂字幕（.sub 批：取源出口做转码／配对预处理时用）。
+  EpisodeSource withSubs(List<ExternalSubtitle> next) => EpisodeSource(
+    url,
+    keyHex,
+    variants,
+    vertical,
+    next,
+    headers,
+    originalUrl,
+  );
+
   factory EpisodeSource.fromResponse(Map<String, dynamic> response) {
     final data = response['data'] is Map
         ? Map<String, dynamic>.from(response['data'] as Map)

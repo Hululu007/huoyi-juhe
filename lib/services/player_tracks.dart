@@ -48,6 +48,9 @@ class ExternalSubtitle {
 
 /// 可挂载的字幕格式白名单（魔蚁口径）；lrc 在列但 ExoPlayer 无
 /// 渲染器，宿主挂载时跳过（见 NativePlayerPlugin 的格式映射）。
+/// sub 在列但走的是 Dart 侧预处理：文本 .sub（MicroDVD／
+/// SubViewer）起播前转 SRT 落缓存再挂载，VobSub 解不了丢弃
+/// （见 subtitle_sub_convert.dart），不直接递给宿主。
 const Set<String> externalSubtitleFormats = <String>{
   'srt',
   'vtt',
@@ -56,6 +59,7 @@ const Set<String> externalSubtitleFormats = <String>{
   'ttml',
   'xml',
   'lrc',
+  'sub',
 };
 
 String _textOf(Map<dynamic, dynamic> map, List<String> keys) {

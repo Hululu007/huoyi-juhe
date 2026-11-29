@@ -40,6 +40,7 @@ import '../services/native_player.dart';
 import '../services/pip_window.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_tracks.dart';
+import '../services/subtitle_sub_convert.dart';
 import '../services/app_update.dart';
 import '../services/playback_issue.dart';
 import '../services/player_failure_report.dart';
@@ -477,6 +478,27 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _setSkipSettings(IntroOutroSkipSettings settings) {
     setState(() => _skipSettings = settings);
     unawaited(IntroOutroSkipStore.saveFor(_skipDramaKey, settings));
+  }
+
+  /// 外挂字幕预处理挂点（.sub 批）：在取源出口统一办——文本
+  /// .sub 转 SRT 落缓存、本地文件同目录同名字幕自动配对。
+  /// 挂在这里而不是起播流中段：起播流里多插一次 await 会打乱
+  /// 预热接管与静默重试的时序（player_warm_next 回归实证）；
+  /// 取源出口对起播／预热／离线源一视同仁，create 与默认挂载
+  /// 拿到的都是处理后的 subs，externalUrl 比对天然一致。
+  /// 全程 best-effort，失败原样返回。
+  Future<EpisodeSource> _withPreparedSubs(EpisodeSource source) async {
+    final hasSubFile = source.subs.any(
+      (sub) => sub.format.toLowerCase() == 'sub',
+    );
+    final uri = Uri.tryParse(source.url);
+    final isLocal = uri != null && uri.scheme == 'file';
+    if (!hasSubFile && !isLocal) return source;
+    final subs = await prepareExternalSubtitles(
+      source.subs,
+      videoUrl: source.url,
+    );
+    return source.withSubs(subs);
   }
 
   /// 外挂字幕默认挂载（同步批 A8）：轨道是宿主异步就绪的，轮询
