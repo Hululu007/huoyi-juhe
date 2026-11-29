@@ -13,11 +13,6 @@ import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/comic_page_layout.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/widgets/comic/comic_image_tile.dart';
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/block/aes.dart';
-import 'package:pointycastle/block/modes/gcm.dart';
-
-import 'support/fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -92,7 +87,7 @@ void main() {
     expect((noHeaders.imageProvider as NetworkImage).headers, isNull);
   });
 
-  testWidgets('comic tile rebuilds its provider when the key changes', (
+  testWidgets('comic tile rebuilds its provider when the image changes', (
     tester,
   ) async {
     var calls = 0;
@@ -101,27 +96,20 @@ void main() {
       return MemoryImage(_onePixelPng);
     }
 
-    Widget tile(String key) => MaterialApp(
+    Widget tile(String url) => MaterialApp(
       home: Scaffold(
         body: ComicImageTile(
-          image: ComicImage(
-            url: 'https://images.test/encrypted.png',
-            encryptKeyHex: key,
-          ),
+          image: ComicImage(url: url),
           pageNumber: 1,
           providerFactory: factory,
         ),
       ),
     );
 
-    await tester.pumpWidget(
-      tile('404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f'),
-    );
+    await tester.pumpWidget(tile('https://images.test/page-1.png'));
     await tester.pump();
     expect(calls, 1);
-    await tester.pumpWidget(
-      tile('084c62edae6d27c93ecac110d890cf3fc0db7e81eebdea250e73844d411a0c84'),
-    );
+    await tester.pumpWidget(tile('https://images.test/page-2.png'));
     await tester.pump();
     expect(calls, 2);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -161,63 +149,6 @@ void main() {
     expect(requested, hasLength(1));
     expect(requested.single.path, contains('/_session/cap-launch-1/'));
     expect(find.text('正在加载第 1 页'), findsNothing);
-    expect(find.text('第 1 页加载失败'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('encrypted comic provider downloads and decrypts with only UA', (
-    tester,
-  ) async {
-    final requested = <Uri>[];
-    final headers = <Map<String, List<String>>>[];
-    final keyHex =
-        '404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f';
-    final key = _hexBytes(keyHex);
-    final nonce = Uint8List.fromList(List<int>.generate(12, (i) => i + 1));
-    final wire = _encryptMangaImage(_onePixelPng, key, nonce);
-    final previous = HttpOverrides.current;
-    HttpOverrides.global = _FakeImageHttpOverrides(
-      requested,
-      body: wire,
-      headers: headers,
-    );
-    addTearDown(() => HttpOverrides.global = previous);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ComicReaderPage(
-          bookId: 'comic-test',
-          title: '漫画',
-          chapters: _chapters,
-          startIndex: 0,
-          readerStore: _ComicStore(),
-          cache: MemoryChapterCache(),
-          chapterLoader: (_) async => [
-            ComicImage(
-              url: 'https://images.test/encrypted.png',
-              encryptKeyHex: keyHex,
-            ),
-          ],
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 300)),
-    );
-    await tester.pump();
-    expect(requested, hasLength(1));
-    expect(requested.single.host, 'images.test');
-    expect(headers.single['user-agent'], [
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-    ]);
-    expect(
-      headers.single.keys.any(
-        (name) =>
-            name.toLowerCase() == 'authorization' ||
-            name.toLowerCase().startsWith('x-fq-'),
-      ),
-      isFalse,
-    );
     expect(find.text('第 1 页加载失败'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -703,23 +634,6 @@ void main() {
   });
 }
 
-Uint8List _hexBytes(String value) {
-  final bytes = Uint8List(value.length ~/ 2);
-  for (var i = 0; i < bytes.length; i++) {
-    bytes[i] = int.parse(value.substring(i * 2, i * 2 + 2), radix: 16);
-  }
-  return bytes;
-}
-
-Uint8List _encryptMangaImage(Uint8List plain, Uint8List key, Uint8List nonce) {
-  final cipher = GCMBlockCipher(AESEngine())
-    ..init(true, AEADParameters(KeyParameter(key), 128, nonce, Uint8List(0)));
-  final encrypted = cipher.process(plain);
-  return Uint8List(nonce.length + encrypted.length)
-    ..setRange(0, nonce.length, nonce)
-    ..setRange(nonce.length, nonce.length + encrypted.length, encrypted);
-}
-
 final _chapters = [
   Chapter(itemId: 'chapter-1', title: '第一章', volumeName: ''),
   Chapter(itemId: 'chapter-2', title: '第二章', volumeName: ''),
@@ -888,23 +802,20 @@ class _ComicStore implements ReaderStore {
 /// answers every image request with a valid 1x1 PNG so `NetworkImage`
 /// can decode without touching the network or any disk cache.
 class _FakeImageHttpOverrides extends HttpOverrides {
-  _FakeImageHttpOverrides(this.requested, {this.body, this.headers});
+  _FakeImageHttpOverrides(this.requested);
 
   final List<Uri> requested;
-  final Uint8List? body;
-  final List<Map<String, List<String>>>? headers;
 
   @override
   HttpClient createHttpClient(SecurityContext? context) =>
-      _FakeImageHttpClient(requested, body ?? _onePixelPng, headers);
+      _FakeImageHttpClient(requested, _onePixelPng);
 }
 
 class _FakeImageHttpClient implements HttpClient {
-  _FakeImageHttpClient(this.requested, this.body, this.headerSink);
+  _FakeImageHttpClient(this.requested, this.body);
 
   final List<Uri> requested;
   final Uint8List body;
-  final List<Map<String, List<String>>>? headerSink;
   bool _autoUncompress = true;
 
   @override
@@ -916,9 +827,7 @@ class _FakeImageHttpClient implements HttpClient {
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requested.add(url);
-    final values = <String, List<String>>{};
-    headerSink?.add(values);
-    return _FakeImageHttpRequest(body, values);
+    return _FakeImageHttpRequest(body, <String, List<String>>{});
   }
 
   @override
