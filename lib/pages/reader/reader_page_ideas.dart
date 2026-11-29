@@ -69,6 +69,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     if (ideaSnapshot.isEmpty) return;
     _setControlsVisible(false);
     final chapter = sourceChapter ?? widget.chapters[_index];
+    final replyLoader = _ideasReplyLoader(chapter);
     // Keep immersive on while the sheet is open (#57): the sheet pushes a
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
@@ -115,7 +116,15 @@ extension _ReaderPageIdeas on _ReaderPageState {
             },
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-            replyLoader: _ideasReplyLoader(),
+            replyLoader: replyLoader,
+            // 本树没有上游那种已缓存的 bookDetail：作者账号现取现填，
+            // 面板空串起步、拿到后由 _loadAuthor 补徽标。
+            loadAuthorId: replyLoader == null
+                ? null
+                : () async =>
+                      (await ApiClient.instance.bookDetail(widget.bookId))
+                          .author
+                          .id,
           ),
         ),
       );
@@ -167,19 +176,19 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Null when the caller injected its own comment data or when a chapter
   /// cache was injected (both mark an offline caller), which keeps the reply
   /// counter a plain read-only number for them.
-  Future<CommentReplyPage> Function(String commentId)? _ideasReplyLoader() {
+  Future<CommentReplyPage> Function(BookComment)? _ideasReplyLoader(
+    Chapter chapter,
+  ) {
     if (widget.commentResolver != null ||
         widget.ideasLoader != null ||
         widget.chapterCache != null) {
       return null;
     }
     if (widget.bookId.isEmpty) return null;
-    return (commentId) => ApiClient.instance.commentReplies(
+    return (comment) => ApiClient.instance.paragraphCommentReplies(
       widget.bookId,
-      commentId,
-      groupId: widget.bookId,
-      // 段评在 503 命名空间，书评是 501；用错会拿到空列表。
-      commentSource: 503,
+      chapter.itemId,
+      comment,
     );
   }
 }
