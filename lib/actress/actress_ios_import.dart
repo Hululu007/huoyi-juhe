@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 
+import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
 import 'actress_db_source.dart';
 import 'actress_library_version.dart';
@@ -116,7 +117,10 @@ class _ActressIosImportTileState extends State<ActressIosImportTile> {
       setState(() {
         _running = false;
         _progress = null;
-        _error = '导入失败：${e.toString().split('\n').first}';
+        // 异常一律走 importFailureZh 中文化（2026-11-29 强取
+        // 点专查批）：旧写法把 e.toString() 首行原样上界面，
+        // 英文异常原文（空值强取、文件系统等）会直达用户。
+        _error = '导入失败：${importFailureZh(e)}';
       });
     } finally {
       try {

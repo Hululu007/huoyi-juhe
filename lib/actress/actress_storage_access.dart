@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/import_failure_record.dart';
+
 /// 演员库存储授权（SAF）：全部文件访问权限之外的第二条授权路。
 ///
 /// 背景（2026-11-26 安卓兼容批）：本包 targetSdk 36，分区存储在
@@ -141,8 +143,26 @@ class ActressStorageAccess {
 
   /// 把授权文档拷到 destPath（原生侧临时文件落定）。失败抛错，
   /// 由镜像同步决定整单失败还是跳过这一本。
-  Future<int> copyDocument(String uri, String destPath) {
-    return _copyDocument(uri, destPath).timeout(const Duration(minutes: 5));
+  ///
+  /// 通道异常在此脱壳（2026-11-29 强取点专查批）：
+  /// PlatformException 的 toString 带着英文包装壳
+  /// （`PlatformException(copy_failed, …, null, null)`），
+  /// 穿到镜像错误文案就会上界面——只取原生侧给的消息过清洗
+  /// 后换成普通 StateError 往上抛，镜像层的失败判定不变。
+  Future<int> copyDocument(String uri, String destPath) async {
+    try {
+      return await _copyDocument(
+        uri,
+        destPath,
+      ).timeout(const Duration(minutes: 5));
+    } on PlatformException catch (e) {
+      final message = e.message;
+      throw StateError(
+        message == null || message.isEmpty
+            ? '拷贝失败'
+            : sanitizeImportFailureReason(message),
+      );
+    }
   }
 
   /// 持久授权还在不在（被系统撤销/容器重启丢授权时回 false）。
@@ -430,10 +450,12 @@ class ActressDbMirror {
               mainDbPath: '',
               dbPaths: dbPaths,
               copiedCount: copied,
-              error: '主库镜像失败：$e',
+              // 镜像错误会进绑定结果的 note 上界面：异常一律
+              // 过清洗，不许带英文原文（2026-11-29 专查批）。
+              error: '主库镜像失败：${sanitizeImportFailureReason('$e')}',
             );
           }
-          firstError ??= '有库镜像失败：$e';
+          firstError ??= '有库镜像失败：${sanitizeImportFailureReason('$e')}';
           continue;
         }
       }

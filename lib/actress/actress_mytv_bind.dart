@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../services/import_failure_record.dart';
 import '../services/public_folder.dart';
 import 'actress_storage_access.dart';
 
@@ -636,7 +637,9 @@ class ActressMytvBind {
         hasFolderGrant: true,
       );
     } catch (e) {
-      onError('文件夹授权读取失败：$e');
+      // note 会上界面：异常先过清洗，不许带英文原文
+      //（2026-11-29 强取点专查批，与镜像层同口径）。
+      onError('文件夹授权读取失败：${sanitizeImportFailureReason('$e')}');
       return null;
     }
   }

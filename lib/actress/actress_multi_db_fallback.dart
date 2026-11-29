@@ -181,9 +181,21 @@ class MultiDbFilmFallback implements FilmDbFallbackProvider {
     } catch (_) {
       return const [];
     }
+    // 排序用的修改时间先逐个安全取：扫描与排序之间文件被删/
+    // 被镜像清理时 statSync 会抛错，旧写法在 try 外排序，一
+    // 个消失的文件能把整条兜底查询带崩（2026-11-29 专查批）。
+    final modifiedByPath = <String, DateTime>{};
+    for (final file in targets) {
+      try {
+        modifiedByPath[file.path] = file.statSync().modified;
+      } catch (_) {
+        modifiedByPath[file.path] = DateTime.fromMillisecondsSinceEpoch(0);
+      }
+    }
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
     targets.sort((a, b) {
-      final at = a.statSync().modified;
-      final bt = b.statSync().modified;
+      final at = modifiedByPath[a.path] ?? epoch;
+      final bt = modifiedByPath[b.path] ?? epoch;
       return bt.compareTo(at);
     });
     return [for (final file in targets.take(maxExtraDbs)) file.path];

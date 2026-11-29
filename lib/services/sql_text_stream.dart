@@ -1,5 +1,9 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
+
+import 'import_failure_record.dart';
+
 /// SQL 文本的字节级切行解码（2026-11-28 导入解码修复批）。
 ///
 /// 病根：导入链旧写法是 `字节流.transform(utf8.decoder)`——把
@@ -115,11 +119,35 @@ String _decodeSqlLine(List<int> lineBytes, int lineNumber, int lineStart) {
 
 /// 导入失败给用户看的中文原因：解码类异常（FormatException，
 /// 如 UTF-8 解码失败）统一转成中文说法，原始英文异常只由
-/// 调用方另行记日志，不许再甩到用户脸上；其它异常取首行
-/// （与历史口径一致，多为已中文化的 StateError 文案）。
+/// 调用方另行记日志，不许再甩到用户脸上；其它异常一律过
+/// [sanitizeImportFailureReason] 同一套清洗——认得出的英文
+/// 异常类（文件系统/SQLite 等）换成中文说法、定版中文文案
+/// 剥掉异常类名前缀后保留、整句无中文的回总括句。
+///
+/// 旧实现只特判 FormatException，其余异常 `toString()` 首行
+/// 原样透传（还带着 `Bad state:` 这类英文前缀）：系统版本
+/// 差异下导入链拿到的空值强取异常（`Null check operator
+/// used on a null value`，火蚁侧同签名实报）、通道
+/// PlatformException、sqflite DatabaseException 都能直达
+/// 界面，2026-11-29 强取点专查批在此收口到清洗函数一处。
 String importFailureZh(Object error) {
   if (error is FormatException) {
     return '文件内容有损坏或编码不对，导入已停止（现有数据库没有改动）';
   }
-  return error.toString().split('\n').first;
+  // 通道异常先脱壳：PlatformException 的 toString 带着英文
+  // 包装壳（`PlatformException(code, message, …)`），整串过
+  // 清洗会因消息里带中文而被当成定版文案整串透传——只取
+  // 消息本体再清洗（消息为空回总括句）。
+  final text = sanitizeImportFailureReason(
+    error is PlatformException
+        ? (error.message ?? '')
+        : error.toString(),
+  );
+  // 清洗的总括句自带「导入失败」开头，而调用方多在前面再拼
+  // 阶段前缀（「导入失败（女优库导入）：」之类），原样拼会
+  // 叠词；换成不带主语的说法，拼到任何前缀后都通顺。
+  if (text == '导入失败，现有数据库没有改动') {
+    return '出错了，现有数据库没有改动';
+  }
+  return text;
 }
