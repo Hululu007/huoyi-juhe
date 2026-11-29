@@ -234,21 +234,25 @@ void main() {
     expect(find.textContaining('包文件缺失'), findsOneWidget);
   });
 
-  testWidgets('成人插件未解锁时已装卡不显示', (tester) async {
+  testWidgets('成人插件已装卡照常显示（插件区不受境界控制）', (tester) async {
+    // 2026-11-29 19:49 令改口径：插件区不受境界控制。此前本测
+    // 钉的是「未解锁时已装卡不显示」的旧成人闸行为——那正是
+    // 令要摘的过滤，现反向钉死：初始境界下成人插件卡必须在。
     await tester.runAsync(
       () => store.installBundleText(
         bundleText(id: 'com.idj.ext.adult', name: '成人插件', adult: true),
       ),
     );
     await tester.pumpWidget(sectionHost());
-    await tester.pumpAndSettle();
-    // 等已装列表加载完（空态文案出现说明加载已落定）。
-    await pumpUntilFound(tester, find.textContaining('还没有安装插件'));
+    await pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('plugin-installed-row-com.idj.ext.adult')),
+    );
     expect(
       find.byKey(const ValueKey('plugin-installed-row-com.idj.ext.adult')),
-      findsNothing,
+      findsOneWidget,
     );
-    expect(find.text('成人插件'), findsNothing);
+    expect(find.text('成人插件'), findsOneWidget);
   });
 
   testWidgets('市场安装失败：界面提示是中文人话、不带英文异常原文', (tester) async {

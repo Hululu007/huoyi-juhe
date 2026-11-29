@@ -17,6 +17,7 @@ import '../widgets/home/drama_site_grid.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/site_grid_dialog.dart';
+import '../widgets/site_import_flow.dart';
 import 'category_page.dart';
 import 'local_library_page.dart';
 import 'mine_page.dart';
@@ -148,27 +149,55 @@ List<({String id, String name})> unifiedVideoZoneSites(
   return out;
 }
 
-/// 影视区可见站表：只留已解锁的站。201 个成人站按内嵌分档登记顺序
-/// （adultVideoSiteOrder，删核心前的核心登记顺序）均分 4 档（元婴 3000
-/// 开第 1 档、化神 8000 第 2 档、炼虚 15000 第 3 档、合体 30000 全开）；
-/// 未解锁的站完全隐藏，不在列表里出现，不灰掉、不占位、不露站名，
-/// 修为到了自动出现。非成人站原样保留。种子行 `seed_<id>` 与 jar 行
-/// `jar:<jarId>:<key>` 查档位时先归一化成核心站 id（见
-/// adultSiteIdForUnifiedId），从未进过核心的站不分档、原样保留。
+/// 切站弹窗内置区的 id 集（纯函数）：统一表前三路（核心影视站、
+/// 午夜 jar 站、内置导入站）＋包内打包站点库行（sqlManaged +
+/// bundled；用户自导的站点库行没有 bundled 标记、不在此列）。
+/// 境界分档锁只管这个集合——[videoZoneSiteEntries] 的分区与
+/// [visibleVideoZoneSites] 的门禁共用同一份集合，两处口径不许分叉。
+Set<String> builtinVideoZoneIds(List<SourceEntry> customEntries) => {
+  for (final site in videoZoneSites()) site.id,
+  for (final entry in midnightJarVideoSites(customEntries)) entry.id,
+  for (final entry in builtinImportedVideoSites(customEntries)) entry.id,
+  for (final entry in customEntries)
+    if (entry.extra['sqlManaged'] == true &&
+        entry.extra['bundled'] == true)
+      entry.id,
+};
+
+/// 影视区可见站表。**分档门禁只作用于内置区**（[builtinVideoZoneIds]）：
+/// 内置成人站按分档表（adultVideoSiteOrder，2026-11-29 放低一级：
+/// 初始境界开第 1 档、元婴 3000 第 2 档、化神 8000 第 3 档、炼虚
+/// 15000 全开）未解锁的完全隐藏，不灰掉、不占位、不露站名，修为
+/// 到了自动出现；种子行 `seed_<id>` 与 jar 行 `jar:<jarId>:<key>`
+/// 查档位时先归一化成核心站 id（见 adultSiteIdForUnifiedId）。
+/// **导入区与插件区的站不受境界控制**（用户 2026-11-29 19:49 令）：
+/// 第四路用户导入站、用户自导站点库行、插件站任何境界全数保留——
+/// 哪怕其 id 归一化后撞上分档表也不许拦。
 List<({String id, String name})> visibleVideoZoneSites(
   List<SourceEntry> customEntries,
   int xp,
 ) {
   final all = unifiedVideoZoneSites(customEntries);
-  final adultOrder = adultVideoSiteOrder;
-  final visibleIds = visibleSiteIds(
-    [for (final site in all) site.id],
-    adultOrder,
+  final builtinIds = builtinVideoZoneIds(customEntries);
+  final pluginIds = <String>{
+    for (final entry in customEntries)
+      if (entry.kind == SourceKind.idjPlugin) entry.id,
+  };
+  final gatedVisible = visibleSiteIds(
+    [
+      for (final site in all)
+        if (builtinIds.contains(site.id) && !pluginIds.contains(site.id))
+          site.id,
+    ],
+    adultVideoSiteOrder,
     xp,
   ).toSet();
   return [
     for (final site in all)
-      if (visibleIds.contains(site.id)) site,
+      if (!builtinIds.contains(site.id) ||
+          pluginIds.contains(site.id) ||
+          gatedVisible.contains(site.id))
+        site,
   ];
 }
 
@@ -207,17 +236,8 @@ List<SiteGridEntry> videoZoneSiteEntries(
   // 按来源集判区、不用 customById 查 `builtin`：用户站 id 若与
   // 内置站撞 id，统一表去重已只留内置那条，区判定也要跟着保留
   // 内置（customById 里后写入的用户行会盖掉内置行，不能靠它判）。
-  final builtinIds = <String>{
-    for (final site in videoZoneSites()) site.id,
-    ...midnightIds,
-    // 包内打包站点库的行（sqlManaged + bundled 标记）：站点已
-    // 随包内置直显，计入内置区（2026-11-28 取消激活令）。用户
-    // 自导的 sqlManaged 行没有 bundled 标记，仍进导入区。
-    for (final entry in customEntries)
-      if (entry.extra['sqlManaged'] == true &&
-          entry.extra['bundled'] == true)
-        entry.id,
-  };
+  // 与分档门禁共用同一份内置区 id 集（见 builtinVideoZoneIds）。
+  final builtinIds = builtinVideoZoneIds(customEntries);
   final pluginIds = <String>{
     for (final entry in customEntries)
       if (entry.kind == SourceKind.idjPlugin) entry.id,
@@ -332,32 +352,26 @@ List<({String id, String name, String kind})> visibleFilmZoneSites(
   return out;
 }
 
-/// 影视区用户自导站列表：只留已解锁的影视站。
+/// 影视区用户自导站列表（VideoPage 用户网格）。
 ///
-/// 在 [videoPagePlayableSites]（只列用户自己导入的站）之上再过两遍：
-/// ①短剧过滤（[isFilmVideoSite]，与短剧区共用同一份短剧判据）——
+/// 在 [videoPagePlayableSites]（只列用户自己导入的站）之上只过一遍
+/// 短剧过滤（[isFilmVideoSite]，与短剧区共用同一份短剧判据）——
 /// 用户自导的短剧蜘蛛（名字带短剧/漫剧、或 id 在短剧集里）归短剧区
 /// 药丸（visibleShortDramaSites 已收用户导入站，不会丢站），不进
-/// 影视区这张用户网格；②现有的可见性逻辑（[visibleSiteIds]）：
-/// 行 id 能归一化到分档表里的成人站按档位解锁（元婴 3000 开第 1 档、
-/// 化神 8000 第 2 档、炼虚 15000 第 3 档、合体 30000 全开），未解锁
-/// 的不进列表；不在表里的站（用户自己的采集/py 站）原样保留。
-/// 修为到了自动出现，列表随修为变化（VideoPage 监听修为快照）。
+/// 影视区这张用户网格。
+/// **境界分档锁不作用于用户自导站**（用户 2026-11-29 19:49 令：
+/// 导入区不受境界控制）：哪怕行 id 归一化后撞上分档表也原样保留，
+/// 任何境界全数可见。此前这里过 visibleSiteIds 按档位拦用户站，
+/// 属门禁漏出内置区、已按令摘除；[xp] 参数仅为兼容既有调用点保留，
+/// 不再参与过滤。
 List<SourceEntry> visibleVideoPagePlayableSites(
   List<SourceEntry> entries,
   int xp,
 ) {
   final playable = videoPagePlayableSites(entries);
-  final visibleIds = visibleSiteIds(
-    [for (final entry in playable) entry.id],
-    adultVideoSiteOrder,
-    xp,
-  ).toSet();
   return [
     for (final entry in playable)
-      if (visibleIds.contains(entry.id) &&
-          isFilmVideoSite(entry.id, entry.name))
-        entry,
+      if (isFilmVideoSite(entry.id, entry.name)) entry,
   ];
 }
 
@@ -509,28 +523,47 @@ class _VideoPageState extends State<VideoPage> {
   /// jar 视频站 + 内置导入视频站 + 用户导入的影视站）：点药丸弹居中弹窗，站点四列网格，点一项即切换
   /// 并持久化。分类走右上角分类按钮进分类页（卡片上方不再放分类
   /// 这一排，分类弹窗已废弃）。
-  Future<void> _openVideoZoneSiteSwitcher() async {
+  /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
+  /// 第一个命中的新站决定打开的区与滚动定位，优先于默认区
+  /// 解析；平时不传。
+  Future<void> _openVideoZoneSiteSwitcher({
+    List<String> landOnSiteIds = const [],
+  }) async {
     // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
     // 那程没装上时在这里补装，不再整场全 0。
     await SiteLibraryService.instance.ensureLoadedForRead();
     await SourceRegistry.instance.syncSqlSites();
     if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
+    // 同影视弹窗：站点库行缺席时包内资产直读兜底组表，装载
+    // 失败原因上弹窗空态（2026-11-29 考古定案三修法）。
     final entries = videoZoneSiteEntries(
-      withCloudDriveSites(SourceRegistry.instance.custom),
+      withCloudDriveSites(
+        await SourceRegistry.instance.customWithBundledRosterFallback(),
+      ),
       xp,
     );
+    final loadFailureHint =
+        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+    if (!mounted) return;
     // 站全空时也开弹窗（2026-11-29 批）：弹窗右上角有导入入
     // 口，全 0 状态下用户正需要它去导入/等自愈后的站回来；
     // 旧实现 entries 为空直接 return，弹窗根本打不开。
     if (!mounted) return;
-    final initialZone = await _resolveInitialZone(entries);
+    SiteGridEntry? landing;
+    for (final id in landOnSiteIds) {
+      landing = entries.where((entry) => entry.id == id).firstOrNull;
+      if (landing != null) break;
+    }
+    final initialZone = landing?.zone ?? await _resolveInitialZone(entries);
     if (!mounted) return;
     final picked = await showSiteGridDialog(
       context: context,
       sites: entries,
       selectedId: _videoZoneId,
       initialZone: initialZone,
+      focusSiteId: landing?.id,
+      builtinEmptyHint: loadFailureHint,
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenVideoSwitcher,
@@ -557,17 +590,14 @@ class _VideoPageState extends State<VideoPage> {
     }
   }
 
-  /// 切站弹窗右上角导入钮（2026-11-29 批，照火蚁站点列表右
-  /// 上角导入入口）：去既有「站源管理」页走既有导入流（不另
-  /// 造导入器），返回后重开弹窗，三区计数即时刷新。
+  /// 切站弹窗右上角导入钮（2026-11-29 用户令，照魔蚁站点列表
+  /// 同位钮）：弹窗已由 + 钮关掉，这里走导入分流框（本地多选 /
+  /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
+  /// 导完重开弹窗、落到新站所在区并滚动定位。
   Future<void> _importSitesThenReopenVideoSwitcher() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const SourceManagementPage(),
-      ),
-    );
+    final result = await runSiteImportFlow(context);
     if (!mounted) return;
-    await _openVideoZoneSiteSwitcher();
+    await _openVideoZoneSiteSwitcher(landOnSiteIds: result.importedSiteIds);
   }
 
   /// 弹窗里删/藏了当前午夜站：当前站不在可见表里就回落到首站（或空）。

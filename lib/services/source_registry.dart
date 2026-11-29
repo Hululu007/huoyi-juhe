@@ -18,7 +18,9 @@ import 'local_db_site_content.dart';
 import 'm3u_export_db.dart';
 import 'site_health_tracking_client.dart';
 import 'site_identity.dart';
+import 'import_failure_record.dart';
 import 'site_library.dart';
+import 'sql_text_stream.dart' show importFailureZh;
 import 'zakatv_builtin.dart';
 import 'idj_plugin_store.dart';
 import 'idj_runtime.dart';
@@ -405,6 +407,10 @@ class SourceRegistry {
   bool? debugSqlImportedOverride;
   bool? debugSqlBundledOverride;
 
+  /// 对账撤行护栏的测试接缝：非 null 时 syncSqlSites 用它代替
+  /// SiteLibraryService 的「盘上库还在但本程装载失败」实值。
+  bool? debugSqlLoadFailedOverride;
+
   /// 测试专用重置：清掉已加载状态与全部登记行，让单测能模拟
   /// 全新安装态重新 load。生产代码不调。
   void debugResetForTest() {
@@ -417,6 +423,7 @@ class SourceRegistry {
     debugSqlStationsOverride = null;
     debugSqlImportedOverride = null;
     debugSqlBundledOverride = null;
+    debugSqlLoadFailedOverride = null;
   }
 
   static const _customKey = 'juhe_custom_sources';
@@ -445,6 +452,34 @@ class SourceRegistry {
   bool _loaded = false;
 
   List<SourceEntry> get custom => List.unmodifiable(_custom);
+
+  /// 弹窗组表用的条目表：登记表本体 [custom] 已含站点库行时
+  /// 原样返回；一行 sql 行都没有时（首启静默装库失败/未成，
+  /// 登记表里没有内置站行），并上包内资产直读的打包行兜底
+  /// （仅内存拼表，不进登记表、不落盘）——内置站显示不再押
+  /// 在装库成败上（2026-11-29 考古定案＋用户「内置站零数据
+  /// 库依赖」令）。兜底行与登记行同 id 时以登记行为准。站点
+  /// 真正打开仍走登记行（代码文件靠装库落盘）：装库每程都
+  /// 在重试，装成后 sql 行回来、本兜底自动失效。
+  Future<List<SourceEntry>> customWithBundledRosterFallback() async {
+    final base = custom;
+    if (base.any((entry) => entry.extra['sqlManaged'] == true)) {
+      return base;
+    }
+    try {
+      final stations =
+          await SiteLibraryService.instance.bundledRosterStations();
+      if (stations.isEmpty) return base;
+      final existingIds = {for (final entry in base) entry.id};
+      return [
+        ...base,
+        for (final entry in buildSqlSiteEntries(stations, bundled: true))
+          if (!existingIds.contains(entry.id)) entry,
+      ];
+    } catch (_) {
+      return base;
+    }
+  }
 
   Future<void> load() async {
     if (_loaded) return;
@@ -523,7 +558,10 @@ class SourceRegistry {
     _registerCustomSites();
     await _autoClassifyMixedPy();
     await syncIdjPluginSites();
-    await syncSqlSites();
+    // 走对账本体不走共飞口：本体开头会 await load()，若这里走
+    // 共飞口、对账在飞时 load 尾链会等一程正在等 load 的对账，
+    // 自等死锁。本体内部的 load() 此时已 _loaded、直接返回。
+    await _syncSqlSitesImpl();
     // 网盘当站：启动加载后按登录状态刷新内存站表（登录/退出后
     // 由登录界面另行调用 refresh）。fail-soft 在 refresh 内部。
     unawaited(CloudDriveStations.refresh());
@@ -1571,30 +1609,58 @@ class SourceRegistry {
     }
   }
 
-  /// 站点库对账：仿 syncIdjPluginSites 的 wanted-map 模式，只动
-  /// extra['sqlManaged'] == true 的行，用户自导站/插件站不碰。
-  /// 已导入 → 按站点库 stations 建行（buildSqlSiteEntries）；
-  /// 未导入 → wanted 为空、SQL 行全撤（删库回名单态靠这条）。
-  /// 整体 fail-soft：站点库服务读失败不动现有行。load 末尾调
-  /// 一次；导入/删除站点库后由数据库管理页再调。
-  /// 已存在行的 enabled（用户开关）按 id 保留，不因对账复活。
-  Future<void> syncSqlSites() async {
+  Future<void>? _syncSqlFlight;
+
+  /// 站点库对账（公开口）：并发调用共飞——冷启链、登记表
+  /// load() 尾链、切站弹窗、导入任务四路都可能同时调到，只跑
+  /// 一程，其余等同一程的结果（2026-11-29 复查：真机上多程
+  /// 交错时，其中一程若在装载中途读到 imported=false，会把
+  /// 已建好的 SQL 行按「未导入」全撤并落盘，桌面窗口窄测不出、
+  /// 真机重装耗时秒级窗口宽）。load() 尾链调本体
+  /// [_syncSqlSitesImpl]，不走此口（防自等死锁，见 load 内注）。
+  Future<void> syncSqlSites() {
+    final inFlight = _syncSqlFlight;
+    if (inFlight != null) return inFlight;
+    final flight = _syncSqlSitesImpl().whenComplete(() {
+      _syncSqlFlight = null;
+    });
+    _syncSqlFlight = flight;
+    return flight;
+  }
+
+  /// 站点库对账本体：仿 syncIdjPluginSites 的 wanted-map 模式，
+  /// 只动 extra['sqlManaged'] == true 的行，用户自导站/插件站
+  /// 不碰。已导入 → 按站点库 stations 建行
+  /// （buildSqlSiteEntries）；未导入 → wanted 为空、SQL 行全撤
+  /// （删库回名单态靠这条）——**例外（撤行护栏）**：未导入是
+  /// 「盘上库还在、本程装载失败」且存量行非空时保留存量行、
+  /// 不落盘清除（见本体注释）。整体 fail-soft：站点库服务读
+  /// 失败不动现有行。load 末尾调一次；导入/删除站点库后由数
+  /// 据库管理页再调。已存在行的 enabled（用户开关）按 id 保
+  /// 留，不因对账复活。
+  Future<void> _syncSqlSitesImpl() async {
     try {
       await load();
       final List<SiteLibraryStation> stations;
       final bool imported;
       final bool bundled;
+      final bool loadFailed;
       if (debugSqlStationsOverride != null ||
           debugSqlImportedOverride != null ||
-          debugSqlBundledOverride != null) {
+          debugSqlBundledOverride != null ||
+          debugSqlLoadFailedOverride != null) {
         stations = debugSqlStationsOverride ?? const [];
         imported = debugSqlImportedOverride ?? false;
         bundled = debugSqlBundledOverride ?? false;
+        loadFailed = debugSqlLoadFailedOverride ?? false;
       } else {
         await SiteLibraryService.instance.load();
         imported = SiteLibraryService.instance.imported;
         bundled = SiteLibraryService.instance.isBundledLoad;
         stations = SiteLibraryService.instance.stations;
+        loadFailed =
+            !imported &&
+            SiteLibraryService.instance.loadFailedWithLibraryOnDisk;
       }
       final wanted = <String, SourceEntry>{};
       if (imported) {
@@ -1625,6 +1691,13 @@ class SourceRegistry {
         for (final entry in _custom)
           if (entry.extra['sqlManaged'] == true) entry.id: entry,
       };
+      if (!imported && loadFailed && oldSql.isNotEmpty) {
+        // 撤行护栏（2026-11-29 考古定案）：盘上库还在、只是本
+        // 程装载失败——保留存量行原样（内存与落盘都不动），
+        // 不许把一程失败放大成永久全空。库被删/从未导入（文
+        // 件不在）时 loadFailed 为假，照旧撤行回名单态。
+        return;
+      }
       var changed = oldSql.length != wanted.length;
       if (!changed) {
         for (final item in wanted.entries) {
@@ -1648,8 +1721,15 @@ class SourceRegistry {
       ];
       _registerCustomSites();
       await _persist();
-    } catch (_) {
+    } catch (e) {
       // 对账失败不打断启动与选站；下次导入/删库/启动会再触发。
+      // 2026-11-29 复查补：失败必须可见——落盘一条中文记录，
+      // 站源管理页顶部失败卡会展示，不再全吞无痕（三区全 0
+      // 时至少能看到为什么）。
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点登记同步失败：${importFailureZh(e)}',
+      );
     }
   }
 

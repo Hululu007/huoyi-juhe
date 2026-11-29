@@ -183,6 +183,10 @@ class GlobalSearchTarget {
 /// 口径——视频站按 [adultVideoSiteOrder] 分 4 档，阅读站按核心阅读登记
 /// 顺序分同样的 4 档；不在分档表里 = 非成人站，原样保留。未解锁的成人
 /// 站连搜索都不进，结果不会漏给没解锁的用户。
+/// 注意本谓词只按 id 判档位；**适用范围由调用方限定在内置侧站点**
+/// （裸站行、核心阅读站、内置登记行）——用户导入站不受境界控制
+/// （2026-11-29 19:49 令），[globalSearchTargets] 对非内置侧登记
+/// 条目不调本谓词。
 bool globalSearchSiteVisible(
   String siteId,
   int xp, {
@@ -228,6 +232,14 @@ List<GlobalSearchTarget> globalSearchTargets({
   bool passesScope(String id) => siteIds == null || siteIds.contains(id);
   bool passesGate(String id, {required bool readingCore}) =>
       xp == null || globalSearchSiteVisible(id, xp, readingCore: readingCore);
+  // 境界门禁只对内置侧登记条目生效（内置导入行、午夜 jar 内置行、
+  // 包内打包站点库行）；用户导入条目不受境界控制（用户 2026-11-29
+  // 19:49 令），哪怕 id 归一化后撞上分档表也照常可搜。
+  bool entryGateApplies(SourceEntry entry) =>
+      entry.extra['builtin'] == true ||
+      (entry.extra['sqlManaged'] == true &&
+          entry.extra['bundled'] == true) ||
+      isMidnightJarBuiltin(entry);
   bool passesShortDrama(String id, String name) =>
       !shortDramaOnly || isShortDramaSite(adultSiteIdForUnifiedId(id), name);
 
@@ -269,7 +281,8 @@ List<GlobalSearchTarget> globalSearchTargets({
     final type = entry.contentType;
     if (!passesType(type) ||
         !passesScope(entry.id) ||
-        !passesGate(entry.id, readingCore: false) ||
+        (entryGateApplies(entry) &&
+            !passesGate(entry.id, readingCore: false)) ||
         !passesShortDrama(entry.id, entry.name)) {
       continue;
     }

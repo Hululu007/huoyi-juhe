@@ -14,8 +14,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 同款的锁页（大锁图标 + 「影视源需要元婴期」+ 还差多少修为约几集
 /// 短剧 + 去我的页看进度），不露任何站名与内容；修为到了自动显示
 /// 影视源。站列表只留已解锁的站：统一站表走现有的
-/// [visibleVideoZoneSites]（见 video_page_tier_test），用户自导站
-/// 走新增的 [visibleVideoPagePlayableSites]（同一种可见性逻辑）。
+/// [visibleVideoZoneSites]（见 video_page_tier_test；分档只拦其中
+/// 的内置区站），用户自导站走 [visibleVideoPagePlayableSites]
+/// （2026-11-29 19:49 令后不再过分档：导入区不受境界控制）。
 void main() {
   late Directory hiveDir;
 
@@ -132,20 +133,24 @@ void main() {
         ),
       ];
 
-  test('用户自导站：修为 0 时分档站一个都不露，不分档站原样保留', () {
+  test('用户自导站：修为 0 时全数可见（导入区不受境界控制）', () {
+    // 2026-11-29 19:49 令改口径：境界分档锁只管内置区。此前本组
+    // 断言「用户 jar 站归一化撞分档表按档位拦」——那正是令要摘的
+    // 漏出路径，现反向钉死：撞第 4 档末尾的 ZakaJavrate 在 xp=0
+    // 也必须可见。
     final visible = visibleVideoPagePlayableSites(playableEntries(), 0);
     final ids = visible.map((site) => site.id).toSet();
-    expect(ids.contains('jar:user_jar:ZakaMjv011'), isFalse);
-    expect(ids.contains('jar:user_jar:ZakaJavrate'), isFalse);
+    expect(ids.contains('jar:user_jar:ZakaMjv011'), isTrue);
+    expect(ids.contains('jar:user_jar:ZakaJavrate'), isTrue);
     expect(ids.contains('import_adult'), isTrue);
     expect(ids.contains('import_user_maccms'), isTrue);
   });
 
-  test('用户自导站：元婴 3000 时第 1 档出现，第 4 档还不出现', () {
+  test('用户自导站：任何修为下都全数可见（3000 同账）', () {
     final visible = visibleVideoPagePlayableSites(playableEntries(), 3000);
     final ids = visible.map((site) => site.id).toSet();
     expect(ids.contains('jar:user_jar:ZakaMjv011'), isTrue);
-    expect(ids.contains('jar:user_jar:ZakaJavrate'), isFalse);
+    expect(ids.contains('jar:user_jar:ZakaJavrate'), isTrue);
   });
 
   test('用户自导站：合体 30000 时全部开完', () {

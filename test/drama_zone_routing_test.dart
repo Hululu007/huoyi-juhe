@@ -250,19 +250,21 @@ void main() {
     expect(ids.contains('seed_x51'), isTrue);
   });
 
-  test('午夜区分档：xojav/porncgw 第 2 档、x51 第 3 档，未解锁时隐藏', () {
+  test('午夜区分档：xojav 第 1 档初始即开、porncgw/x51 第 2 档未解锁时隐藏', () {
     // 门禁开关测试期默认就是开的（正式恢复只改初值）；要验“未解锁隐藏”，
     // 先关掉再测，测完恢复（与 video_page_tier_test 同款做法）。
     final wasDisabled = cultivationAdultTierGateDisabledForTesting;
     cultivationAdultTierGateDisabledForTesting = false;
     try {
       final entries = SourceRegistry.instance.custom;
+      // 2026-11-29 门槛放低：第 1 档（xojav）xp 0 即开；
+      // 第 2 档（porncgw、x51）未解锁时隐藏，3000 解锁。
       final locked = visibleVideoZoneSites(entries, 0);
       final lockedIds = {for (final site in locked) site.id};
-      expect(lockedIds.contains('seed_xojav'), isFalse);
+      expect(lockedIds.contains('seed_xojav'), isTrue);
       expect(lockedIds.contains('seed_porncgw'), isFalse);
       expect(lockedIds.contains('seed_x51'), isFalse);
-      final unlocked = visibleVideoZoneSites(entries, 30000);
+      final unlocked = visibleVideoZoneSites(entries, 3000);
       final unlockedIds = {for (final site in unlocked) site.id};
       expect(unlockedIds.contains('seed_xojav'), isTrue);
       expect(unlockedIds.contains('seed_porncgw'), isTrue);
@@ -276,8 +278,9 @@ void main() {
     expect(adultTierForSiteId('seed_porncgw', adultVideoSiteOrder), 1);
     // x51 下标 187：201 站时 187*4~/201 = 3（第 4 档）；资源站追加与
     // 魔蚁 v63 合入后总数 278 时为第 3 档；2026-11-28 对齐补齐后
-    // 总数 377，187*4~/377 = 1（第 2 档），解锁从炼虚 15000 提前到
-    // 化神 8000——公式本意，不是分档真错。
+    // 总数 377，187*4~/377 = 1（第 2 档）——公式本意，不是分档
+    // 真错。（该档解锁门槛另按门槛表走：2026-11-29 放低后为
+    // 元婴 3000。）
     expect(adultTierForSiteId('seed_x51', adultVideoSiteOrder), 1);
     expect(adultTierForSiteId('hddj', adultVideoSiteOrder), 0);
     // hgdj 是期望过时、不是分档真错：登记表里 hgdj 下标 100、总数

@@ -92,12 +92,10 @@ class _MinePluginSectionState extends State<MinePluginSection> {
 
   @override
   Widget build(BuildContext context) {
-    final gateOpen = idjAdultGateOpen(currentCultivationXp());
+    // 插件区不受境界控制（用户 2026-11-29 19:49 令）：已装插件
+    // 全数列出，成人与否不按修为过滤（此前挂过成人闸，已摘除）。
     final visibleInstalled = [
-      for (final plugin in _installed ?? const <IdjInstalledPlugin>[])
-        if (!(plugin.entry.adult || (plugin.manifest?.adult ?? false)) ||
-            gateOpen)
-          plugin,
+      for (final plugin in _installed ?? const <IdjInstalledPlugin>[]) plugin,
     ];
     return Column(
       key: const ValueKey('mine-plugin-section'),

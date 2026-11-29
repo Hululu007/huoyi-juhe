@@ -160,20 +160,21 @@ void main() {
     });
 
     test('各档门槛前后', () {
-      expect(adultTierUnlocked(0, 2999), isFalse);
-      expect(adultTierUnlocked(0, 3000), isTrue);
-      expect(adultTierUnlocked(1, 7999), isFalse);
-      expect(adultTierUnlocked(1, 8000), isTrue);
-      expect(adultTierUnlocked(2, 14999), isFalse);
-      expect(adultTierUnlocked(2, 15000), isTrue);
-      expect(adultTierUnlocked(3, 29999), isFalse);
-      expect(adultTierUnlocked(3, 30000), isTrue);
+      // 2026-11-29 门槛整体放低一级：第 1 档 xp 0 即开（无「差
+      // 一点」一侧）、第 2 档 3000、第 3 档 8000、第 4 档 15000。
+      expect(adultTierUnlocked(0, 0), isTrue);
+      expect(adultTierUnlocked(1, 2999), isFalse);
+      expect(adultTierUnlocked(1, 3000), isTrue);
+      expect(adultTierUnlocked(2, 7999), isFalse);
+      expect(adultTierUnlocked(2, 8000), isTrue);
+      expect(adultTierUnlocked(3, 14999), isFalse);
+      expect(adultTierUnlocked(3, 15000), isTrue);
       expect(adultTierUnlocked(-1, 999999), isFalse);
       expect(adultTierUnlocked(4, 999999), isFalse);
     });
 
     test('档位对应境界名', () {
-      expect(adultTierRealmNames, ['元婴期', '化神期', '炼虚期', '合体期']);
+      expect(adultTierRealmNames, ['炼气期', '元婴期', '化神期', '炼虚期']);
       expect(adultTierForSiteId('b', ['a', 'b', 'c', 'd']), 1);
       expect(adultTierForSiteId('z', ['a', 'b', 'c', 'd']), isNull);
     });
@@ -182,43 +183,42 @@ void main() {
       // 登记表 8 个站：下标 0,1→第 1 档；2,3→第 2 档；4,5→第 3 档；6,7→第 4 档。
       const registry = ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7'];
       const all = ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 'fruit'];
-      // 元婴期之前：成人站一条都不露，非成人站（fruit）照常在。
-      final before = visibleSiteIds(all, registry, 2999);
-      expect(before, ['fruit']);
-      expect(before, isNot(contains('s0')));
-      // 元婴期：只列第 1 档。
-      expect(visibleSiteIds(all, registry, 3000), ['s0', 's1', 'fruit']);
-      expect(visibleSiteIds(all, registry, 3000), isNot(contains('s2')));
-      // 化神期：第 1、2 档。
-      expect(visibleSiteIds(all, registry, 8000), ['s0', 's1', 's2', 's3', 'fruit']);
-      expect(visibleSiteIds(all, registry, 8000), isNot(contains('s4')));
-      // 炼虚期：第 1、2、3 档。
+      // 2026-11-29 放低一级后：第 1 档初始即开（xp 0 就在），
+      // 非成人站（fruit）照常在；第 2 档仍一条不露。
+      final atStart = visibleSiteIds(all, registry, 0);
+      expect(atStart, ['s0', 's1', 'fruit']);
+      expect(atStart, isNot(contains('s2')));
+      // 元婴期（3000）：第 1、2 档。
+      expect(visibleSiteIds(all, registry, 3000), ['s0', 's1', 's2', 's3', 'fruit']);
+      expect(visibleSiteIds(all, registry, 3000), isNot(contains('s4')));
+      // 化神期（8000）：第 1、2、3 档。
       expect(
-        visibleSiteIds(all, registry, 15000),
+        visibleSiteIds(all, registry, 8000),
         ['s0', 's1', 's2', 's3', 's4', 's5', 'fruit'],
       );
-      expect(visibleSiteIds(all, registry, 15000), isNot(contains('s6')));
-      // 合体期：全部。
-      expect(visibleSiteIds(all, registry, 30000), all);
+      expect(visibleSiteIds(all, registry, 8000), isNot(contains('s6')));
+      // 炼虚期（15000）：全部。
+      expect(visibleSiteIds(all, registry, 15000), all);
     });
 
     test('146 站分档：修为一到门槛对应档的站出现', () {
       final registry = List.generate(146, (i) => 'site$i');
+      // 第 1 档初始即开：xp 0 已有 37 站（下标 0..36）。
+      final atStart = visibleSiteIds(registry, registry, 0);
+      expect(atStart.length, 37);
+      expect(atStart, contains('site0'));
+      expect(atStart, contains('site36'));
+      expect(atStart, isNot(contains('site37')));
       final atYuanYing = visibleSiteIds(registry, registry, 3000);
-      expect(atYuanYing.length, 37);
-      expect(atYuanYing, contains('site0'));
-      expect(atYuanYing, contains('site36'));
-      expect(atYuanYing, isNot(contains('site37')));
+      expect(atYuanYing.length, 73);
+      expect(atYuanYing, contains('site72'));
+      expect(atYuanYing, isNot(contains('site73')));
       final atHuaShen = visibleSiteIds(registry, registry, 8000);
-      expect(atHuaShen.length, 73);
-      expect(atHuaShen, contains('site72'));
-      expect(atHuaShen, isNot(contains('site73')));
+      expect(atHuaShen.length, 110);
+      expect(atHuaShen, contains('site109'));
+      expect(atHuaShen, isNot(contains('site110')));
       final atLianXu = visibleSiteIds(registry, registry, 15000);
-      expect(atLianXu.length, 110);
-      expect(atLianXu, contains('site109'));
-      expect(atLianXu, isNot(contains('site110')));
-      final atHeTi = visibleSiteIds(registry, registry, 30000);
-      expect(atHeTi.length, 146);
+      expect(atLianXu.length, 146);
     });
   });
 
@@ -278,18 +278,18 @@ void main() {
       expect(tier4[tier4.length - 3], 'site200');
     });
 
-    test('修为不到合体两站完全隐藏，到了才出现', () {
+    test('修为不到炼虚（第 4 档新门槛 15000）两站完全隐藏，到了才出现', () {
       final registry = registry201();
-      final before = visibleSiteIds(registry, registry, 29999);
+      final before = visibleSiteIds(registry, registry, 14999);
       expect(before, isNot(contains('missav')));
       expect(before, isNot(contains('javrate')));
-      final atHeTi = visibleSiteIds(registry, registry, 30000);
-      expect(atHeTi, contains('missav'));
-      expect(atHeTi, contains('javrate'));
+      final atLianXu = visibleSiteIds(registry, registry, 15000);
+      expect(atLianXu, contains('missav'));
+      expect(atLianXu, contains('javrate'));
       // 影视区列表本身仍按登记表顺序（不改显示顺序），
       // “排最后”只针对第 4 档分组列表（见上一条）与解锁弹窗。
-      expect(atHeTi.indexOf('javrate'), 15);
-      expect(atHeTi.indexOf('missav'), 40);
+      expect(atLianXu.indexOf('javrate'), 15);
+      expect(atLianXu.indexOf('missav'), 40);
     });
   });
 
@@ -309,19 +309,21 @@ void main() {
     test('各境界新解锁的内容区', () {
       expect(realmUnlockZones(1), ['漫画区']);
       expect(realmUnlockZones(2), ['听书区']);
-      expect(realmUnlockZones(3), ['影视区（第 1 档站）', '直播成人源']);
-      expect(realmUnlockZones(4), ['影视全部分类', '称号', '影视区第 2 档站']);
-      expect(realmUnlockZones(5), ['影视区第 3 档站']);
-      expect(realmUnlockZones(6), ['影视区第 4 档站（全部开完）']);
+      expect(realmUnlockZones(3), ['影视区（第 2 档站）', '直播成人源']);
+      expect(realmUnlockZones(4), ['影视全部分类', '称号', '影视区第 3 档站']);
+      expect(realmUnlockZones(5), ['影视区第 4 档站（全部开完）']);
+      expect(realmUnlockZones(6), isEmpty);
       expect(realmUnlockZones(0), isEmpty);
       expect(realmUnlockZones(13), isEmpty);
     });
 
     test('各境界新解锁的成人站档位', () {
-      expect(realmUnlockAdultTier(3), 0);
-      expect(realmUnlockAdultTier(4), 1);
-      expect(realmUnlockAdultTier(5), 2);
-      expect(realmUnlockAdultTier(6), 3);
+      // 2026-11-29 放低一级：第 1 档初始即开、无升境对应；
+      // 元婴→第 2 档、化神→第 3 档、炼虚→第 4 档、合体无。
+      expect(realmUnlockAdultTier(3), 1);
+      expect(realmUnlockAdultTier(4), 2);
+      expect(realmUnlockAdultTier(5), 3);
+      expect(realmUnlockAdultTier(6), isNull);
       expect(realmUnlockAdultTier(1), isNull);
       expect(realmUnlockAdultTier(13), isNull);
     });

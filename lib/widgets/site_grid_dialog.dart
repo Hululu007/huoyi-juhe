@@ -122,16 +122,28 @@ Future<String?> showSiteGridDialog({
   Future<bool> Function(SiteGridEntry entry)? onDeleteSite,
 
   /// 非空时弹窗标题行右上角显示导入图标钮（2026-11-29 用户
-  /// 令，照火蚁站点列表右上角导入入口）：点钮先关弹窗、再调
-  /// 此回调（调用方打开既有「站源管理」页走既有导入流，返
-  /// 回后重开弹窗刷新三区计数）。不另造第二套导入器。不传
-  /// 则无钮（行为不变）。
+  /// 令，照魔蚁站点列表同位钮）：点钮先关弹窗、再调此回调
+  /// （调用方走导入分流框——本地多选 / 远程配置，见
+  /// site_import_flow.dart——导完重开弹窗并落到新站所在区）。
+  /// 不跳任何管理页。不传则无钮（行为不变）。
   Future<void> Function()? onImport,
+
+  /// 重开弹窗时要滚动定位到的站 id（导入成功后调用方传新站
+  /// id，配合 initialZone 落到新站所在区）：弹窗首帧后把该站
+  /// 卡滚进可视区。不传则不定位（行为不变）。
+  String? focusSiteId,
 
   /// 导入区空时的提示：默认指去「站源管理」导入。影视/午夜切换器
   /// 的统一表自 2026-11-24 起含用户导入站（见 `videoZoneSiteEntries`），
   /// 导入一个视频站就会出现在这里，两个调用点不再覆盖短提示。
   String emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
+
+  /// 内置区为空且非搜索态时显示的整句（调用方在站点库装载
+  /// 失败时传中文原因，见 SiteLibraryService.
+  /// bundledLoadFailureHintZh）：失败直接上屏，用户截图即可
+  /// 定案，不再只剩「没有匹配的站点」一句空话。不传则用
+  /// 默认空态文案（行为不变）。
+  String? builtinEmptyHint,
 
   /// 站点透视（魔蚁同步批 C1）的注入缝：不传用真实单例
   /// （SiteThumbCache.instance + 首页取封面）；测试 / 预览传假的。
@@ -158,7 +170,9 @@ Future<String?> showSiteGridDialog({
         initialZone: initialZone,
         onDeleteSite: onDeleteSite,
         onImport: onImport,
+        focusSiteId: focusSiteId,
         emptyImportHint: emptyImportHint,
+        builtinEmptyHint: builtinEmptyHint,
         maxHeight: screenHeight * 0.6,
         thumbCache: thumbCache,
         thumbFetcher: thumbFetcher,
@@ -178,7 +192,9 @@ class SiteGridDialog extends StatefulWidget {
     this.initialZone = SiteGridZone.builtin,
     this.onDeleteSite,
     this.onImport,
+    this.focusSiteId,
     this.emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
+    this.builtinEmptyHint,
     this.maxHeight = 500,
     this.thumbCache,
     this.thumbFetcher,
@@ -194,7 +210,14 @@ class SiteGridDialog extends StatefulWidget {
 
   /// 标题行右上角导入钮回调（见 [showSiteGridDialog] 同名参数）。
   final Future<void> Function()? onImport;
+
+  /// 滚动定位目标站 id（见 [showSiteGridDialog] 同名参数）。
+  final String? focusSiteId;
   final String emptyImportHint;
+
+  /// 内置区为空且非搜索态时显示的整句（见 [showSiteGridDialog]
+  /// 同名参数）；null 时用默认空态文案。
+  final String? builtinEmptyHint;
   final double maxHeight;
 
   /// 站点透视注入缝（见 [showSiteGridDialog] 同名参数）。
@@ -216,6 +239,21 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   late int _zoneIndex;
   int _flipDirection = 1;
   String _query = '';
+
+  /// 定位目标站卡的键（focusSiteId 命中时套在站卡外层）。
+  final _focusTileKey = GlobalKey();
+
+  /// 首帧后把定位目标站卡滚进可视区；区体有 280ms 翻页动画，
+  /// 动画后位置才稳定，再补滚一次。
+  void _scrollToFocus() {
+    final targetContext = _focusTileKey.currentContext;
+    if (targetContext == null || !targetContext.mounted) return;
+    Scrollable.ensureVisible(
+      targetContext,
+      alignment: 0.25,
+      duration: const Duration(milliseconds: 300),
+    );
+  }
 
   /// 区号 → 区：0 内置区，1 导入区；启用插件区时 2 是插件区。
   List<SiteGridZone> get _zones => widget.enablePluginZone
@@ -252,6 +290,14 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     unawaited(SiteHealthStore.instance.load());
     SiteHealthStore.instance.revision.addListener(_onHealthChanged);
     SiteHealthPrefs.instance.pickerSort.addListener(_onHealthChanged);
+    if (widget.focusSiteId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollToFocus();
+      });
+      Future<void>.delayed(const Duration(milliseconds: 350), () {
+        if (mounted) _scrollToFocus();
+      });
+    }
   }
 
   @override
@@ -409,16 +455,15 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                     ),
                   ),
                   const Spacer(),
-                  // 右上角导入入口（2026-11-29 用户令，照火蚁
-                  // 站点列表右上角）：先关弹窗再走调用方的导入
-                  // 回调（既有站源管理导入流），导完由调用方重
-                  // 开弹窗刷新计数。与 2026-11-27「弹窗不放插
-                  // 件市场/管理区段」的旧令不冲突——这是去既有
-                  // 导入流的跳转钮，不是把市场搬进弹窗。
+                  // 右上角导入入口（2026-11-29 用户令，照魔蚁
+                  // 站点列表同位钮）：先关弹窗再走调用方的导入
+                  // 回调（导入分流框：本地多选 / 远程配置），
+                  // 导完由调用方重开弹窗、落到新站所在区并定位。
+                  // 不跳任何管理页。
                   if (widget.onImport != null)
                     IconButton(
                       key: const ValueKey('site-grid-import'),
-                      tooltip: '导入站点（站源管理）',
+                      tooltip: '导入站点',
                       icon: const Icon(
                         Icons.library_add_outlined,
                         color: moyiCyan,
@@ -590,11 +635,18 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           ? '没有匹配的站点'
           : _zones[_zoneIndex] == SiteGridZone.import
           ? widget.emptyImportHint
+          : _zones[_zoneIndex] == SiteGridZone.builtin &&
+                widget.builtinEmptyHint != null
+          ? widget.builtinEmptyHint!
           : '没有匹配的站点';
       return Center(
-        child: Text(
-          emptyText,
-          style: const TextStyle(fontSize: 14, color: moyiMutedOnDark),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Text(
+            emptyText,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 14, color: moyiMutedOnDark),
+          ),
         ),
       );
     }
@@ -715,7 +767,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final tier = SiteHealthPrefs.instance.enabled.value
         ? SiteHealthStore.instance.tierOf(entry.id)
         : null;
-    return InkWell(
+    final tile = InkWell(
       key: ValueKey('site-grid-row-${entry.id}'),
       onTap: () => Navigator.pop(context, entry.id),
       onLongPress: _canDelete(entry) ? () => _confirmDelete(entry) : null,
@@ -800,6 +852,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         ),
       ),
     );
+    // 定位目标站卡套一层 GlobalKey 壳，供首帧后 ensureVisible 滚动定位。
+    if (widget.focusSiteId != null && entry.id == widget.focusSiteId) {
+      return KeyedSubtree(key: _focusTileKey, child: tile);
+    }
+    return tile;
   }
 
   static Color _healthTierColor(SiteHealthTier tier) => switch (tier) {

@@ -63,65 +63,64 @@ void main() {
     3: ['hsvoice31', 'hysxs'],
   };
 
-  test('修为 0 时只有不分档视频站 + 非成人阅读站', () {
+  test('修为 0 时不分档 + 第 1 档站可见，第 2 档起不露', () {
     gateOff();
     final sites = visibleFilmZoneSites(0, entries);
-    expect(
-      sites.length,
-      65 + nonAdultReading.length,
-    );
     final video = [for (final s in sites) if (s.kind == 'video') s];
     // 不分档影视行 65（站点库批 2026-11-27：68 → 65，jar 工具行
-    // MyConfig/push_agent/MyAll 3 行按剔除令不进站点库）；分档行
-    // 一个都不露。
-    expect(video.length, 65);
+    // MyConfig/push_agent/MyAll 3 行按剔除令不进站点库）+ 第 1 档
+    // 66 = 131；2026-11-29 第 1 档门槛降到 xp 0，初始即开。
+    expect(video.length, 131);
     expect(
       video.any((s) => s.id == 'jar:zakatv:ZakaMjv011'),
-      isFalse,
+      isTrue,
     );
     expect(
       video.any((s) => s.id == 'seed_missav'),
       isFalse,
     );
-    expect(video.any((s) => s.id == 'seed_abjav'), isFalse);
+    // 视频侧露出的分档站必须都在第 1 档。
+    for (final s in video) {
+      final tier = adultTierForSiteId(s.id, adultVideoSiteOrder);
+      expect(tier == null || tier == 0, isTrue, reason: s.id);
+    }
     final reading = [for (final s in sites) if (s.kind != 'video') s];
     expect(
       reading.map((s) => s.id).toSet(),
-      nonAdultReading.toSet(),
+      {...nonAdultReading, ...readingTierAdult[0]!},
     );
-    // 一个成人站都不露。
-    for (final s in sites) {
-      expect(coreAdultReadingSiteIds.contains(s.id), isFalse);
-    }
     expect(sites.any((s) => s.id == 'missav'), isFalse);
     expect(sites.any((s) => s.id == 'javrate'), isFalse);
-    expect(sites.any((s) => s.id == '1000novel'), isFalse);
+    expect(sites.any((s) => s.id == '1000novel'), isTrue);
     expect(sites.any((s) => s.id == 'hsvoice31'), isFalse);
   });
 
-  test('元婴 3000 时第 1 档视频站与第 1 档成人阅读站出现', () {
+  test('元婴 3000 时第 2 档视频站与第 2 档成人阅读站出现', () {
     gateOff();
     final sites = visibleFilmZoneSites(3000, entries);
     final ids = sites.map((s) => s.id).toSet();
-    // 登记表第 1 个视频站（mjv011，jar 行）在第 1 档，3000 修为可见。
+    // 登记表第 1 个视频站（mjv011，jar 行）在第 1 档，初始已可见。
     expect(ids.contains('jar:zakatv:ZakaMjv011'), isTrue);
     // missav 与鉴黄师钉第 4 档末尾，3000 修为还看不到
     //（missav 只剩种子行）。
     expect(ids.contains('seed_missav'), isFalse);
     expect(ids.contains('jar:zakatv:ZakaJavrate'), isFalse);
-    // 阅读登记表第 1 位（1000novel）在第 1 档；第 27 位（hsvoice31）
-    // 在第 4 档，3000 修为还看不到。
+    // 阅读第 1 档（1000novel）初始已开；第 4 档（hsvoice31）
+    // 3000 修为还看不到。
     expect(ids.contains('1000novel'), isTrue);
     expect(ids.contains('hsvoice31'), isFalse);
-    // 视频不分档 65 + 第 1 档 70（站点库批后站集变化，逐档数随
-    // 站集变，见文件头注）；阅读非成人 + 第 1 档 7 个。
+    // 视频不分档 65 + 第 1 档 66 + 第 2 档 116 = 247（站点库批后
+    // 站集变化，逐档数随站集变，见文件头注）；阅读非成人 +
+    // 第 1、2 档。
     expect(
       sites.where((s) => s.kind == 'video').length,
-      135,
+      247,
     );
     expect(
       sites.where((s) => s.kind != 'video').length,
-      nonAdultReading.length + readingTierAdult[0]!.length,
+      nonAdultReading.length +
+          readingTierAdult[0]!.length +
+          readingTierAdult[1]!.length,
     );
   });
 
@@ -130,38 +129,44 @@ void main() {
     final at8000 = visibleFilmZoneSites(8000, entries);
     expect(
       at8000.where((s) => s.kind == 'video').length,
-      217,
+      340,
     );
     expect(
       at8000.where((s) => s.kind != 'video').length,
       nonAdultReading.length +
           readingTierAdult[0]!.length +
-          readingTierAdult[1]!.length,
+          readingTierAdult[1]!.length +
+          readingTierAdult[2]!.length,
     );
-    // 第 3 档的成人阅读站（ho5ho）在 8000 时还不出现。
+    // 第 3 档的成人阅读站（ho5ho）在 8000（化神，第 3 档新门槛）
+    // 出现；第 4 档（hsvoice31）还不出现。
     expect(
       at8000.any((s) => s.id == 'ho5ho'),
+      isTrue,
+    );
+    expect(
+      at8000.any((s) => s.id == 'hsvoice31'),
       isFalse,
     );
     final at15000 = visibleFilmZoneSites(15000, entries);
     expect(
       at15000.where((s) => s.kind == 'video').length,
-      313,
+      377,
     );
     expect(
       at15000.where((s) => s.kind != 'video').length,
       nonAdultReading.length +
           readingTierAdult[0]!.length +
           readingTierAdult[1]!.length +
-          readingTierAdult[2]!.length,
+          readingTierAdult[2]!.length +
+          readingTierAdult[3]!.length,
     );
-    expect(at15000.any((s) => s.id == 'ho5ho'), isTrue);
-    expect(at15000.any((s) => s.id == 'hsvoice31'), isFalse);
+    expect(at15000.any((s) => s.id == 'hsvoice31'), isTrue);
   });
 
-  test('合体 30000 时全部开完，四类齐全，无重复 id', () {
+  test('炼虚 15000 时全部开完，四类齐全，无重复 id', () {
     gateOff();
-    final sites = visibleFilmZoneSites(30000, entries);
+    final sites = visibleFilmZoneSites(15000, entries);
     // 视频 377 行；阅读 31 站。（站点库批口径，见文件头注）
     expect(
       sites.where((s) => s.kind == 'video').length,
@@ -306,16 +311,17 @@ void main() {
       addTearDown(
         () => cultivationAdultTierGateDisabledForTesting = wasDisabled,
       );
-      // 往登记表里只放 mjv011 的 jar 行：修为 0 时视频池是空的
-      // （第 1 档的 mjv011 还没进池）。
+      // 往登记表里只放鉴黄师的 jar 行：修为 0 时视频池是空的
+      // （鉴黄师钉第 4 档、还没进池；2026-11-29 门槛放低后第 1
+      // 档初始即开，原夹具 mjv011 在修为 0 已进池、不再适用）。
       SharedPreferences.setMockInitialValues({
         // 站点库批：一次性迁移已办标记，防夹具的 builtin jar 行被
         // 迁移清理摘掉（生产里旧内置行本就该摘、改走名单+导入）。
         'juhe_sql_builtin_migration_v1': true,
         'juhe_custom_sources': jsonEncode([
           const SourceEntry(
-            id: 'jar:zakatv:ZakaMjv011',
-            name: '🔞mjv011',
+            id: 'jar:zakatv:ZakaJavrate',
+            name: '🔞鉴黄师',
             kind: SourceKind.jarImport,
             extra: {'builtin': true, 'contentType': 'video'},
           ).toJson(),
@@ -343,15 +349,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      // 修为 0 时池里是空的，影视区显示空态，第 1 档的 mjv011 还没进池。
+      // 修为 0 时池里是空的，影视区显示空态，第 4 档的鉴黄师还没进池。
       expect(find.text('暂无可显示的影视站'), findsOneWidget);
-      expect(find.text('作品-jar:zakatv:ZakaMjv011'), findsNothing);
-      // 修为到元婴 3000，第 1 档解锁，首窗里自动出现 mjv011。
+      expect(find.text('作品-jar:zakatv:ZakaJavrate'), findsNothing);
+      // 修为到炼虚 15000（第 4 档新门槛），首窗里自动出现鉴黄师。
       CultivationService.instance.snapshotNotifier.value =
-          const CultivationSnapshot(bonusXp: 3000);
+          const CultivationSnapshot(bonusXp: 15000);
       await tester.pump();
       await tester.pumpAndSettle();
-      expect(find.text('作品-jar:zakatv:ZakaMjv011'), findsOneWidget);
+      expect(find.text('作品-jar:zakatv:ZakaJavrate'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

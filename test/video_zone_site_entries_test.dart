@@ -182,7 +182,11 @@ void main() {
       expect(entries.map((e) => e.id), ['builtin-py', 'user-py']);
     });
 
-    test('分档门禁也拦用户导入的成人站：归一化到分档表的用户站修为不到不列出', () {
+    test('用户导入的成人站不受分档门禁：归一化到分档表也修为 0 列出', () {
+      // 2026-11-29 19:49 令改口径：分档锁只管内置区。此前本测
+      // 钉的是「门禁也拦用户导入站」的旧行为——那正是令要摘的
+      // 漏出路径，现反向钉死：用户站哪怕 id 本身就是分档表里
+      // 的成人站 id，修为 0 也照常列出（导入区）。
       final entries = videoZoneSiteEntries([
         const SourceEntry(
           id: 'user-missav',
@@ -190,7 +194,6 @@ void main() {
           kind: SourceKind.pyImport,
           extra: {'contentType': 'video'},
         ),
-        // id 本身就是分档表里的成人站 id：修为 0 时被拦下。
         const SourceEntry(
           id: 'missav',
           name: 'MissAV',
@@ -199,7 +202,10 @@ void main() {
         ),
       ], 0);
 
-      expect(entries.map((e) => e.id), ['user-missav']);
+      expect(entries.map((e) => e.id), ['user-missav', 'missav']);
+      for (final e in entries) {
+        expect(e.zone, SiteGridZone.import, reason: e.id);
+      }
     });
 
     test('删当前站回落首站：当前站不在表里时 resolveCurrentSiteId 取首站', () {

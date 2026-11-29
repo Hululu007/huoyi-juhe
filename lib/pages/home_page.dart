@@ -55,7 +55,7 @@ import 'search_page.dart';
 import 'home_provider.dart';
 import 'home_tab_switch.dart';
 import 'video_page.dart';
-import 'source_management_page.dart';
+import '../widgets/site_import_flow.dart';
 
 /// 书城首页：以书为主的书架。
 ///
@@ -222,32 +222,29 @@ class _HomePageState extends ConsumerState<HomePage> {
         dramaSiteById(id).name;
   }
 
-  /// 切站弹窗右上角导入钮（2026-11-29 批，照火蚁站点列表右
-  /// 上角导入入口）：去既有「站源管理」页走既有导入流（不另
-  /// 造导入器），返回后重开对应弹窗，三区计数即时刷新。
+  /// 切站弹窗右上角导入钮（2026-11-29 用户令，照魔蚁站点列表
+  /// 同位钮）：弹窗已由 + 钮关掉，这里走导入分流框（本地多选 /
+  /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
+  /// 导完重开对应弹窗、落到新站所在区并滚动定位。
   Future<void> _importSitesThenReopenFilmList() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const SourceManagementPage(),
-      ),
-    );
+    final result = await runSiteImportFlow(context);
     if (!mounted) return;
-    await _openFilmSiteList();
+    await _openFilmSiteList(landOnSiteIds: result.importedSiteIds);
   }
 
   Future<void> _importSitesThenReopenDramaList() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const SourceManagementPage(),
-      ),
-    );
+    final result = await runSiteImportFlow(context);
     if (!mounted) return;
-    await _openSiteList();
+    await _openSiteList(landOnSiteIds: result.importedSiteIds);
   }
 
   /// 影视站切换：点头像弹居中弹窗，站点四列网格，点一项即切换并持久化
   /// （与影视区共用同一把选择，两边互相记得）。
-  Future<void> _openFilmSiteList() async {
+  /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
+  /// 第一个命中的新站决定打开的区与滚动定位；平时不传。
+  Future<void> _openFilmSiteList({
+    List<String> landOnSiteIds = const [],
+  }) async {
     // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
     // 那程没装上时在这里补装，不再整场全 0。
     await SiteLibraryService.instance.ensureLoadedForRead();
@@ -255,17 +252,35 @@ class _HomePageState extends ConsumerState<HomePage> {
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
+    // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
+    // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
+    final entries = videoZoneSiteEntries(
+      await SourceRegistry.instance.customWithBundledRosterFallback(),
+      xp,
+    );
+    // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
+    // 图即可定案，不再无声全 0。
+    final loadFailureHint =
+        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+    if (!mounted) return;
+    SiteGridEntry? landing;
+    for (final id in landOnSiteIds) {
+      landing = entries.where((entry) => entry.id == id).firstOrNull;
+      if (landing != null) break;
+    }
     final picked = await showSiteGridDialog(
       context: context,
       sites: entries,
       selectedId: _filmSiteId,
+      builtinEmptyHint: loadFailureHint,
       initialZone:
+          landing?.zone ??
           entries
               .where((entry) => entry.id == _filmSiteId)
               .firstOrNull
               ?.zone ??
           SiteGridZone.builtin,
+      focusSiteId: landing?.id,
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenFilmList,
@@ -751,7 +766,11 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 点头像弹居中弹窗，站点四列网格，点一项即切换并持久化。
   /// 弹窗内分内置区 / 导入区两区（修仙版不要插件系统），区内全是短剧组；
   /// 长按删/藏（导入站真删、内置站隐藏），删/藏了当前站就回落到首站。
-  Future<void> _openSiteList() async {
+  /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
+  /// 第一个命中的新站决定打开的区与滚动定位；平时不传。
+  Future<void> _openSiteList({
+    List<String> landOnSiteIds = const [],
+  }) async {
     // 同影视弹窗：先装载就绪＋对账，再算短剧站表。
     await SiteLibraryService.instance.ensureLoadedForRead();
     await SourceRegistry.instance.syncSqlSites();
@@ -780,11 +799,17 @@ class _HomePageState extends ConsumerState<HomePage> {
           group: SiteGridGroup.shortDrama,
         ),
     ];
+    SiteGridEntry? landing;
+    for (final id in landOnSiteIds) {
+      landing = entries.where((entry) => entry.id == id).firstOrNull;
+      if (landing != null) break;
+    }
     final picked = await showSiteGridDialog(
       context: context,
       sites: entries,
       selectedId: _dramaSiteId,
-      initialZone: zoneFor(_dramaSiteId),
+      initialZone: landing?.zone ?? zoneFor(_dramaSiteId),
+      focusSiteId: landing?.id,
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenDramaList,

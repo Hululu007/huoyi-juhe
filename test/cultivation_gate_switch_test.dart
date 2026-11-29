@@ -47,19 +47,23 @@ void main() {
     test('开关 false（门禁恢复）：修为不到门槛的档位继续隐藏', () {
       cultivationAdultTierGateDisabledForTesting = false;
       try {
-        expect(adultTierUnlocked(0, 2999), isFalse);
-        expect(adultTierUnlocked(0, 3000), isTrue);
-        expect(adultTierUnlocked(1, 7999), isFalse);
-        expect(adultTierUnlocked(1, 8000), isTrue);
-        expect(adultTierUnlocked(2, 14999), isFalse);
-        expect(adultTierUnlocked(2, 15000), isTrue);
-        expect(adultTierUnlocked(3, 29999), isFalse);
-        expect(adultTierUnlocked(3, 30000), isTrue);
+        // 2026-11-29 门槛放低一级：第 1 档 xp 0 即开、第 2 档
+        // 3000、第 3 档 8000、第 4 档 15000。
+        expect(adultTierUnlocked(0, 0), isTrue);
+        expect(adultTierUnlocked(1, 2999), isFalse);
+        expect(adultTierUnlocked(1, 3000), isTrue);
+        expect(adultTierUnlocked(2, 7999), isFalse);
+        expect(adultTierUnlocked(2, 8000), isTrue);
+        expect(adultTierUnlocked(3, 14999), isFalse);
+        expect(adultTierUnlocked(3, 15000), isTrue);
         const registry = ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7'];
         const all = ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 'fruit'];
-        expect(visibleSiteIds(all, registry, 2999), ['fruit']);
-        expect(visibleSiteIds(all, registry, 3000), ['s0', 's1', 'fruit']);
-        expect(visibleSiteIds(all, registry, 30000), all);
+        expect(visibleSiteIds(all, registry, 2999), ['s0', 's1', 'fruit']);
+        expect(
+          visibleSiteIds(all, registry, 3000),
+          ['s0', 's1', 's2', 's3', 'fruit'],
+        );
+        expect(visibleSiteIds(all, registry, 15000), all);
       } finally {
         cultivationAdultTierGateDisabledForTesting = true;
       }

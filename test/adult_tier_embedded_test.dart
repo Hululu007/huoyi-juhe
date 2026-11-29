@@ -225,25 +225,26 @@ void main() {
       visibleVideoZoneSites(entries, 0).map((s) => s.id).toList(),
       allIds,
     );
-    // 开关关：修为 0 时分档行一个都不露，只剩不分档行。
+    // 开关关：2026-11-29 门槛放低后，修为 0 时第 1 档行已露
+    //（mjv011 是 jar 行、第 1 档），第 2 档起不露。
     cultivationAdultTierGateDisabledForTesting = false;
     final at0 = visibleVideoZoneSites(entries, 0).map((s) => s.id).toSet();
-    expect(at0.contains('jar:zakatv:ZakaMjv011'), isFalse);
+    expect(at0.contains('jar:zakatv:ZakaMjv011'), isTrue);
     expect(at0.contains('seed_missav'), isFalse);
     expect(at0.contains('seed_abjav'), isFalse);
-    // javverse 2026-11-28 已入表（第 4 档），修为 0 不再露出
-    //（此前不在表里、按非成人站原样保留）。
+    // javverse 2026-11-28 已入表（第 4 档），修为 0 不露出。
     expect(at0.contains('jar:zakatv:zakajavverse'), isFalse);
-    // 3000 时第 1 档出现（mjv011 是 jar 行），第 4 档还不出现
+    // 3000 时第 2 档出现（abjav），第 4 档还不出现
     //（missav 只剩种子行，钉第 4 档）。
     final at3000 =
         visibleVideoZoneSites(entries, 3000).map((s) => s.id).toSet();
     expect(at3000.contains('jar:zakatv:ZakaMjv011'), isTrue);
+    expect(at3000.contains('seed_abjav'), isTrue);
     expect(at3000.contains('seed_missav'), isFalse);
     expect(at3000.contains('jar:zakatv:ZakaJavrate'), isFalse);
-    // 30000 全开。
+    // 15000（第 4 档新门槛）全开。
     expect(
-      visibleVideoZoneSites(entries, 30000).map((s) => s.id).toList(),
+      visibleVideoZoneSites(entries, 15000).map((s) => s.id).toList(),
       allIds,
     );
   });

@@ -180,6 +180,7 @@ class LocalImportFileResult {
     required this.fileName,
     required this.ok,
     this.sites = const [],
+    this.siteIds = const [],
     this.error = '',
   });
 
@@ -188,6 +189,10 @@ class LocalImportFileResult {
 
   /// 成功时导进来的站：站名 + 分区。
   final List<({String name, String zone})> sites;
+
+  /// 成功时导进来的站 id（与 [sites] 同序）：切站弹窗导入流
+  /// 靠它重开弹窗时落区定位（site_import_flow.dart）。
+  final List<String> siteIds;
   final String error;
 }
 
@@ -204,6 +209,12 @@ class LocalImportBatchResult {
 
   bool get hasVideoZoneSite =>
       results.any((r) => r.sites.any((s) => s.zone == '影视区'));
+
+  /// 本批全部新站 id（按文件与登记顺序），供调用方重开切站弹窗
+  /// 时落区定位。
+  List<String> get importedSiteIds => [
+    for (final result in results) ...result.siteIds,
+  ];
 
   /// 汇总行：首行成功/失败数，后面每文件一行。
   List<String> get summaryLines {
@@ -239,11 +250,17 @@ class LocalFileImportService {
   /// 读不到字节的文件（error 已记）也照常进汇总，不掀整批。
   /// 这一批里有视频区新站时，写一次“下次打开切换弹窗切导入区”
   /// 标记，让用户导完直接看到新站。
+  /// [onProgress] 在每个文件开导前回调一次（下标从 0 起），供
+  /// 调用方显示「第 i/N 个：文件名」进度（切站弹窗导入流用；
+  /// 站源管理页旧调用不传、行为不变）。
   Future<LocalImportBatchResult> importPickedFiles(
-    List<PickedTextFile> files,
-  ) async {
+    List<PickedTextFile> files, {
+    void Function(int index, int total, String fileName)? onProgress,
+  }) async {
     final results = <LocalImportFileResult>[];
-    for (final file in files) {
+    for (var i = 0; i < files.length; i++) {
+      final file = files[i];
+      onProgress?.call(i, files.length, file.name);
       try {
         if (file.bytes == null) {
           throw StateError(file.error ?? '读取文件失败');
@@ -260,6 +277,7 @@ class LocalFileImportService {
               for (final entry in entries)
                 (name: entry.name, zone: zoneLabelForEntry(entry)),
             ],
+            siteIds: [for (final entry in entries) entry.id],
           ),
         );
       } catch (e) {

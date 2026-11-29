@@ -273,6 +273,64 @@ List<SiteLibraryRosterEntry> parseSiteLibraryRoster(String text) {
   return out;
 }
 
+/// 名单原始行 → [SiteLibraryStation]（资产直读组表用）：与
+/// [parseSiteLibraryRoster] 同源同容错（坏行跳过），但保留
+/// siteId 并把名单级字段补齐成站点行。roster.json 的行只有
+/// id/siteId/name/zone/adult/sort/kind 七键（打包名单实测），
+/// 代码侧字段（文件路径/ext）一律留空；jar 行的资产 id 与
+/// 类名从 siteId 形态 jar:<资产>:<类名> 推导，与装库产出的
+/// 登记行对齐。
+List<SiteLibraryStation> parseBundledRosterStations(String text) {
+  final decoded = jsonDecode(text);
+  final List<dynamic> rows;
+  if (decoded is List) {
+    rows = decoded;
+  } else if (decoded is Map) {
+    final inner = decoded['stations'] ?? decoded['roster'];
+    rows = inner is List ? inner : const [];
+  } else {
+    rows = const [];
+  }
+  final out = <SiteLibraryStation>[];
+  for (final raw in rows) {
+    if (raw is! Map) continue;
+    final canonId = '${raw['id'] ?? raw['canon_id'] ?? raw['canonId'] ?? ''}'
+        .trim();
+    final siteId =
+        '${raw['siteId'] ?? raw['site_id'] ?? canonId}'.trim();
+    if (siteId.isEmpty) continue;
+    final kind = '${raw['kind'] ?? ''}';
+    final adultRaw = raw['adult'] ?? raw['is_adult'] ?? raw['isAdult'];
+    String? jarAssetId;
+    String? className;
+    if (kind == 'jarImport' && siteId.startsWith('jar:')) {
+      final segments = siteId.split(':');
+      if (segments.length >= 3) {
+        jarAssetId = segments[1];
+        className = segments.sublist(2).join(':');
+      }
+    }
+    out.add(
+      SiteLibraryStation(
+        siteId: siteId,
+        canonId: canonId.isEmpty ? siteId : canonId,
+        name: '${raw['name'] ?? siteId}',
+        kind: kind,
+        zone: '${raw['zone'] ?? 'video'}',
+        contentType: '${raw['zone'] ?? 'video'}',
+        isAdult: adultRaw == true || adultRaw == 1 || adultRaw == '1',
+        sortOrder: (raw['sort'] as num?)?.toInt() ??
+            (raw['sort_order'] as num?)?.toInt() ??
+            (raw['sortOrder'] as num?)?.toInt() ??
+            0,
+        jarAssetId: jarAssetId,
+        className: className,
+      ),
+    );
+  }
+  return out;
+}
+
 /// SQL 语句切分器（本站点库自带一份，逻辑与女优库导入同款：
 /// 只认单引号字符串里的分号、`''` 是转义、跨行字符串认、
 /// `--` 只在字符串外才是行注释）。
@@ -794,6 +852,16 @@ class SiteLibraryService {
   Future<void>? _readReadyFlight;
 
   List<SiteLibraryRosterEntry>? _rosterCache;
+  List<SiteLibraryStation>? _rosterStationsCache;
+
+  /// 最近一程 load() 的失败是不是「盘上库文件还在、但读不成」
+  /// （格式不对/缺清单行/打开或查询抛错）。与「文件根本不在」
+  /// （未导入/已被删）严格区分：syncSqlSites 的撤行护栏据此
+  /// 决定保留存量行还是照旧撤行（2026-11-29 考古定案：一程
+  /// 装载失败不许被放大成永久全空）。load() 每个出口都显式
+  /// 赋值，不靠推断。
+  var _loadFailedWithLibraryOnDisk = false;
+  bool get loadFailedWithLibraryOnDisk => _loadFailedWithLibraryOnDisk;
 
   bool get imported => _imported;
 
@@ -879,6 +947,9 @@ class SiteLibraryService {
       }
     }
     if (!await dbFile.exists()) {
+      // 文件不在 = 未导入/已被删，不是装载失败（撤行护栏据此
+      // 区分，见 loadFailedWithLibraryOnDisk）。
+      _loadFailedWithLibraryOnDisk = false;
       _resetState();
       LiveSources.sqlSources = [];
       return;
@@ -897,8 +968,19 @@ class SiteLibraryService {
         for (final row in metaRows) '${row['key']}': '${row['value']}',
       };
       if (meta['format'] != 'site_library') {
+        // 文件在、但不是站点库格式：这是失败不是「未导入」，
+        // 必须可见（2026-11-29 复查补）：此前此处静默回名单态，
+        // 与真未导入无从区分，真机三区全 0 时无痕可查。
         _resetState();
+        _loadFailedWithLibraryOnDisk = true;
+        _loadRejectionReason = '站点库格式不对（不是站点库文件）';
         LiveSources.sqlSources = [];
+        unawaited(
+          ImportFailureStore.record(
+            scopeZh: ImportFailureStore.scopeBundledLoad,
+            reasonZh: '站点库格式不对（不是站点库文件），已回名单态',
+          ),
+        );
         return;
       }
       final manifestRows = await executor.query(
@@ -913,8 +995,17 @@ class SiteLibraryService {
       // 仅供内部排查）；版本字段带什么值都不拦。
       if (manifestRows.isEmpty) {
         _resetState();
+        _loadFailedWithLibraryOnDisk = true;
         _loadRejectionReason = '站点库缺清单行（manifest）';
         LiveSources.sqlSources = [];
+        // 同上：文件在却读不成库是失败，落盘记录让管理页失败
+        // 卡能展示（此前只有内部字段、界面不可见）。
+        unawaited(
+          ImportFailureStore.record(
+            scopeZh: ImportFailureStore.scopeBundledLoad,
+            reasonZh: '站点库缺清单行（manifest），已回名单态',
+          ),
+        );
         return;
       }
       final stationRows = await executor.query(
@@ -937,6 +1028,7 @@ class SiteLibraryService {
       }
       _stations = stations;
       _imported = true;
+      _loadFailedWithLibraryOnDisk = false;
       _loadRejectionReason = null;
       _libraryVersion = version;
       _libraryFileSizeBytes = stat.size;
@@ -969,6 +1061,7 @@ class SiteLibraryService {
         ),
       );
       _resetState();
+      _loadFailedWithLibraryOnDisk = true;
       LiveSources.sqlSources = [];
     } finally {
       try {
@@ -1119,6 +1212,42 @@ class SiteLibraryService {
     return parsed;
   }
 
+  /// 包内资产直读的站点清单：直接解随包 roster.json 的原始行
+  /// 成 [SiteLibraryStation]（不经盘上站点库，解析后缓存）。
+  /// 影视弹窗在站点库行缺席时用它兜底组表——内置站显示不再
+  /// 押在首启静默装库成败上（2026-11-29 考古定案＋用户「内
+  /// 置站零数据库依赖」令）。只有名单级字段：jar 行的资产 id
+  /// 与类名靠 siteId 形态（jar:<资产>:<类名>）推导，代码路径
+  /// 与 ext 为空——兜底行只供显示组表，站点真正打开仍需装库
+  /// 落盘后的登记行（装库每程都在重试，装成自动转正）。
+  Future<List<SiteLibraryStation>> bundledRosterStations() async {
+    final cached = _rosterStationsCache;
+    if (cached != null) return cached;
+    List<SiteLibraryStation> parsed;
+    try {
+      final text = await _assetLoader('assets/site_library/roster.json');
+      parsed = parseBundledRosterStations(text);
+    } catch (_) {
+      parsed = const [];
+    }
+    _rosterStationsCache = parsed;
+    return parsed;
+  }
+
+  /// 影视弹窗内置区空态用的装载失败原因（整句中文）：已装上
+  /// → null（空态另有原因，不赖装载）；未装上且失败记录正是
+  /// 本站点库装载范围 → 拼好的整句，弹窗直接上屏，用户截图
+  /// 即可定案设备侧触发步（2026-11-29 考古修法 3）。
+  Future<String?> bundledLoadFailureHintZh() async {
+    if (_imported) return null;
+    final record = await ImportFailureStore.read();
+    if (record == null ||
+        record.scopeZh != ImportFailureStore.scopeBundledLoad) {
+      return null;
+    }
+    return '内置站点装载失败：${record.reasonZh}';
+  }
+
   /// 读路径共用的装载就绪口（2026-11-29 +3 真机全 0 复盘）：
   /// 计数类读点（影视/短剧切站弹窗、直播源列表、站源管理页）
   /// 在算数前先 await 本口——已装好（imported 且有站）直接
@@ -1261,7 +1390,10 @@ class SiteLibraryService {
       unawaited(
         ImportFailureStore.record(
           scopeZh: ImportFailureStore.scopeBundledLoad,
-          reasonZh: '$error',
+          // 原始异常先过中文化再落盘（2026-11-29 考古指出此
+          // 处与 load() 口径不一致：曾直记英文原文，失败卡与
+          // 弹窗空态要直接给用户看，不许露英文异常原文）。
+          reasonZh: importFailureZh(error),
         ),
       );
     }

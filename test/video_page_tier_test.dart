@@ -23,39 +23,49 @@ void main() {
   /// 内嵌站测试条目（种子 + jar），与生产登记一致。
   final entries = embeddedTestEntries();
 
-  test('修为 0 时只剩不分档站，第 1 档站一个都不露', () {
+  test('修为 0 时不分档 + 第 1 档站可见，第 2 档起不露', () {
     final visible = visibleVideoZoneSites(entries, 0);
     final ids = visible.map((site) => site.id).toSet();
-    expect(ids.contains('jar:zakatv:ZakaMjv011'), isFalse);
-    expect(ids.contains('seed_missav'), isFalse);
-    expect(ids.contains('jar:zakatv:ZakaJavrate'), isFalse);
-    expect(ids.contains('seed_abjav'), isFalse);
-    expect(ids.contains('jar:zakatv:zakaaiye'), isFalse);
-    expect(ids.contains('jar:zakatv:av18avmcg'), isFalse);
-    // 不分档的站原样保留：YouTube。javverse 库内标成人，
-    // 2026-11-28 已补进分档表（第 4 档），修为 0 不再露出
-    //（此前从未进核心、不分档原样保留）。
-    expect(ids.contains('jar:zakatv:zakajavverse'), isFalse);
-    expect(ids.contains('jar:youtube:youtube'), isTrue);
-    // 列表里一个分档站都不剩：每个 id 查档位都是 null。
-    for (final id in ids) {
-      expect(adultTierForSiteId(id, adultVideoSiteOrder), isNull);
-    }
-  });
-
-  test('元婴 3000 时第 1 档出现，第 2 档还不出现', () {
-    final visible = visibleVideoZoneSites(entries, 3000);
-    final ids = visible.map((site) => site.id).toSet();
-    // 登记表第 1 个站（mjv011，jar 行）在第 1 档，3000 修为可见。
+    // 2026-11-29 第 1 档门槛降到 xp 0：登记表第 1 个站
+    //（mjv011，jar 行）在第 1 档，修为 0 即可见。
     expect(ids.contains('jar:zakatv:ZakaMjv011'), isTrue);
-    // missav 与鉴黄师钉第 4 档末尾，3000 修为还看不到
+    // missav 与鉴黄师钉第 4 档末尾，修为 0 还看不到
     //（missav 只剩种子行，jar 重复登记已于 2026-11-26 摘掉）。
     expect(ids.contains('seed_missav'), isFalse);
     expect(ids.contains('jar:zakatv:ZakaJavrate'), isFalse);
+    // javverse 库内标成人，2026-11-28 已补进分档表（第 4 档），
+    // 修为 0 不露出。
+    expect(ids.contains('jar:zakatv:zakajavverse'), isFalse);
+    // 不分档的站原样保留：YouTube。
+    expect(ids.contains('jar:youtube:youtube'), isTrue);
+    // 露出的每个站：档位为空（不分档）或第 1 档。
+    for (final id in ids) {
+      final tier = adultTierForSiteId(id, adultVideoSiteOrder);
+      expect(tier == null || tier == 0, isTrue, reason: id);
+    }
+    // 与按公式算出的应可见集逐一相等，不多不少。
+    final expected = {
+      for (final site in unifiedVideoZoneSites(entries))
+        if ((adultTierForSiteId(site.id, adultVideoSiteOrder) ?? 0) == 0)
+          site.id,
+    };
+    expect(ids, expected);
   });
 
-  test('合体 30000 时全部开完，missav 与鉴黄师都在', () {
-    final visible = visibleVideoZoneSites(entries, 30000);
+  test('元婴 3000 时第 2 档出现，第 4 档还不出现', () {
+    final visible = visibleVideoZoneSites(entries, 3000);
+    final ids = visible.map((site) => site.id).toSet();
+    expect(ids.contains('jar:zakatv:ZakaMjv011'), isTrue);
+    expect(ids.contains('seed_missav'), isFalse);
+    expect(ids.contains('jar:zakatv:ZakaJavrate'), isFalse);
+    for (final id in ids) {
+      final tier = adultTierForSiteId(id, adultVideoSiteOrder);
+      expect(tier == null || tier <= 1, isTrue, reason: id);
+    }
+  });
+
+  test('炼虚 15000 时全部开完，missav 与鉴黄师都在', () {
+    final visible = visibleVideoZoneSites(entries, 15000);
     final ids = visible.map((site) => site.id).toSet();
     expect(ids.contains('seed_missav'), isTrue);
     expect(ids.contains('jar:zakatv:ZakaJavrate'), isTrue);
