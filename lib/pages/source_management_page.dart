@@ -1,15 +1,20 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
-import '../actress/actress_db_manage_page.dart';
-import '../services/cultivation.dart';
+import '../actress/actress_db_import.dart';
+import '../actress/actress_db_source.dart';
+import '../actress/import_job_service.dart';
+import '../actress/unified_import_page.dart';
 import '../services/file_text_picker.dart';
 import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
 import '../services/site_library.dart';
 import '../services/source_registry.dart';
+import '../services/sql_text_stream.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'local_html_viewer_page.dart';
 import 'site_browse_page.dart';
@@ -68,47 +73,6 @@ managementTechGroups(List<SourceEntry> custom) {
   ];
 }
 
-/// 站点库名单分区中文名（名单态行副标题用）。
-String siteLibraryZoneLabel(String zone) => switch (zone) {
-  'video' => '影视',
-  'drama' => '短剧',
-  'novel' => '小说',
-  'comic' => '漫画',
-  'audio' => '听书',
-  'live' => '直播',
-  _ => '综合',
-};
-
-/// 站点库未导入时的「未激活」名单行筛选（纯函数，口径见评估报告
-/// 第 3 节）：排除已在管理页列表里的站（按 id 与归一 canon 对位）、
-/// 排除 gatedNative 里已由 dramaSites 裸行代表的站（它们在内置
-/// 短剧组里有行，未导入时点行走同一导入提示，不在这里重复列）；
-/// 成人行按现行门禁（adultTierForSiteId＋当前 xp，与影视区
-/// visibleSiteIds 同口径）：未解锁整行不出现。结果按名单序排。
-List<SiteLibraryRosterEntry> inactiveRosterEntries({
-  required List<SiteLibraryRosterEntry> roster,
-  required Set<String> listedIds,
-  required Set<String> gatedNativeIds,
-  required Set<String> bareRepresentedIds,
-  required int xp,
-}) {
-  final out = <SiteLibraryRosterEntry>[];
-  for (final entry in roster) {
-    if (listedIds.contains(entry.id)) continue;
-    if (gatedNativeIds.contains(entry.id) &&
-        bareRepresentedIds.contains(entry.id)) {
-      continue;
-    }
-    if (entry.adult) {
-      final tier = adultTierForSiteId(entry.id, adultVideoSiteOrder);
-      if (tier != null && !adultTierUnlocked(tier, xp)) continue;
-    }
-    out.add(entry);
-  }
-  out.sort((a, b) => a.sort.compareTo(b.sort));
-  return out;
-}
-
 /// 导入/添加弹窗里的输入框：深紫半透明底 + 白字 + 提示字白 55% + 可见描边。
 InputDecoration _moyiDialogField({
   required String labelText,
@@ -140,30 +104,71 @@ class SourceManagementPage extends StatefulWidget {
 
 class _SourceManagementPageState extends State<SourceManagementPage> {
   bool _loading = true;
+  final Set<String> _collapsedSections = {};
   final Map<String, String?> _checkResults = {};
   final Set<String> _checking = {};
   int? _liveChannelCount;
-
-  /// 站点库随包名单（未导入时的未激活行来源；roster() 是异步读
-  /// 资产，进页时先拉一份存状态，拉不到就是空名单）。
-  List<SiteLibraryRosterEntry> _roster = const [];
 
   /// 最近一次导入/装库失败的落盘记录（2026-11-29 失败可见
   /// 化批）：进页读、页顶展示，重启后仍在——用户截图即可
   /// 报障，不再依赖翻日志文件。
   ImportFailureRecord? _lastFailure;
 
+  /// 统一导入流的导入服务（与数据库管理页同款缺省装配）：
+  /// 本页顶部的「导入数据库」入口直接托管既有统一导入流，
+  /// 不另造导入器。
+  late final ActressDbImportService _dbImportService =
+      ActressDbImportService(source: ActressDbSource.instance);
+
+  ImportJobService get _jobService => ImportJobService.instance;
+  ImportJobPhase _lastJobPhase = ImportJobPhase.idle;
+
   @override
   void initState() {
     super.initState();
-    SourceRegistry.instance.load().then((_) async {
-      try {
-        _roster = await SiteLibraryService.instance.roster();
-      } catch (_) {}
-      _lastFailure = await ImportFailureStore.read();
-      if (mounted) setState(() => _loading = false);
-    });
+    _jobService.state.addListener(_onJobState);
+    _lastJobPhase = _jobService.state.value.phase;
+    _jobService.ensureStartupChecked();
+    unawaited(_loadInitial());
     unawaited(_loadLiveChannelCount());
+  }
+
+  @override
+  void dispose() {
+    _jobService.state.removeListener(_onJobState);
+    super.dispose();
+  }
+
+  /// 进页先按登记表＋失败记录出首屏（不挡在装载上），随后补
+  /// 装一程（2026-11-29 复盘）：冷启那程若没装上，本页不再
+  /// 拿冷内存状态整场假空——补装完对账并刷新，名单与计数
+  /// 随之变准。
+  Future<void> _loadInitial() async {
+    await SourceRegistry.instance.load();
+    _lastFailure = await ImportFailureStore.read();
+    if (mounted) setState(() => _loading = false);
+    await SiteLibraryService.instance.ensureLoadedForRead();
+    await SourceRegistry.instance.syncSqlSites();
+    await _refresh();
+  }
+
+  /// 统一导入任务状态变化：跑完（成功）后重对账＋刷新本页，
+  /// 与数据库管理页同款订阅法；任务本体在服务里，离开本页
+  /// 照常跑。
+  void _onJobState() {
+    if (!mounted) return;
+    final phase = _jobService.state.value.phase;
+    if (phase == ImportJobPhase.succeeded &&
+        _lastJobPhase == ImportJobPhase.running) {
+      unawaited(_afterImportSucceeded());
+    }
+    _lastJobPhase = phase;
+    setState(() {});
+  }
+
+  Future<void> _afterImportSucceeded() async {
+    await SourceRegistry.instance.syncSqlSites();
+    await _refresh();
   }
 
   /// 欲火直播内置频道表的条数：只作展示，读不到就只显示直播源个数。
@@ -181,56 +186,96 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
 
   Future<void> _refresh() async {
     await SourceRegistry.instance.load();
-    try {
-      _roster = await SiteLibraryService.instance.roster();
-    } catch (_) {}
     _lastFailure = await ImportFailureStore.read();
     if (mounted) setState(() {});
   }
 
-  /// 站点库未导入提示（名单态统一文案，见评估报告第 3 节）：
-  /// 未激活名单行与 gated 原生裸行共用；「去导入」直达数据库导入页。
-  Future<void> _showSiteLibraryNeeded() async {
-    final goImport = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: moyiSheetFill,
-        title: const Text(
-          '站点库还没导入',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: const Text(
-          '站点库还没导入，这个站暂时看不了。去『我的 → 数据库导入』导入『站点库.sql』后就能用。',
-          style: TextStyle(color: Colors.white),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            style: TextButton.styleFrom(foregroundColor: moyiGold),
-            child: const Text('知道了'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            style: TextButton.styleFrom(foregroundColor: moyiGold),
-            child: const Text('去导入'),
-          ),
-        ],
+  /// 顶部「导入数据库」入口（2026-11-29 用户令补齐）：与数据
+  /// 库管理页完全同一条统一导入流——列 MYTV/db 可导文件，
+  /// 选定后由统一分发按内容认库（站点/女优/磁力/合并）并走
+  /// 后台导入任务。此前本页只有页尾的逐文件导入钮，用户在
+  /// 长列表里根本翻不到，等于没有入口。
+  Future<void> _startUnifiedImport() async {
+    if (_jobService.state.value.running) return;
+    final files = await _dbImportService.listMytvDbImportFiles();
+    if (!mounted) return;
+    final result = await Navigator.of(context).push<Object?>(
+      MaterialPageRoute<Object?>(
+        builder: (_) => UnifiedImportListPage(files: files),
       ),
     );
-    if (goImport != true || !mounted) return;
-    await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ActressDbManagePage()),
+    if (!mounted || result == null) return;
+    if (result == UnifiedImportListPage.pickOtherFile) {
+      await _pickOtherFileForUnifiedImport();
+      return;
+    }
+    final file = result as ({String name, String path, int sizeBytes});
+    await _runUnifiedImport(
+      path: file.path,
+      sourceName: file.name,
+      deleteAfter: false,
     );
-    await _refresh();
+  }
+
+  /// 统一导入的次要方式：系统选择器选其他位置的小文件，先
+  /// 拷进收件文件再认库分发（与数据库管理页同款）。
+  Future<void> _pickOtherFileForUnifiedImport() async {
+    if (_jobService.state.value.running) return;
+    final picked = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: '数据库文件', extensions: ['db', 'sql', 'gz']),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    File inbox;
+    try {
+      inbox = await _dbImportService.inboxFileFor(picked.name);
+      final sink = inbox.openWrite();
+      try {
+        await sink.addStream(picked.openRead());
+      } finally {
+        await sink.close();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入失败：${importFailureZh(e)}')),
+      );
+      return;
+    }
+    await _runUnifiedImport(
+      path: inbox.path,
+      sourceName: picked.name,
+      deleteAfter: true,
+    );
+  }
+
+  /// 发起统一导入：认库＋分发在 [UnifiedImportDispatch]，由
+  /// [ImportJobService] 驱动（与页面解绑，切走照常跑完）。
+  Future<void> _runUnifiedImport({
+    required String path,
+    required String sourceName,
+    required bool deleteAfter,
+  }) async {
+    if (_jobService.state.value.running) return;
+    final dispatch = UnifiedImportDispatch(
+      source: ActressDbSource.instance,
+      importService: _dbImportService,
+      siteLibrary: SiteLibraryService.instance,
+    );
+    await _jobService.start(
+      sourceName: sourceName,
+      runner: (onProgress, isCancelled) => dispatch.run(
+        path: path,
+        sourceName: sourceName,
+        deleteAfter: deleteAfter,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      ),
+    );
   }
 
   Future<void> _check(String siteId) async {
-    // gated 原生站未导入时先弹导入提示，不走 clientFor 检测流程。
-    if (SourceRegistry.instance.sqlGateBlocks(siteId)) {
-      await _showSiteLibraryNeeded();
-      return;
-    }
     if (_checking.contains(siteId)) return;
     setState(() {
       _checking.add(siteId);
@@ -781,27 +826,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     // 再拆组，每行副标题里已有类型标（影视/小说/漫画/听书/综合）区分；
     // 阅读区与换源仍按类型过滤，那是行为，不随分组显示变。
     final techGroups = managementTechGroups(custom);
-    // 站点库名单态：未导入时把名单行（roster）里还没被现有列表
-    // 代表的站渲染成「未激活」行；已导入时不显示。
-    final siteLibrary = SiteLibraryService.instance;
-    final inactiveRoster = siteLibrary.imported
-        ? const <SiteLibraryRosterEntry>[]
-        : inactiveRosterEntries(
-            roster: _roster,
-            listedIds: {
-              for (final entry in builtin) entry.id,
-              for (final entry in registry.custom) entry.id,
-              for (final entry in registry.custom)
-                if (entry.extra['sqlCanon'] is String)
-                  entry.extra['sqlCanon'] as String,
-              for (final entry in registry.custom)
-                if (entry.extra['seedId'] is String)
-                  entry.extra['seedId'] as String,
-            },
-            gatedNativeIds: siteLibrary.gatedNativeIds,
-            bareRepresentedIds: {for (final entry in builtin) entry.id},
-            xp: CultivationService.instance.snapshot.totalXp,
-          );
     final liveNames = LiveSources.builtin.map((s) => s.name).join('、');
     return MoyiPageBackground(
       child: Scaffold(
@@ -818,68 +842,94 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
             : ListView(
                 children: [
                   if (_lastFailure != null) _failureCard(_lastFailure!),
-                  _groupTitle('内置短剧'),
-                  for (final entry in builtin)
-                    _builtinTile(entry),
-                  if (inactiveRoster.isNotEmpty) ...[
-                    _groupTitle('未激活（站点库未导入）'),
-                    for (final entry in inactiveRoster)
-                      _inactiveRosterTile(entry),
-                  ],
-                  for (final group in techGroups) ...[
-                    _groupTitle(group.title),
-                    if (group.entries.isEmpty)
+                  ..._section('import', '导入', [
+                    _rowCard(
+                      ListTile(
+                        key: const ValueKey('source-management-unified-import'),
+                        leading: const Icon(
+                          Icons.file_download_outlined,
+                          color: moyiGold,
+                        ),
+                        title: const Text(
+                          '导入数据库',
+                          style: TextStyle(color: moyiBodyOnDark),
+                        ),
+                        subtitle: Text(
+                          _jobService.state.value.running
+                              ? '正在导入：${_jobService.state.value.sourceName ?? ''}'
+                              : '从 MYTV/db 导入站点库 / 女优库 / 磁力库 / 合并库，软件按内容自动认库',
+                          style: const TextStyle(color: moyiMutedOnDark),
+                        ),
+                        trailing: const Icon(
+                          Icons.chevron_right,
+                          color: moyiMutedOnDark,
+                        ),
+                        onTap: _jobService.state.value.running
+                            ? null
+                            : _startUnifiedImport,
+                      ),
+                    ),
+                  ]),
+                  ..._section('builtin-drama', '内置短剧', [
+                    for (final entry in builtin) _builtinTile(entry),
+                  ]),
+                  for (final group in techGroups)
+                    ..._section('tech:${group.title}', group.title, [
+                      if (group.entries.isEmpty)
+                        _rowCard(
+                          ListTile(
+                            title: Text(
+                              group.emptyTitle,
+                              style: const TextStyle(color: moyiMutedOnDark),
+                            ),
+                          ),
+                        ),
+                      for (final entry in group.entries) _customTile(entry),
+                    ]),
+                  ..._section('live', '直播源', [
+                    _rowCard(
+                      ListTile(
+                        title: const Text(
+                          '直播源汇总',
+                          style: TextStyle(color: moyiBodyOnDark),
+                        ),
+                        subtitle: Text(
+                          _liveChannelCount == null
+                              ? '${LiveSources.builtin.length} 个直播源：$liveNames'
+                              : '${LiveSources.builtin.length} 个直播源：$liveNames'
+                                    '，其中欲火直播频道表 $_liveChannelCount 条',
+                          style: const TextStyle(color: moyiMutedOnDark),
+                        ),
+                      ),
+                    ),
+                  ]),
+                  ..._section('jar-builtin', 'jar 内置', [
+                    if (builtinJar.isEmpty)
                       _rowCard(
-                        ListTile(
+                        const ListTile(
                           title: Text(
-                            group.emptyTitle,
-                            style: const TextStyle(color: moyiMutedOnDark),
+                            '暂无 jar 内置站源',
+                            style: TextStyle(color: moyiMutedOnDark),
                           ),
                         ),
                       ),
-                    for (final entry in group.entries) _customTile(entry),
-                  ],
-                  _groupTitle('直播源'),
-                  _rowCard(
-                    ListTile(
-                      title: const Text(
-                        '直播源汇总',
-                        style: TextStyle(color: moyiBodyOnDark),
-                      ),
-                      subtitle: Text(
-                        _liveChannelCount == null
-                            ? '${LiveSources.builtin.length} 个直播源：$liveNames'
-                            : '${LiveSources.builtin.length} 个直播源：$liveNames'
-                                  '，其中欲火直播频道表 $_liveChannelCount 条',
-                        style: const TextStyle(color: moyiMutedOnDark),
-                      ),
-                    ),
-                  ),
-                  _groupTitle('jar 内置'),
-                  if (builtinJar.isEmpty)
+                    for (final entry in builtinJar) _customTile(entry),
+                  ]),
+                  ..._section('content', '内容源', [
                     _rowCard(
                       const ListTile(
                         title: Text(
-                          '暂无 jar 内置站源',
+                          '小说 / 听书 / 漫画内容源',
+                          style: TextStyle(color: moyiBodyOnDark),
+                        ),
+                        subtitle: Text(
+                          '各组按技术分，行内带类型标（影视/小说/漫画/听书/综合）区分；'
+                          '阅读区与换源仍按类型过滤',
                           style: TextStyle(color: moyiMutedOnDark),
                         ),
                       ),
                     ),
-                  for (final entry in builtinJar) _customTile(entry),
-                  _groupTitle('内容源'),
-                  _rowCard(
-                    const ListTile(
-                      title: Text(
-                        '小说 / 听书 / 漫画内容源',
-                        style: TextStyle(color: moyiBodyOnDark),
-                      ),
-                      subtitle: Text(
-                        '各组按技术分，行内带类型标（影视/小说/漫画/听书/综合）区分；'
-                        '阅读区与换源仍按类型过滤',
-                        style: TextStyle(color: moyiMutedOnDark),
-                      ),
-                    ),
-                  ),
+                  ]),
                   const SizedBox(height: 24),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1018,38 +1068,48 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
   );
 
-  Widget _groupTitle(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
-    child: Text(
-      title,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: Colors.white,
+  /// 分节折叠（2026-11-29 用户令恢复）：分节头可点，点一下
+  /// 收起本节、再点展开；默认全展开（与平铺观感一致），状态
+  /// 只记页内、不落盘——重进页面回到全展开。
+  /// （代码考古：本页在可达历史里从未有过折叠实现，此为按
+  /// 用户口径新增的同等交互，非旧代码复活。）
+  List<Widget> _section(String key, String title, List<Widget> body) {
+    final collapsed = _collapsedSections.contains(key);
+    return [
+      InkWell(
+        key: ValueKey('source-management-section-$key'),
+        onTap: () => setState(() {
+          if (collapsed) {
+            _collapsedSections.remove(key);
+          } else {
+            _collapsedSections.add(key);
+          }
+        }),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              Icon(
+                collapsed ? Icons.expand_more : Icons.expand_less,
+                size: 18,
+                color: moyiMutedOnDark,
+              ),
+            ],
+          ),
+        ),
       ),
-    ),
-  );
-
-  /// 站点库名单态的未激活行：只有站名与分区，点行弹导入提示。
-  Widget _inactiveRosterTile(SiteLibraryRosterEntry entry) {
-    return _rowCard(
-      ListTile(
-        title: Text(
-          entry.name,
-          style: const TextStyle(color: moyiBodyOnDark),
-        ),
-        subtitle: Text(
-          '${siteLibraryZoneLabel(entry.zone)} · 未激活',
-          style: const TextStyle(color: moyiMutedOnDark),
-        ),
-        trailing: const Icon(
-          Icons.lock_outline,
-          size: 18,
-          color: moyiMutedOnDark,
-        ),
-        onTap: _showSiteLibraryNeeded,
-      ),
-    );
+      if (!collapsed) ...body,
+    ];
   }
 
   Widget _builtinTile(SourceEntry entry) {
@@ -1058,22 +1118,17 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final clientExists =
         SourceRegistry.instance.hasDramaContentClient(entry.id) ||
         entry.id == 'original';
-    // gated 原生裸行：未导入时点行先弹导入提示，不走打开/检测流程。
-    final gatedOff = SourceRegistry.instance.sqlGateBlocks(entry.id);
     return _rowCard(
       ListTile(
-        onTap: gatedOff ? _showSiteLibraryNeeded : null,
         title: Text(
           entry.name,
           style: const TextStyle(color: moyiBodyOnDark),
         ),
         subtitle: Text(
           checkError == null
-              ? (gatedOff
-                    ? '站点库未导入，暂时看不了'
-                    : (entry.enabled
-                          ? '已启用'
-                          : '已关闭，不出现在站点列表与全局搜索'))
+              ? (entry.enabled
+                    ? '已启用'
+                    : '已关闭，不出现在站点列表与全局搜索')
               : '检测失败：$checkError',
           style: const TextStyle(color: moyiMutedOnDark),
         ),

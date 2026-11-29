@@ -244,7 +244,7 @@ void main() {
   });
 
   group('名单 roster 解析', () {
-    test('数组与对象两种顶层都认，nativeGate 集对', () async {
+    test('数组与对象两种顶层都认', () async {
       final entries = parseSiteLibraryRoster(
         jsonEncode([
           {'id': 'hongguo', 'name': '红果', 'zone': 'drama', 'kind': 'nativeGate'},
@@ -265,10 +265,9 @@ void main() {
           ],
         }),
       );
-      await service.roster();
-      expect(service.gatedNativeIds, {'hongguo'});
-      expect(service.isGatedNative('hongguo'), isTrue);
-      expect(service.isGatedNative('demo'), isFalse);
+      final roster = await service.roster();
+      expect(roster.map((e) => e.id), ['hongguo']);
+      expect(roster.single.kind, 'nativeGate');
     });
   });
 

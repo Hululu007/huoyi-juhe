@@ -14,8 +14,8 @@ import 'package:fqapp/services/source_registry.dart';
 import 'package:fqapp/services/zakatv_builtin.dart';
 
 /// 站点库注册链验收：buildSqlSiteEntries 纯函数建行、syncSqlSites
-/// 对账增删（只动 sqlManaged 行）、旧内置行一次性迁移清理、原生
-/// 门禁闸（gated 未导入 clientFor 回 null、original 恒放行）。
+/// 对账增删（只动 sqlManaged 行）、旧内置行一次性迁移清理；激活
+/// 门禁已摘除（2026-11-29 复盘）：未导入态工厂客户端也直通。
 /// SiteLibraryService 用 SourceRegistry 上的 debug override 接缝
 /// 注入假状态，不碰真库文件。
 void main() {
@@ -206,7 +206,6 @@ void main() {
     registry.debugSqlStationsOverride = null;
     registry.debugSqlImportedOverride = null;
     registry.debugSqlBundledOverride = null;
-    registry.debugGatedNativeOverride = null;
   });
 
   test('一次性迁移：旧内置种子/jar 行摘除，用户自导行保留', () {
@@ -357,18 +356,15 @@ void main() {
     }
   });
 
-  test('门禁闸：gated 未导入回 null，original 恒放行，导入后放行', () async {
-    registry.debugGatedNativeOverride = (_) => true;
+  test('无门禁：未导入态工厂客户端直通（取消激活口径）', () async {
+    // 激活时代的门禁闸已摘除：站点库未导入时，原生站的工厂
+    // 客户端照常可用，不再回 null、不再弹「未激活」。
     registry.debugSqlImportedOverride = false;
-    expect(registry.sqlGateBlocks('hongguo'), isTrue);
-    // original 保险：哪怕假件把所有 id 都报 gated 也不拦番茄。
-    expect(registry.sqlGateBlocks('original'), isFalse);
-    expect(await registry.clientFor('hongguo'), isNull);
-    expect(registry.hasDramaContentClient('hongguo'), isFalse);
+    expect(await registry.clientFor('hongguo'), isNotNull);
+    expect(registry.hasDramaContentClient('hongguo'), isTrue);
     expect(await registry.clientFor('original'), isNotNull);
 
     registry.debugSqlImportedOverride = true;
-    expect(registry.sqlGateBlocks('hongguo'), isFalse);
     expect(await registry.clientFor('hongguo'), isNotNull);
     expect(registry.hasDramaContentClient('hongguo'), isTrue);
   });
@@ -376,13 +372,12 @@ void main() {
   unimportedGroup();
 }
 
-/// 未导入态整组验收（用户 21:36 令：未导入当一等状态测）：
-/// 全新态加载、名单态渲染、点未激活/gated 裸行的中文提示、
-/// 番茄不被门禁误伤、界面无英文异常原文。
+/// 未导入态整组验收：全新态加载、未导入态管理页渲染（无
+/// 「未激活」节、有顶部统一导入入口）、原生站工厂客户端不被
+/// 拦、界面无英文异常原文。激活门禁与未激活名单行已于
+/// 2026-11-29 复盘整套摘除，本组按新口径钉死。
 void unimportedGroup() {
   final registry = SourceRegistry.instance;
-  const promptText =
-      '站点库还没导入，这个站暂时看不了。去『我的 → 数据库导入』导入『站点库.sql』后就能用。';
 
   test('unimported_fresh_state：空偏好 load 不抛、无 SQL 行无旧内置行', () async {
     registry.debugResetForTest();
@@ -405,98 +400,39 @@ void unimportedGroup() {
     expect(registry.custom, isEmpty);
   });
 
-  test('unimported_roster_filtering：成人按 xp 隐藏、已列/gated 裸行代表排除', () {
-    const roster = <SiteLibraryRosterEntry>[
-      SiteLibraryRosterEntry(
-        id: 'missav',
-        name: '🔞MissAV',
-        zone: 'video',
-        adult: true,
-        sort: 2,
-        kind: 'pyImport',
-      ),
-      SiteLibraryRosterEntry(
-        id: 'plainone',
-        name: '普通站',
-        zone: 'video',
-        adult: false,
-        sort: 1,
-        kind: 'pyImport',
-      ),
-      SiteLibraryRosterEntry(
-        id: 'hongguo',
-        name: '红果',
-        zone: 'drama',
-        adult: false,
-        sort: 0,
-        kind: 'nativeGate',
-      ),
-      SiteLibraryRosterEntry(
-        id: 'listedone',
-        name: '已在册',
-        zone: 'novel',
-        adult: false,
-        sort: 3,
-        kind: 'legadoImport',
-      ),
-    ];
-    final atZero = inactiveRosterEntries(
-      roster: roster,
-      listedIds: {'listedone'},
-      gatedNativeIds: {'hongguo'},
-      bareRepresentedIds: {'hongguo'},
-      xp: 0,
-    );
-    // missav 是第 4 档成人站，xp 0 整行隐藏；hongguo 已由裸行代表
-    // 不重复列；listedone 已在册排除；只剩普通站。
-    expect(atZero.map((e) => e.id), ['plainone']);
-    final atFull = inactiveRosterEntries(
-      roster: roster,
-      listedIds: {'listedone'},
-      gatedNativeIds: {'hongguo'},
-      bareRepresentedIds: {'hongguo'},
-      xp: 99999,
-    );
-    expect(atFull.map((e) => e.id), ['plainone', 'missav']);
-  });
-
   test(
-    'unimported_original_and_gate：番茄可达、gated 回 null、自导行可达',
+    'unimported_no_gate：未导入态番茄与红果都可达（无门禁）',
     () async {
-      // 与边界回归同口径：未导入态下 original 恒放行。
-      registry.debugGatedNativeOverride = (_) => true;
       registry.debugSqlImportedOverride = false;
       expect(await registry.clientFor('original'), isNotNull);
-      expect(registry.sqlGateBlocks('original'), isFalse);
-      expect(await registry.clientFor('hongguo'), isNull);
-      registry.debugGatedNativeOverride = null;
+      expect(await registry.clientFor('hongguo'), isNotNull);
+      expect(registry.hasDramaContentClient('hongguo'), isTrue);
       registry.debugSqlImportedOverride = null;
     },
   );
 
-  testWidgets('unimported_roster_rows_render：管理页未导入渲染名单行不抛', (
+  testWidgets('unimported_page_render：管理页无未激活节、有顶部导入入口', (
     tester,
   ) async {
     registry.debugSqlImportedOverride = false;
     CultivationService.instance.snapshotNotifier.value =
         const CultivationSnapshot(bonusXp: 99999);
     try {
-      await tester.runAsync(() => SiteLibraryService.instance.roster());
       await tester.pumpWidget(
         const MaterialApp(home: SourceManagementPage()),
       );
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.scrollUntilVisible(
-        find.text('未激活（站点库未导入）'),
-        500,
+      // 激活残留整套摘除：整页不得出现「未激活」字样与锁行。
+      expect(find.text('未激活（站点库未导入）'), findsNothing);
+      expect(find.textContaining('未激活'), findsNothing);
+      expect(find.textContaining('站点库未导入'), findsNothing);
+      // 顶部统一导入入口在（用户口径：站源管理页必须有明确
+      // 导入入口，不用翻到长列表页尾）。
+      expect(
+        find.byKey(const ValueKey('source-management-unified-import')),
+        findsOneWidget,
       );
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('未激活（站点库未导入）'), findsOneWidget);
-      // 名单行：站名与分区都在（副标题「影视 · 未激活」），界面无
-      // 英文异常原文。
-      expect(find.text('名单普通站'), findsOneWidget);
-      expect(find.text('影视 · 未激活'), findsWidgets);
       expect(find.textContaining('Exception'), findsNothing);
       expect(find.textContaining('Bad state'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -507,60 +443,46 @@ void unimportedGroup() {
     }
   });
 
-  testWidgets('unimported_tap_inactive_row：点未激活行弹中文导入提示', (
+  testWidgets('section_collapse：分节头点收/展开、重进默认全展开', (
     tester,
   ) async {
     registry.debugSqlImportedOverride = false;
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(bonusXp: 99999);
     try {
-      await tester.runAsync(() => SiteLibraryService.instance.roster());
       await tester.pumpWidget(
         const MaterialApp(home: SourceManagementPage()),
       );
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.scrollUntilVisible(find.text('名单普通站'), 500);
+      // 用首节「导入」验折叠机制（各节同一套 _section 实现；
+      // 本机测试环境里本页长列表滚动定位不可靠——基线同败的
+      // source_management_test 滚动用例即此症，故不靠滚动）。
+      const importKey = ValueKey('source-management-unified-import');
+      const importHeaderKey = ValueKey('source-management-section-import');
+      // 默认展开：导入卡在。
+      expect(find.byKey(importKey), findsOneWidget);
+      expect(find.byKey(importHeaderKey), findsOneWidget);
+      // 点分节头收起：卡消失、分节头还在。
+      await tester.tap(find.byKey(importHeaderKey));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('名单普通站'));
+      expect(find.byKey(importKey), findsNothing);
+      expect(find.byKey(importHeaderKey), findsOneWidget);
+      // 再点展开：卡回来。
+      await tester.tap(find.byKey(importHeaderKey));
       await tester.pump(const Duration(milliseconds: 300));
-      // 弹的是中文导入提示，不是打开流程也不是英文报错。
-      expect(find.text(promptText), findsOneWidget);
-      expect(find.text('去导入'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.tap(find.text('知道了'));
+      expect(find.byKey(importKey), findsOneWidget);
+      // 先收起再重进页面：折叠状态不落盘，回到默认全展开。
+      await tester.tap(find.byKey(importHeaderKey));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text(promptText), findsNothing);
-    } finally {
-      CultivationService.instance.snapshotNotifier.value =
-          CultivationSnapshot.empty;
-      registry.debugSqlImportedOverride = null;
-    }
-  });
-
-  testWidgets('unimported_tap_gated_bare_row：gated 裸行点出同一中文提示', (
-    tester,
-  ) async {
-    registry.debugGatedNativeOverride = (id) => id == 'hongguo';
-    registry.debugSqlImportedOverride = false;
-    try {
-      await tester.runAsync(() => SiteLibraryService.instance.roster());
+      expect(find.byKey(importKey), findsNothing);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
       await tester.pumpWidget(
         const MaterialApp(home: SourceManagementPage()),
       );
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.scrollUntilVisible(find.text('红果'), 500);
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('红果'));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text(promptText), findsOneWidget);
-      expect(find.text('去导入'), findsOneWidget);
+      expect(find.byKey(importKey), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('知道了'));
-      await tester.pump(const Duration(milliseconds: 300));
     } finally {
-      registry.debugGatedNativeOverride = null;
       registry.debugSqlImportedOverride = null;
     }
   });

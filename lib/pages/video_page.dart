@@ -10,6 +10,7 @@ import '../services/drama_sites.dart';
 import '../services/drama_site_content.dart';
 import '../services/local_file_import.dart';
 import '../services/site_thumb_cache.dart';
+import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/video_zone_display_names.dart';
 import '../widgets/home/drama_site_grid.dart';
@@ -509,6 +510,11 @@ class _VideoPageState extends State<VideoPage> {
   /// 并持久化。分类走右上角分类按钮进分类页（卡片上方不再放分类
   /// 这一排，分类弹窗已废弃）。
   Future<void> _openVideoZoneSiteSwitcher() async {
+    // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
+    // 那程没装上时在这里补装，不再整场全 0。
+    await SiteLibraryService.instance.ensureLoadedForRead();
+    await SourceRegistry.instance.syncSqlSites();
+    if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
     final entries = videoZoneSiteEntries(
       withCloudDriveSites(SourceRegistry.instance.custom),

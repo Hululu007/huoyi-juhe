@@ -20,6 +20,7 @@ import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_sites.dart';
 import '../services/site_thumb_cache.dart';
+import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
@@ -247,6 +248,10 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 影视站切换：点头像弹居中弹窗，站点四列网格，点一项即切换并持久化
   /// （与影视区共用同一把选择，两边互相记得）。
   Future<void> _openFilmSiteList() async {
+    // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
+    // 那程没装上时在这里补装，不再整场全 0。
+    await SiteLibraryService.instance.ensureLoadedForRead();
+    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
@@ -747,6 +752,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 弹窗内分内置区 / 导入区两区（修仙版不要插件系统），区内全是短剧组；
   /// 长按删/藏（导入站真删、内置站隐藏），删/藏了当前站就回落到首站。
   Future<void> _openSiteList() async {
+    // 同影视弹窗：先装载就绪＋对账，再算短剧站表。
+    await SiteLibraryService.instance.ensureLoadedForRead();
+    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final sites = _shortDramaPickerSites();

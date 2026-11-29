@@ -789,6 +789,10 @@ class SiteLibraryService {
   /// 文件戳缓存：mtime+size 未变且已加载过，load() 跳过全量读。
   String? _stamp;
 
+  /// 读路径共飞的装载程（见 [ensureLoadedForRead]）：非 null
+  /// 表示一程 ensure 正在跑，多处读点共用这一程，不重复装。
+  Future<void>? _readReadyFlight;
+
   List<SiteLibraryRosterEntry>? _rosterCache;
 
   bool get imported => _imported;
@@ -938,8 +942,32 @@ class SiteLibraryService {
       _libraryFileSizeBytes = stat.size;
       _stamp = stamp;
       await _assembleLiveSources();
-    } catch (_) {
-      // 库打不开/结构不对：回名单态，不让坏库拖死启动。
+    } catch (error, stack) {
+      // 库打不开/结构不对：回名单态，不让坏库拖死启动。但绝
+      // 不再无声（2026-11-29 +3 真机全 0 复盘）：此前这处全吞
+      // 是整条链最大的盲区——load 在真机抛任何错（缺列、文件
+      // 损坏、读库失败）都只剩「三区全 0」一个表象，无日志、
+      // 无失败记录可查。自此留痕：应用日志＋定点日志＋失败
+      // 记录（管理页可见）各一份，中文原因。
+      AppLog.w(
+        'site-library',
+        '站点库读盘加载失败，已回名单态',
+        error: error,
+        stack: stack,
+      );
+      unawaited(
+        ImportDebugLog.record(
+          stage: '站点库读盘加载',
+          error: error,
+          stack: stack,
+        ),
+      );
+      unawaited(
+        ImportFailureStore.record(
+          scopeZh: ImportFailureStore.scopeBundledLoad,
+          reasonZh: '站点库读盘失败：${importFailureZh(error)}',
+        ),
+      );
       _resetState();
       LiveSources.sqlSources = [];
     } finally {
@@ -947,7 +975,7 @@ class SiteLibraryService {
         await executor?.close();
       } catch (_) {}
     }
-    // 名单缓存顺带预热（gatedNativeIds 依赖它），失败不挡加载。
+    // 名单缓存顺带预热（管理页名单行依赖它），失败不挡加载。
     try {
       await roster();
     } catch (_) {}
@@ -987,20 +1015,32 @@ class SiteLibraryService {
         final target = File(
           '${codeDir.path}/${fileName ?? 'code.txt'}',
         );
-        if (!await target.exists()) {
-          await codeDir.create(recursive: true);
-          await target.writeAsString(codeText);
+        // 单站落盘失败只丢这一站的代码（计数与名单不受影响）：
+        // 此前任一站写文件抛错会冒泡进 load() 的全吞 catch，
+        // 整库 639 站一起归零（2026-11-29 +3 真机复盘的脆弱
+        // 点之一）。失败留一条日志，站本身照常进表。
+        try {
+          if (!await target.exists()) {
+            await codeDir.create(recursive: true);
+            await target.writeAsString(codeText);
+          }
+          codeFilePath = target.path;
+        } catch (error) {
+          AppLog.w('site-library', '站点代码落盘失败，该站暂不可播：$siteId', error: error);
         }
-        codeFilePath = target.path;
       }
       if (ext != null && ext.length > siteLibraryExtInlineLimit) {
         final extTarget = File('${dir.path}/code/$hashKey.ext');
-        if (!await extTarget.exists()) {
-          await Directory('${dir.path}/code').create(recursive: true);
-          await extTarget.writeAsString(ext);
+        try {
+          if (!await extTarget.exists()) {
+            await Directory('${dir.path}/code').create(recursive: true);
+            await extTarget.writeAsString(ext);
+          }
+          extFilePath = extTarget.path;
+          ext = null;
+        } catch (error) {
+          AppLog.w('site-library', '站点 ext 落盘失败：$siteId', error: error);
         }
-        extFilePath = extTarget.path;
-        ext = null;
       }
     }
     return SiteLibraryStation(
@@ -1079,27 +1119,24 @@ class SiteLibraryService {
     return parsed;
   }
 
-  /// 预加载名单（gatedNativeIds 是同步 getter，靠这份缓存）。
-  Future<void> loadRoster() async {
-    await roster();
+  /// 读路径共用的装载就绪口（2026-11-29 +3 真机全 0 复盘）：
+  /// 计数类读点（影视/短剧切站弹窗、直播源列表、站源管理页）
+  /// 在算数前先 await 本口——已装好（imported 且有站）直接
+  /// 返回；没装好则与冷启同一条 ensure 链共飞一程（多处读
+  /// 点同时调只跑一程）。此前读点只读内存现状：冷启那程
+  /// ensure 若失败或没跑完，整场会话三区全 0、直播只剩原生
+  /// 两源、无任何重试点。失败不缓存：本程跑完仍没装上，下
+  /// 次读点调用照样再试一程。
+  Future<void> ensureLoadedForRead() {
+    if (_imported && _stations.isNotEmpty) return Future.value();
+    final inFlight = _readReadyFlight;
+    if (inFlight != null) return inFlight;
+    final flight = ensureBundledSiteLibraryLoaded().whenComplete(() {
+      _readReadyFlight = null;
+    });
+    _readReadyFlight = flight;
+    return flight;
   }
-
-  /// 名单里 kind=='nativeGate' 的 canon 集（原生门禁站名单）。
-  /// 名单还没加载完时返回空集——先调 load()/roster() 预热；
-  /// load() 结束时已顺带预热名单。
-  Set<String> get gatedNativeIds {
-    final cached = _rosterCache;
-    if (cached == null) {
-      unawaited(roster());
-      return const {};
-    }
-    return {
-      for (final entry in cached)
-        if (entry.kind == 'nativeGate') entry.id,
-    };
-  }
-
-  bool isGatedNative(String id) => gatedNativeIds.contains(id);
 
   /// 包内打包站点库资产（站点段单段化后 gzip 随包，639 站）。
   static const bundledSiteLibraryAssetPath =

@@ -383,8 +383,8 @@ List<SourceEntry> buildSqlSiteEntries(
           ),
         );
       default:
-        // 原生站（kind 非导入型）不建登记行：它们只有名单与门禁
-        // （gatedNativeIds），取数仍走工厂回落 + 门禁闸。
+        // 原生站（kind 非导入型）不建登记行：它们只有名单，
+        // 取数仍走工厂回落。
         break;
     }
   }
@@ -399,12 +399,11 @@ class SourceRegistry {
   /// 插件仓库（登记对账与插件站客户端共用一个实例）。
   final IdjPluginStore idjStore = IdjPluginStore();
 
-  /// 站点库对账/门禁的测试接缝：非 null 时 syncSqlSites 与门禁闸
-  /// 用注入值代替 SiteLibraryService 单例（生产恒为 null）。
+  /// 站点库对账的测试接缝：非 null 时 syncSqlSites 用注入值
+  /// 代替 SiteLibraryService 单例（生产恒为 null）。
   List<SiteLibraryStation>? debugSqlStationsOverride;
   bool? debugSqlImportedOverride;
   bool? debugSqlBundledOverride;
-  bool Function(String siteId)? debugGatedNativeOverride;
 
   /// 测试专用重置：清掉已加载状态与全部登记行，让单测能模拟
   /// 全新安装态重新 load。生产代码不调。
@@ -418,26 +417,6 @@ class SourceRegistry {
     debugSqlStationsOverride = null;
     debugSqlImportedOverride = null;
     debugSqlBundledOverride = null;
-    debugGatedNativeOverride = null;
-  }
-
-  /// 原生站门禁闸：站 id 在站点库 gatedNative 集里且站点库未导入
-  /// → true（工厂回落不可用）。'original'（番茄主后端）绝不在
-  /// gated 集里，这里再加一条直接放行的保险。服务未就绪/读失败
-  /// 时不拦（fail-soft，与未导入名单态之外的链路保持原行为）。
-  bool sqlGateBlocks(String siteId) {
-    if (siteId == 'original') return false;
-    try {
-      final gated =
-          debugGatedNativeOverride?.call(siteId) ??
-          SiteLibraryService.instance.isGatedNative(siteId);
-      if (!gated) return false;
-      final imported =
-          debugSqlImportedOverride ?? SiteLibraryService.instance.imported;
-      return !imported;
-    } catch (_) {
-      return false;
-    }
   }
 
   static const _customKey = 'juhe_custom_sources';
@@ -537,7 +516,7 @@ class SourceRegistry {
       await _persist();
     }
     // 站点库服务先行加载（读名单资产＋库状态，fail-soft）：后面的
-    // syncSqlSites 对账与原生门禁闸都读它的内存状态。
+    // syncSqlSites 对账读它的内存状态。
     try {
       await SiteLibraryService.instance.load();
     } catch (_) {}
@@ -762,9 +741,9 @@ class SourceRegistry {
   /// “有客户端画网格、没客户端走原站流”的分流用）：Dart/核心客户端、
   /// 直连条目、种子条目、jar 内置条目任一能取到即为真。
   bool hasDramaContentClient(String siteId) {
-    // 原生门禁：gated 原生站且站点库未导入时不认工厂客户端；
-    // backing 条目路（种子/jar 登记行）不受门禁影响。
-    if (!sqlGateBlocks(siteId) && dramaSiteContentClient(siteId) != null) {
+    // 激活门禁已随 2026-11-28 取消激活令摘除（2026-11-29 复
+    // 盘落实）：工厂客户端有就认，不再按「站点库未导入」拦。
+    if (dramaSiteContentClient(siteId) != null) {
       return true;
     }
     return backingEntryForDramaSite(siteId) != null;
@@ -1934,12 +1913,8 @@ class SourceRegistry {
       return null;
     }
     if (!isBuiltinEnabled(siteId)) return null;
-    // 原生门禁：gated 原生站且站点库未导入 → 工厂回落不可用
-    // （return null 语义在下方 backing 兜底之后统一落空，这里只
-    // 跳过工厂客户端，backing 条目路不受影响）。
-    final dartClient = sqlGateBlocks(siteId)
-        ? null
-        : dramaSiteContentClient(siteId);
+    // 工厂回落直通（激活门禁已摘除，见 hasDramaContentClient）。
+    final dartClient = dramaSiteContentClient(siteId);
     if (dartClient != null) return dartClient;
     // 短剧区裸站 id 的通用兜底：Dart/核心里没有的站，按种子 py /
     // jar 内置条目取客户端（backingEntryForDramaSite）。只补原来

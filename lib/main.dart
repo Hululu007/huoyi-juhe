@@ -262,7 +262,9 @@ Future<void> _initializeLocalData() async {
   // 旧的 ensureBuiltinJarSites()/ensureBuiltinImportedSites()
   // 启动调用仍保持解除（种子/jar 行由站点库行取代）。
   unawaited(() async {
-    await SiteLibraryService.instance.ensureBundledSiteLibraryLoaded();
+    // 走读路径共用的就绪口：与切站弹窗/直播/管理页的补装共
+    // 飞同一程（见 SiteLibraryService.ensureLoadedForRead）。
+    await SiteLibraryService.instance.ensureLoadedForRead();
     await SourceRegistry.instance.syncSqlSites();
   }());
   // 内置 jar 启动时校验一次落盘：覆盖安装后指纹变了就重解，避免用户
