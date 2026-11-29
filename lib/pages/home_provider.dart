@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -489,6 +490,27 @@ class HomeNotifier extends Notifier<HomeState> {
   /// [isPanTab] 的说明），短剧页实例保持关闭。
   final bool panTabEnabled;
 
+  /// 短剧区随机显示开关：只有短剧页的 dramaProvider 打开。
+  ///
+  /// 打开时，每批新到的卡片在落表前洗一次牌——用户每次打开短剧区
+  /// （走 [load]）看到的顺序都不一样；同一次浏览内已展示的顺序永不
+  /// 重排，追加页只洗新批次再接上，分页去重（`seen` 集）与服务端游标
+  /// 都与顺序无关，不重不漏。首页实例保持关闭、原序不动。
+  final bool shuffleOnLoad;
+
+  /// 洗牌种子来源（测试缝）：缺省用系统随机源，每次 [load] 新起一个
+  /// [Random]；测试注入固定/序列种子即可断言两次打开顺序不同。
+  final int Function()? _shuffleSeedSource;
+
+  /// 本轮 [load] 的洗牌随机源：[load] 时新建，[loadMore] 的追加批次
+  /// 沿用同一个（整轮是一个随机流，已落表的顺序不再动）。
+  Random? _shuffleRandom;
+
+  Random _newShuffleRandom() {
+    final source = _shuffleSeedSource;
+    return source == null ? Random() : Random(source());
+  }
+
   HomeNotifier({
     /// 只关心 `tabType` 的加载器（测试注入点）。给了它就不再看下标，所以
     /// 这里在构造期直接把它适配成带下标的形状。
@@ -508,7 +530,10 @@ class HomeNotifier extends Notifier<HomeState> {
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.panTabEnabled = false,
+    this.shuffleOnLoad = false,
+    int Function()? shuffleSeedSource,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
+       _shuffleSeedSource = shuffleSeedSource, // ignore: prefer_initializing_formals
        _adultRecommendationsLoader = adultRecommendationsLoader, // ignore: prefer_initializing_formals
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
@@ -592,6 +617,7 @@ class HomeNotifier extends Notifier<HomeState> {
     });
     _activeRequest?.cancel();
     _feeds.clear();
+    _shuffleRandom = null;
     return HomeState(tabIndex: initialTabIndex);
   }
 
@@ -609,6 +635,9 @@ class HomeNotifier extends Notifier<HomeState> {
     final tabIndex = state.tabIndex;
     final generation = ++_generation;
     final feed = _feedFor(tabIndex)..reset();
+    // 短剧区随机显示：每次 load（新打开 / 下拉刷新 / 错误重试）新起一轮
+    // 洗牌随机源，本轮内（含后续 loadMore 追加）沿用同一个。
+    if (shuffleOnLoad) _shuffleRandom = _newShuffleRandom();
     // 网盘档不拉书城流：内容区直接画网盘页主体，这里只置空闲态
     // （无条目、无区块、不报错、没有下一页）。
     if (isPanTab(tabIndex)) {
@@ -702,8 +731,23 @@ class HomeNotifier extends Notifier<HomeState> {
         return;
       }
       final resume = feed.resumedVid != null;
+      final resumeVid = feed.resumedVid;
       feed.resumedVid = null;
       _applyFetched(feed, fetched, replace: !resume);
+      if (shuffleOnLoad &&
+          resume &&
+          feed.items.length > 2 &&
+          (feed.lastVid == null || feed.lastVid == resumeVid)) {
+        // 随机显示与快照续接的合流：续接卡是用户上次停在的那张，必须
+        // 留在首位不翻面；但它之后的部分（快照余段＋本次回包）本会话
+        // 还没人看过，整段重新洗牌——否则快照会把上一轮的洗牌结果
+        // 原样冻住，每次打开又变回同一副面孔。用户在加载期间已经滑走
+        // （lastVid 变了）就跳过，别把他正在看的卡换掉。
+        final head = feed.items.first;
+        final tail = feed.items.sublist(1)
+          ..shuffle(_shuffleRandom ??= _newShuffleRandom());
+        feed.items = [head, ...tail];
+      }
       state = state.copyWith(
         items: feed.items,
         cells: feed.cellsForView(),
@@ -1383,6 +1427,12 @@ class HomeNotifier extends Notifier<HomeState> {
       final key = '${item.kind}:${item.id}';
       if (item.id.isNotEmpty && feed.seen.add(key)) fresh.add(item);
     }
+    // 短剧区随机显示：只洗新到的这一批，已落表的顺序永不重排——同一次
+    // 浏览内顺序稳定，翻页不重不漏（去重已在上面按 seen 集做完，与顺序
+    // 无关）。快照播种段不在 fresh 里，续接卡的首位不被洗牌动。
+    if (shuffleOnLoad && fresh.length > 1) {
+      fresh.shuffle(_shuffleRandom ??= _newShuffleRandom());
+    }
     feed
       ..items = replace ? fresh : [...feed.items, ...fresh]
       // 区块只在整页替换时跟着换：追加一页时上游给的是同一批块的续页，
@@ -1570,5 +1620,11 @@ final dramaTabIndex = HomeNotifier.tabs.indexOf('短剧');
 /// [homeProvider]: two tabs watching one provider would move together, so
 /// switching the home page to 听书 would replace the 短剧 tab's feed as well.
 final dramaProvider = NotifierProvider<HomeNotifier, HomeState>(
-  () => HomeNotifier(initialTabIndex: dramaTabIndex, usesLocalTabs: true),
+  () => HomeNotifier(
+    initialTabIndex: dramaTabIndex,
+    usesLocalTabs: true,
+    // 短剧区每次打开随机显示（用户 2026-11-29 令）：只这个实例开，
+    // 首页与最近/收藏（本地源、不经 feed）都不受影响。
+    shuffleOnLoad: true,
+  ),
 );
