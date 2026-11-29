@@ -237,7 +237,10 @@ void main() {
       // 筑基只开演员库，首页影视区仍要元婴 3000。
       expect(at300.unlockedVideo, isFalse);
       expect(at300.unlockedVideoAllCategories, isFalse);
-      expect(adultTierThresholds, [3000, 8000, 15000, 30000]);
+      // 分档阈值已由 2026-11-29 档位放低令（popup 批、20261130+1
+      // 已发版）改为 [0, 3000, 8000, 15000]；本批不动它，此处钉
+      // 现行发版值证明游戏爆女优没有动首页门槛。
+      expect(adultTierThresholds, [0, 3000, 8000, 15000]);
       expect(actressLibraryUnlockXp, 300);
       expect(videoZoneUnlockXp, 3000);
     });
