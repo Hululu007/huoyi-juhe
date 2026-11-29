@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -265,11 +266,18 @@ class ActressLibraryDbFallback {
       // 上屏（2026-11-27 错误文案中文化令，只回中文），但
       // 必须落定点日志——旧实现把开库/查询异常全吞成一句
       // 「不可用」，真机故障无从定点（诊断 §3）。写日志永
-      // 不抛错、不挡本次回话。
-      await ImportDebugLog.record(
-        stage: '读库层 ActressLibraryDbFallback.handle',
-        error: error,
-        stack: stack,
+      // 不抛错、不挡本次回话：**不 await**——日志是真文件
+      // IO，等它写完才回话会把中文错误呈现卡在文件系统后
+      // 面（2026-11-30 回归修复定案：测试假时钟等不到 IO
+      // 落定即表现为错误文案不上屏，真机慢盘/目录不可写
+      // 时同理拖住上屏；site_library 同组件已有不等待的
+      // 记法先例）。
+      unawaited(
+        ImportDebugLog.record(
+          stage: '读库层 ActressLibraryDbFallback.handle',
+          error: error,
+          stack: stack,
+        ).catchError((_) {}),
       );
       return {'ok': false, 'error': '本地女优库不可用，请重新加载数据库'};
     }
