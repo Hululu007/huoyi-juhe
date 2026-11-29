@@ -374,32 +374,7 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     await CultivationService.instance.ensureInitialized();
     try {
       final sp = await SharedPreferences.getInstance();
-      yuanbao = sp.getInt(_yuanbaoKey) ?? 0;
-      towerFloor = sp.getInt(_towerFloorKey) ?? 0;
-      mapChapterIndex = sp.getInt(_mapChapterKey) ?? -1;
-      completedChapters =
-          (sp.getStringList(_completedChaptersKey) ?? const []).toSet();
-      completedTraining =
-          (sp.getStringList(_completedTrainingKey) ?? const []).toSet();
-      ownedEquip = _decodeEquipCounts(
-        sp.getStringList(_ownedEquipKey) ?? const [],
-      );
-      equipped = _decodeMap(sp.getStringList(_equippedKey) ?? const []);
-      refine = _decodeIntMap(sp.getStringList(_refineKey) ?? const []);
-      autoSynthesizeEnabled =
-          sp.getBool(_autoSynthesizeKey) ?? true;
-      autoRefineMaterialEnabled =
-          sp.getBool(_autoRefineMaterialKey) ?? true;
-      autoRecycleEnabled = sp.getBool(_autoRecycleKey) ?? true;
-      doubleXpUntilMillis = sp.getInt(_doubleXpUntilKey) ?? 0;
-      totalKills = sp.getInt(_totalKillsKey) ?? 0;
-      _adultSpends
-        ..clear()
-        ..addAll([
-          for (final raw
-              in sp.getStringList(_adultSpendsKey) ?? const <String>[])
-            AdultSpendRecord.decode(raw),
-        ].whereType<AdultSpendRecord>());
+      _readFields(sp);
       final lastSeen = sp.getInt(_lastSeenKey) ?? 0;
       await _settleOffline(lastSeen);
       _touchSeen();
@@ -413,6 +388,46 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
       // 读盘失败退化为空存档，不拖住启动。
       _startTimer();
     }
+  }
+
+  /// 把落盘字段读进内存（启动加载与恢复备份后重读共用）。
+  void _readFields(SharedPreferences sp) {
+    yuanbao = sp.getInt(_yuanbaoKey) ?? 0;
+    towerFloor = sp.getInt(_towerFloorKey) ?? 0;
+    mapChapterIndex = sp.getInt(_mapChapterKey) ?? -1;
+    completedChapters =
+        (sp.getStringList(_completedChaptersKey) ?? const []).toSet();
+    completedTraining =
+        (sp.getStringList(_completedTrainingKey) ?? const []).toSet();
+    ownedEquip = _decodeEquipCounts(
+      sp.getStringList(_ownedEquipKey) ?? const [],
+    );
+    equipped = _decodeMap(sp.getStringList(_equippedKey) ?? const []);
+    refine = _decodeIntMap(sp.getStringList(_refineKey) ?? const []);
+    autoSynthesizeEnabled = sp.getBool(_autoSynthesizeKey) ?? true;
+    autoRefineMaterialEnabled =
+        sp.getBool(_autoRefineMaterialKey) ?? true;
+    autoRecycleEnabled = sp.getBool(_autoRecycleKey) ?? true;
+    doubleXpUntilMillis = sp.getInt(_doubleXpUntilKey) ?? 0;
+    totalKills = sp.getInt(_totalKillsKey) ?? 0;
+    _adultSpends
+      ..clear()
+      ..addAll([
+        for (final raw
+            in sp.getStringList(_adultSpendsKey) ?? const <String>[])
+          AdultSpendRecord.decode(raw),
+      ].whereType<AdultSpendRecord>());
+  }
+
+  /// 恢复备份后调用：落盘已被备份服务整体写回，这里只重读
+  /// 字段并通知界面，不重复结算离线收益、不重起定时器——
+  /// 离线收益留下次正常启动时按恢复的 game_last_seen 结算。
+  Future<void> reloadAfterRestore() async {
+    await CultivationService.instance.reloadAfterRestore();
+    final sp = await SharedPreferences.getInstance();
+    _readFields(sp);
+    lastOfflineReward = null;
+    notifyListeners();
   }
 
   /// 离线结算：按离开时长算修为与元宝（封顶 8 小时），

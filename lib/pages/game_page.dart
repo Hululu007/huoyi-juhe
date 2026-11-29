@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/cultivation.dart';
+import '../services/game_backup.dart';
 import '../services/game_data.dart';
 import '../services/game_service.dart';
 import '../services/game_sound.dart';
@@ -2208,6 +2210,32 @@ class _SettingsSheet extends StatelessWidget {
             style: TextStyle(color: Colors.white60, fontSize: 12),
           ),
         ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(12, 4, 12, 0),
+          child: Text(
+            '换签名版本要卸载重装时，先导出备份、装好新版再回来恢复，'
+            '进度不用重来。备份文件存在 MYTV/backup 文件夹里，卸载不会丢。',
+            style: TextStyle(color: Colors.white60, fontSize: 12),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _SheetButton(
+              label: '导出备份',
+              gold: false,
+              onTap: () => _exportBackup(context),
+            ),
+            const SizedBox(width: 12),
+            _SheetButton(
+              label: '恢复备份',
+              gold: false,
+              onTap: () => _restoreBackup(context),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         Center(
           child: _SheetButton(
             label: '退出游戏',
@@ -2220,6 +2248,112 @@ class _SettingsSheet extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  Future<void> _exportBackup(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await GameBackupService.instance.exportBackup();
+      final name = result.file.uri.pathSegments.last;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('已导出备份到 MYTV/backup/$name（${result.entryCount} 项进度）。'),
+        ),
+      );
+    } on GameBackupException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('导出失败，请确认存储空间够用后再试。')),
+      );
+    }
+  }
+
+  Future<void> _restoreBackup(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final service = GameBackupService.instance;
+    List<File> files;
+    try {
+      files = await service.listBackups();
+    } catch (_) {
+      files = const [];
+    }
+    if (!context.mounted) return;
+    if (files.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('MYTV/backup 里还没有备份文件，先导出一份再来恢复。')),
+      );
+      return;
+    }
+    final picked = await showDialog<File>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('选择要恢复的备份'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: files.length,
+            itemBuilder: (context, index) {
+              final file = files[index];
+              final name = file.uri.pathSegments.last;
+              String sub = '';
+              try {
+                final stat = file.statSync();
+                final t = stat.modified;
+                String two(int v) => v.toString().padLeft(2, '0');
+                sub =
+                    '${t.year}-${two(t.month)}-${two(t.day)} '
+                    '${two(t.hour)}:${two(t.minute)} · '
+                    '${(stat.size / 1024).toStringAsFixed(1)} KB';
+              } catch (_) {}
+              return ListTile(
+                title: Text(name),
+                subtitle: sub.isEmpty ? null : Text(sub),
+                onTap: () => Navigator.of(dialogContext).pop(file),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('恢复备份'),
+        content: const Text('恢复会用备份覆盖现在的游戏进度，确定要恢复吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('恢复'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      final result = await service.restoreBackup(picked);
+      messenger.showSnackBar(
+        SnackBar(content: Text('已恢复备份（${result.restored} 项进度），游戏状态已刷新。')),
+      );
+    } on GameBackupException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('恢复没完成，请再试一次。')),
+      );
+    }
   }
 }
 

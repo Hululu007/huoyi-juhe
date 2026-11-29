@@ -1562,6 +1562,14 @@ class CultivationService {
     await _ensureLoaded();
   }
 
+  /// 恢复备份后调用：落盘已被备份服务整体写回，这里丢掉
+  /// 内存快照按盘上最新值重读，让修为/境界即时生效。
+  Future<void> reloadAfterRestore() async {
+    _loadFuture = null;
+    snapshotNotifier.value = CultivationSnapshot.empty;
+    await _ensureLoaded();
+  }
+
   /// 测试用：清掉内存与落盘的修为数据，恢复到未初始化。
   @visibleForTesting
   Future<void> resetForTest() async {

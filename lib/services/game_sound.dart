@@ -80,19 +80,32 @@ class GameSoundService {
   Future<void> _init() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      // 旧版只有一个统一静音键：没存过新键时按旧键迁移到两边。
-      final legacy = sp.getBool(_legacyMutedKey);
-      musicMutedNotifier.value = sp.getBool(_musicMutedKey) ?? legacy ?? false;
-      sfxMutedNotifier.value = sp.getBool(_sfxMutedKey) ?? legacy ?? false;
-      musicVolumeNotifier.value = (sp.getDouble(_musicVolumeKey) ?? 0.6).clamp(
-        0.0,
-        1.0,
-      );
-      sfxVolumeNotifier.value = (sp.getDouble(_sfxVolumeKey) ?? 1.0).clamp(
-        0.0,
-        1.0,
-      );
-      if (legacy != null) await sp.remove(_legacyMutedKey);
+      await _readPrefs(sp);
+    } catch (_) {}
+  }
+
+  /// 把落盘的声音偏好读进通知器（启动与恢复备份后重读共用）。
+  Future<void> _readPrefs(SharedPreferences sp) async {
+    // 旧版只有一个统一静音键：没存过新键时按旧键迁移到两边。
+    final legacy = sp.getBool(_legacyMutedKey);
+    musicMutedNotifier.value = sp.getBool(_musicMutedKey) ?? legacy ?? false;
+    sfxMutedNotifier.value = sp.getBool(_sfxMutedKey) ?? legacy ?? false;
+    musicVolumeNotifier.value = (sp.getDouble(_musicVolumeKey) ?? 0.6).clamp(
+      0.0,
+      1.0,
+    );
+    sfxVolumeNotifier.value = (sp.getDouble(_sfxVolumeKey) ?? 1.0).clamp(
+      0.0,
+      1.0,
+    );
+    if (legacy != null) await sp.remove(_legacyMutedKey);
+  }
+
+  /// 恢复备份后调用：落盘已被备份服务整体写回，重读声音偏好。
+  Future<void> reloadAfterRestore() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await _readPrefs(sp);
     } catch (_) {}
   }
 
