@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'app_log.dart';
 import 'audio_preferences.dart';
+import 'loopback_preheat.dart';
 import 'player_preferences.dart';
 import 'player_tracks.dart';
 
@@ -440,6 +441,10 @@ class NativePlayer {
     int? startMs,
     List<ExternalSubtitle> subtitles,
   ) async {
+    // 回环预热：流地址落在 127.0.0.1/localhost 时，先确认对应本地
+    // 服务（本地代理/直播中继）在听、没在听先拉起再取流，避免冷启
+    // 首开连接被拒。非回环地址零动作；预热永不抛错、失败照旧取流。
+    await LoopbackPreheat.instance.ensureForUrl(cdnUrl);
     _ensureGlobalListener();
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
