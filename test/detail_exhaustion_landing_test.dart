@@ -31,8 +31,6 @@ import 'package:fqapp/actress/actress_work_detail_page.dart';
 import 'package:fqapp/actress/javdb_detail_sections.dart';
 import 'package:fqapp/cloud_drive/cloud_providers.dart' show CloudDirectLink;
 import 'package:fqapp/cloud_drive/drive_code_play.dart';
-import 'package:fqapp/models/media_item.dart' hide Episode;
-import 'package:fqapp/widgets/series_detail/film_inline_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/controlled_player.dart';
@@ -506,50 +504,13 @@ void main() {
     expect(find.textContaining('暂无可播线路'), findsOneWidget);
   });
 
-  testWidgets('片库内联播放器取流全灭：错误浮层留屏、点重试重新取流', (
-    tester,
-  ) async {
-    var loads = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: FilmInlinePlayer(
-            seriesId: 'film-exhaust-1',
-            title: '全灭样本',
-            coverUrl: '',
-            episodes: [
-              Chapter(itemId: 'ep-1', title: '正片', volumeName: ''),
-            ],
-            episodeIndex: 0,
-            contentLoader: (itemId, tab) async {
-              loads++;
-              throw Exception('test-no-stream');
-            },
-            playerFactory: () => ControlledNativePlayer(),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await _until(
-      tester,
-      () => find.byKey(const ValueKey('film-inline-play')).evaluate().isNotEmpty,
-    );
-    await tester.tap(find.byKey(const ValueKey('film-inline-play')));
-    await _until(
-      tester,
-      () =>
-          find.byKey(const ValueKey('film-inline-retry')).evaluate().isNotEmpty,
-    );
-    // 落点钉死：播放器本体还在钉顶区、错误浮层与重试钮在屏上。
-    expect(find.byKey(const ValueKey('film-inline-player')), findsOneWidget);
-    expect(find.byKey(const ValueKey('film-inline-retry')), findsOneWidget);
-    expect(loads, greaterThanOrEqualTo(1));
-    final loadsBefore = loads;
-    await tester.tap(find.byKey(const ValueKey('film-inline-retry')));
-    await _until(tester, () => loads > loadsBefore);
-    expect(loads, greaterThan(loadsBefore));
-  });
+  // 「片库内联播放器取流全灭」一例已拆到独立文件
+  // detail_exhaustion_film_inline_test.dart（隔离原因见该文件头注）：
+  // 演员页用例的进度补报会往 LibraryStore 单例的 PlayerHistory
+  // 写链上挂一笔迟到的 save，其完成绑定在已弃置的假时钟区上、
+  // 永不完成，写链被毒死后本例起播前的 load 干等、取流永远轮
+  // 不到（单跑无此问题、全文件连跑必败）。写链是生产侧私有
+  // 静态状态，测试侧清不掉、也驱动不活，只能按文件隔离。
 
   testWidgets('片库 JavDB 自动播全灭：逐行试完即止、候选行还在、手点照常起播', (
     tester,

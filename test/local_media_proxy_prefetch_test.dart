@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:fqapp/services/local_media_proxy.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 起一个带延迟的假上游：每个分片回包前睡 [delay]，并记录同时在途
 /// 的最大并发数——用来证明预取是多路并行而不是逐个串行。
@@ -60,6 +61,13 @@ List<String> _segmentUrls(String playlistBody) => playlistBody
     .toList();
 
 void main() {
+  // 同 local_media_proxy_test：代理读 AdBlockPreference 需先给
+  // SharedPreferences 换内存打桩，缺了裸读抛错被吞成 502；
+  // 不初始化 TestWidgetsFlutterBinding（其假 HttpClient 拦真请求）。
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   test('多线程拉流：播放列表下发后 4 路并发预取，随后分片走缓存', () async {
     final origin = _SlowOrigin(const Duration(milliseconds: 300));
     final port = await origin.start();

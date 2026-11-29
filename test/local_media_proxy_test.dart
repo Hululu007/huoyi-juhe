@@ -4,8 +4,16 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:fqapp/services/local_media_proxy.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  // 代理处理播放列表时会读 AdBlockPreference（SharedPreferences）：
+  // 不打桩时裸读抛「Binding has not yet been initialized」，被代理
+  // catch-all 吞成 502。只换内存打桩即可——不能初始化
+  // TestWidgetsFlutterBinding，它装的假 HttpClient 会拦真回环请求。
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
   test('本地代理：m3u8 改写、子资源透传、Range 透传', () async {
     final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final port = origin.port;

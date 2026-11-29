@@ -194,7 +194,19 @@ void main() {
       await settle(tester);
       expect(find.text('电影收藏'), findsOneWidget);
       expect(find.text('某部电影.mkv'), findsOneWidget);
-      expect(find.text('文件夹'), findsOneWidget);
+      // 「文件夹」三字有两处同名：视图切换 chip 的标签与文件夹卡的
+      // 角标。本用例验的是角标，查找收窄到「电影收藏」卡内部，
+      // 不再全树裸找（裸找会撞 chip、期望 1 实际 2）。
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('电影收藏'),
+            matching: find.byType(HomeMediaCard),
+          ),
+          matching: find.text('文件夹'),
+        ),
+        findsOneWidget,
+      );
       expect(find.widgetWithText(ChoiceChip, '全部网盘'), findsOneWidget);
       expect(find.widgetWithText(ChoiceChip, '115网盘'), findsOneWidget);
     });
