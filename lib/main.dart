@@ -54,6 +54,7 @@ import 'services/drama_downloader.dart';
 import 'services/fair_memory.dart';
 import 'services/connectivity_status.dart';
 import 'services/home_feed_cache.dart';
+import 'services/hongguo_identity.dart';
 import 'services/library_store.dart';
 import 'services/cultivation.dart';
 import 'services/game_service.dart';
@@ -118,6 +119,11 @@ Future<void> _prepareRuntime() async {
   if (Platform.isAndroid) {
     unawaited(ActressMytvBind.ensureFoldersAtStartup());
   }
+  // 红果匿名身份的真机型号：启动早期经设备通道取一次送达身份
+  // 层（fqapp/reader 的 deviceInfo），赶在身份服务首次校验前。
+  // fail-soft：取不到/超时就退化档案池，不等启动；异步补达的
+  // 真值只影响下一次身份校验，不动已定格的在播身份。
+  unawaited(primeHongguoDeviceModel());
   // 短剧分享的「系统分享」走 Android 的 Intent.ACTION_SEND
   //（官方同一条路径）。桥不可用时 PlayletShare 自动降级为复制链接，
   // 不会把失败说成成功。
@@ -199,10 +205,12 @@ Future<void> _initializeLocalData() async {
       // RankCache 自己把「不可用」当成「没有缓存」处理。
     }),
     // 官方播放页开关（PlayerBottomStyleConfig / 清屏反转 / 横屏锁）随同一份
-    // 运行时配置读取；读不到就用默认值，不能拖住启动。
-    PlayerStyleConfig.load(),
+    // 运行时配置读取；读不到就用默认值，不能拖住启动。两者的 load 内部
+    // 已各自吞错，这里再包一层 optional，把「不拖启动」从约定变成结构
+    // 保证（20261129 启动门加固）。
+    optional(PlayerStyleConfig.load),
     // 官方播放页字号档（jk3/b 的 SP）同理：读失败回标准档，不拖启动。
-    ShortSeriesFontScale.load(),
+    optional(ShortSeriesFontScale.load),
     // 解码器偏好必须先进内存：`NativePlayer.create` 在起播路径上直接读它，
     // 不能在那里再 await 读盘（见 DecoderPreferenceCache 的说明）。
     optional(DecoderPreferenceCache.load),
@@ -280,15 +288,21 @@ Future<void> _initializeLocalData() async {
   // 见上方站点库对账说明。）
   // 插件系统接线（用户 2026-11-26 令）：试加载走 QuickJS 运行时
   // 探针；装/卸/启停后登记表对账；站 key 撞名判定查登记表 + 站表。
-  IdjPluginStore.probeHandler =
-      IdjRuntime(store: SourceRegistry.instance.idjStore).probe;
-  IdjPluginStore.onInstalledChanged = () {
-    unawaited(SourceRegistry.instance.syncIdjPluginSites());
-  };
-  IdjPluginStore.siteKeyTaken = (siteKey) {
-    if (SourceRegistry.instance.customById(siteKey) != null) return true;
-    return allDramaSites.any((site) => site.id == siteKey);
-  };
+  // 接线只是赋值与单例构造，正常不会失败；仍包一层护栏：插件
+  // 系统坏掉只能让插件功能不可用，不许拖住启动（20261129 加固）。
+  try {
+    IdjPluginStore.probeHandler =
+        IdjRuntime(store: SourceRegistry.instance.idjStore).probe;
+    IdjPluginStore.onInstalledChanged = () {
+      unawaited(SourceRegistry.instance.syncIdjPluginSites());
+    };
+    IdjPluginStore.siteKeyTaken = (siteKey) {
+      if (SourceRegistry.instance.customById(siteKey) != null) return true;
+      return allDramaSites.any((site) => site.id == siteKey);
+    };
+  } catch (error, stack) {
+    AppLog.w('startup', '插件系统接线失败，插件功能本会话不可用', error: error, stack: stack);
+  }
   // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
   unawaited(PlayerPreferences.loadFloatingWindow());
   // 离线缓存的网络门（官方 onNetChangeCheck）：断网/只剩计费链路时
@@ -318,52 +332,83 @@ Future<void> _initializeLocalData() async {
   unawaited(PosterCache.instance.enforceBudget());
   // 小米澎湃 OS 公平运行内存：注册 TRIM/KILL 通道回调。必须在启动时构造，
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
-  FairMemoryService.instance.init();
-  final sp = await SharedPreferences.getInstance();
-  _startSourcePolicy(sp);
-  // Note: Optional preference schemas cannot block local data startup; see
-  // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
-  final savedTheme = sp.get(themeModeKey);
-  themeModeNotifier.value = themeModeFromName(
-    savedTheme is String ? savedTheme : null,
-  );
-  // 墨水屏模式与深色模式同为可选偏好：读不到退化为关闭，不拖住启动。
-  einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
-  // 修仙体系：读盘（首次安装未建档时不静默注册，主界面弹创建档案弹窗）。
-  unawaited(CultivationService.instance.ensureInitialized());
-  // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
-  oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
-  // 背景主题：读不到或非法值退化为默认，不拖住启动。
-  backgroundNotifier.value = AppBackground.decode(
-    sp.getString(backgroundKey),
-    sp.getString(backgroundImageKey),
-  );
-  // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
-  // 沉浸式，不阻塞启动。
-  PlayerLayoutPreferences.mode.value = PlayerLayoutPreferences.decode(
-    sp.getString(PlayerLayoutPreferences.key),
-  );
-  // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
-  // 页面在 initState 同步取用，首帧不会先闪「推荐」。
-  DramaChannelPreferences.load(sp);
+  // 注册失败只退化为「无公平内存回调」，不许拖住启动（20261129 加固）。
+  try {
+    FairMemoryService.instance.init();
+  } catch (error, stack) {
+    AppLog.w('startup', '公平内存回调注册失败，已跳过', error: error, stack: stack);
+  }
+  // 偏好整体读不到（平台存储异常）时全部偏好退化为默认值继续
+  // 启动：偏好与本地数据是两回事，不许互相挡门（20261129 加固）。
+  final sp = await _loadPreferencesOrNull();
+  if (sp != null) {
+    _startSourcePolicy(sp);
+    // Note: Optional preference schemas cannot block local data startup; see
+    // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
+    final savedTheme = sp.get(themeModeKey);
+    themeModeNotifier.value = themeModeFromName(
+      savedTheme is String ? savedTheme : null,
+    );
+    // 墨水屏模式与深色模式同为可选偏好：读不到退化为关闭，不拖住启动。
+    einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
+    // 修仙体系：读盘（首次安装未建档时不静默注册，主界面弹创建档案弹窗）。
+    unawaited(CultivationService.instance.ensureInitialized());
+    // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
+    oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
+    // 背景主题：读不到或非法值退化为默认，不拖住启动。
+    backgroundNotifier.value = AppBackground.decode(
+      sp.getString(backgroundKey),
+      sp.getString(backgroundImageKey),
+    );
+    // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
+    // 沉浸式，不阻塞启动。
+    PlayerLayoutPreferences.mode.value = PlayerLayoutPreferences.decode(
+      sp.getString(PlayerLayoutPreferences.key),
+    );
+    // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
+    // 页面在 initState 同步取用，首帧不会先闪「推荐」。
+    DramaChannelPreferences.load(sp);
+  }
+}
+
+/// 读 SharedPreferences 实例；平台存储异常时回 null（调用方按
+/// 「全部偏好用默认值」降级），不让偏好层把启动门挡死。
+Future<SharedPreferences?> _loadPreferencesOrNull() async {
+  try {
+    return await SharedPreferences.getInstance();
+  } catch (error, stack) {
+    AppLog.w('startup', '偏好读取失败，本次启动使用默认值', error: error, stack: stack);
+    return null;
+  }
 }
 
 SourcePolicyController? _sourcePolicyController;
 
 /// Starts the A5 runtime policy once. Bootstrap retries reuse the same
 /// controller so the lifecycle observer is never registered twice.
+///
+/// Fail-soft by construction (20261129 启动门加固): the policy is an
+/// optional runtime extra, so any failure while constructing or
+/// starting it is logged and skipped — it must never block startup.
+/// This was the only unguarded new code on the awaited bootstrap path
+/// in 20261129, whose on-device failure presented as the full-screen
+/// 「无法读取本地数据」 gate.
 void _startSourcePolicy(SharedPreferences preferences) {
-  final existing = _sourcePolicyController;
-  if (existing != null) {
-    existing.start();
-    return;
+  try {
+    final existing = _sourcePolicyController;
+    if (existing != null) {
+      existing.start();
+      return;
+    }
+    final controller = SourcePolicyController(
+      api: ApiClient.instance,
+      preferences: preferences,
+    );
+    _sourcePolicyController = controller;
+    controller.start();
+  } catch (error, stack) {
+    AppLog.w('startup', '远程源策略启动失败，已跳过', error: error, stack: stack);
   }
-  final controller = SourcePolicyController(
-    api: ApiClient.instance,
-    preferences: preferences,
-  );
-  _sourcePolicyController = controller;
-  controller.start();
 }
 
 class FqApp extends StatefulWidget {
@@ -601,7 +646,11 @@ class _AppBootstrapState extends State<AppBootstrap> {
                 Text(_failed ? '无法读取本地数据' : '正在读取本地数据…'),
                 if (_failed) ...[
                   const SizedBox(height: 8),
-                  const Text('请检查设备可用空间后重试。', textAlign: TextAlign.center),
+                  // 旧文案写「请检查设备可用空间」是误导：这道门失败
+                  // 的真实原因多为数据目录/密钥/偏好等平台存储异常，
+                  // 与空间无关（20261129 真机实报：空间剩 100 多 GB
+                  // 照样挡门）。文案只说事实：暂时打不开、请重试。
+                  const Text('本地数据暂时无法打开，请重试。', textAlign: TextAlign.center),
                   const SizedBox(height: 16),
                   OutlinedButton(
                     onPressed: _initialize,
@@ -800,8 +849,16 @@ class _RootShellState extends State<RootShell>
 
   /// 读盘核对道友档案：核对完才决定显示创建页还是主界面，
   /// 免得已建档的用户首帧先闪一下创建页。
+  ///
+  /// 读盘失败不许把界面永远挂在「正在读取本地数据…」上
+  /// （20261129 启动门加固）：记日志后照常置核对完成，按当前
+  /// 快照（读不到即默认未建档）走创建页/主界面判定。
   Future<void> _checkProfile() async {
-    await CultivationService.instance.ensureInitialized();
+    try {
+      await CultivationService.instance.ensureInitialized();
+    } catch (error, stack) {
+      AppLog.e('startup', '修仙档案读盘失败，按默认快照继续', error: error, stack: stack);
+    }
     if (!mounted) return;
     _lastLevelUpXp ??= CultivationService.instance.snapshot.totalXp;
     setState(() => _profileChecked = true);
@@ -932,6 +989,60 @@ class _RootShellState extends State<RootShell>
                   ),
                 ),
               ),
+            Expanded(child: shell),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 本地阅读数据降级态（LibraryStore/ShelfStore 真箱打不开、
+  /// 以临时空箱兜底本会话）：主界面照常打开，顶一条横幅说明
+  /// 历史与书架本会话为空、原数据未动，并给真重试（重新走
+  /// 两库 init，密钥恢复后横幅自动消失）。与本地服务降级横幅
+  /// （[_degradedShell]）同款式、两回事，可同时出现。
+  bool get _localDataDegraded =>
+      LibraryStore.instance.initDegraded || ShelfStore.instance.initDegraded;
+
+  Future<void> _retryLocalData() async {
+    try {
+      await LibraryStore.instance.init();
+    } catch (_) {
+      // init 内部已降级处理；连临时箱都开不出时保留横幅现状。
+    }
+    try {
+      await ShelfStore.instance.init();
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
+  Widget _localDataDegradedShell(Widget shell) {
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            Material(
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.triangle_alert, size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text('本地阅读数据暂时打不开，历史与书架本会话为空（原数据未动）'),
+                    ),
+                    TextButton(
+                      onPressed: () => unawaited(_retryLocalData()),
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             Expanded(child: shell),
           ],
         ),
@@ -1343,6 +1454,9 @@ class _RootShellState extends State<RootShell>
       ),
     );
     }
-    return backendDegraded ? _degradedShell(shell) : shell;
+    final wrapped = _localDataDegraded
+        ? _localDataDegradedShell(shell)
+        : shell;
+    return backendDegraded ? _degradedShell(wrapped) : wrapped;
   }
 }

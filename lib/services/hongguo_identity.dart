@@ -18,10 +18,13 @@
 /// 2. 生成是确定性的：种子 = 机型档案 + 出口 IP + 日期 + 轮次，
 ///    SHA-256 派生。没有随机源参与——同机型同 IP 同一天必复现
 ///    同一套，换天 / 换 IP / 轮次 +1 自然换新。
-/// 3. 机型档案以树里现行已对齐的那套为底（见 [HongguoDeviceProfile]）：
-///    品牌 / 型号 / UA / 版本号全链自洽。App 侧没有读真实机型的
-///    通道，这里不冒充读到了真机型；档案池目前只有这一档，今后
-///    加档必须同厂同档、整套字段一起换，不许拼凑。
+/// 3. 机型档案优先以真机为底：启动早期经既有设备平台通道
+///    （fqapp/reader 的 deviceInfo）取 Build 品牌/型号/厂商，
+///    过滤假值后送达 [HongguoDeviceModel]，档案由
+///    [HongguoDeviceProfile.forRealDevice] 以真机生成（UA 机型段
+///    随真机走、版本号仍全链同源）。真值未到 / 被过滤 / 通道
+///    失败时退化回档案池（见 [HongguoDeviceProfile] 现行那档），
+///    不挡初始化；异步补达只影响下一次身份校验。
 /// 4. 落盘只存匿名身份本体 + 日期戳 + IP 戳 + 轮次 + 被拒标记，
 ///    走 SharedPreferences 普通存储（不是凭据，不进安全存储；
 ///    账号会话的存储口径与此无关、互不读写）。
@@ -31,8 +34,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'platform_channel.dart';
 
 /// 红果 App 档案：与 hgtv_content 的 _appQuery、hongguo_sign 签名栈
 /// 字段（Argus 的 7.4.3.32 / v04.07.01-ml-android）、账号线设备表
@@ -68,7 +74,8 @@ class HongguoDeviceProfile {
   final String userAgent;
 
   /// 现行档案：Redmi 25053RT47C（红米 Turbo 4 同档），与 UA 串里
-  /// 的机型、Build 号成套。档案池目前只有这一档。
+  /// 的机型、Build 号成套。真机型号未送达时的档案池兜底，目前
+  /// 只有这一档；今后加档必须同厂同档、整套字段一起换。
   static const current = HongguoDeviceProfile(
     brand: 'Redmi',
     model: '25053RT47C',
@@ -84,6 +91,195 @@ class HongguoDeviceProfile {
         'Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 '
         'QuicVersion:c67e9834 2025-09-08)',
   );
+
+  /// 以真机型号为底生成档案：品牌/型号取真机，UA 机型段随真机
+  /// 走；版本号、系统档、分辨率等仍取档案池现行值（全链同源不
+  /// 变）。UA 里的 Build 指纹段是档案池那台机器的、真机指纹
+  /// 无从得知，整段略去不冒充——机型段与版本段自洽即可。
+  static HongguoDeviceProfile forRealDevice({
+    required String brand,
+    required String model,
+  }) {
+    const base = HongguoDeviceProfile.current;
+    return HongguoDeviceProfile(
+      brand: brand,
+      model: model,
+      osVersion: base.osVersion,
+      osApi: base.osApi,
+      resolution: base.resolution,
+      dpi: base.dpi,
+      versionName: base.versionName,
+      versionCode: base.versionCode,
+      channel: base.channel,
+      userAgent:
+          'com.phoenix.read/${base.versionCode} (Linux; U; Android '
+          '${base.osVersion}; zh_CN; $model; '
+          'Cronet/TTNetVersion:04657795 2026-01-23 '
+          'QuicVersion:c67e9834 2025-09-08)',
+    );
+  }
+}
+
+/// 真机型号（过滤后的可信信号）：品牌 + 型号。
+class HongguoRealDevice {
+  const HongguoRealDevice({required this.brand, required this.model});
+
+  final String brand;
+  final String model;
+}
+
+/// 假值标记表（小写包含匹配）：原生 Build 字段里出现这些字样
+/// 的是模拟器 / 容器 / 通用镜像，不是真机信号，命中判无信号。
+/// 口径是「命中已知假值才滤、其余透传」：鸿蒙容器里 Build.MODEL
+/// 的真值形态本机验不了，真机首轮注册档案出来后再按实测补表。
+const hongguoFakeDeviceMarkers = <String>[
+  'unknown',
+  'emulator',
+  'generic',
+  'sdk',
+  'virtual',
+  'container',
+  'goldfish',
+  'ranchu',
+  'genymotion',
+  'vbox',
+];
+
+/// 品牌/型号各自的长度上限：超长一律判无信号（防脏数据进种子）。
+const hongguoDeviceFieldMaxLength = 64;
+
+/// 原生侧送来的 Build 三字段过过滤：品牌为空时以厂商兜底；
+/// 任一关键字段为空 / 过长、或拼接串命中假值标记 → 无信号。
+HongguoRealDevice? filterHongguoDeviceSignal({
+  String? brand,
+  String? model,
+  String? manufacturer,
+}) {
+  String clean(String? value) => (value ?? '').trim();
+  var effectiveBrand = clean(brand);
+  if (effectiveBrand.isEmpty) effectiveBrand = clean(manufacturer);
+  final effectiveModel = clean(model);
+  if (effectiveBrand.isEmpty || effectiveModel.isEmpty) return null;
+  if (effectiveBrand.length > hongguoDeviceFieldMaxLength ||
+      effectiveModel.length > hongguoDeviceFieldMaxLength) {
+    return null;
+  }
+  final haystack =
+      '${effectiveBrand.toLowerCase()} ${effectiveModel.toLowerCase()} '
+      '${clean(manufacturer).toLowerCase()}';
+  for (final marker in hongguoFakeDeviceMarkers) {
+    if (haystack.contains(marker)) return null;
+  }
+  return HongguoRealDevice(brand: effectiveBrand, model: effectiveModel);
+}
+
+/// 真机型号的进程内送达点：启动早期取一次送进来，身份服务在
+/// 每次校验时读当前值。只收过滤后的真值——空 / 被滤的送达不
+/// 冲掉已送达的真值；真值后到只影响下一次校验，不动已定格的
+/// 在播身份（与「播放途中不换」口径对齐）。
+class HongguoDeviceModel {
+  HongguoDeviceModel._();
+
+  static HongguoRealDevice? _current;
+
+  static HongguoRealDevice? get current => _current;
+
+  /// 送达原生三字段（内部过滤）。返回是否收下。
+  static bool ingest({String? brand, String? model, String? manufacturer}) {
+    final device = filterHongguoDeviceSignal(
+      brand: brand,
+      model: model,
+      manufacturer: manufacturer,
+    );
+    if (device == null) return false;
+    _current = device;
+    return true;
+  }
+
+  @visibleForTesting
+  static void debugReset() => _current = null;
+}
+
+/// 真机型号取数口：生产走既有设备平台通道；测试注入假实现。
+abstract interface class HongguoDeviceModelSource {
+  Future<Map<String, String?>?> fetchDeviceFields();
+}
+
+/// 走既有设备平台通道 fqapp/reader 的 deviceInfo 方法（原生侧
+/// ReaderDevicePlugin 回 Build.MODEL / BRAND / MANUFACTURER），
+/// 不新开通道、不引插件。
+class PlatformHongguoDeviceModelSource implements HongguoDeviceModelSource {
+  const PlatformHongguoDeviceModelSource();
+
+  static const _channel = AppMethodChannel('fqapp/reader');
+
+  @override
+  Future<Map<String, String?>?> fetchDeviceFields() async {
+    final value = await _channel.invokeMapMethod<dynamic, dynamic>(
+      'deviceInfo',
+    );
+    if (value == null) return null;
+    String? field(String key) {
+      final raw = value[key];
+      return raw is String ? raw : null;
+    }
+
+    return {
+      'brand': field('brand'),
+      'model': field('model'),
+      'manufacturer': field('manufacturer'),
+    };
+  }
+}
+
+/// 启动早期取一次真机型号、送达 [HongguoDeviceModel]。通道缺失 /
+/// 抛错 / 超时一律吞掉回 false：取不到就退化档案池，绝不挡启动
+/// 与身份初始化。
+Future<bool> primeHongguoDeviceModel({
+  HongguoDeviceModelSource source = const PlatformHongguoDeviceModelSource(),
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  // 显式 Timer＋Completer，不用 Future.timeout：取数先完成就立刻
+  // 取消定时器，不留挂起的 Timer；超时先到则照旧完成为 null、
+  // 吞掉回 false。定时器建在 root zone：它是给这条即发即忘的
+  // 预热定的真实时间死线，不绑调用方 zone 的生命周期——调用方
+  // 若在假时钟 zone 里（如组件测试），平台通道的回执走真实事件
+  // 循环永远进不来、取数注定只能等超时，绑在该 zone 里的定时器
+  // 会白白拖过组件树生命周期；生产里主启动 zone 本就是真实
+  // zone，建在 root 区行为无差别（回调只完成 Completer，不抛错）。
+  final completer = Completer<Map<String, String?>?>();
+  final timer = Zone.root.run(
+    () => Timer(timeout, () {
+      if (!completer.isCompleted) completer.complete(null);
+    }),
+  );
+  try {
+    source.fetchDeviceFields().then(
+      (fields) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete(fields);
+      },
+      onError: (Object _) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete(null);
+      },
+    );
+  } catch (_) {
+    // 取数调用本身同步抛错（通道构造即失败）：同样吞掉回 false。
+    timer.cancel();
+    return false;
+  }
+  final fields = await completer.future;
+  if (fields == null) return false;
+  try {
+    return HongguoDeviceModel.ingest(
+      brand: fields['brand'],
+      model: fields['model'],
+      manufacturer: fields['manufacturer'],
+    );
+  } catch (_) {
+    return false;
+  }
 }
 
 /// 一套匿名身份：device_id / iid / cdid 三件同源（cdid 恒等于
@@ -122,18 +318,39 @@ class HongguoAnonIdentity {
     'dateStamp': dateStamp,
     'ipStamp': ipStamp,
     'generation': generation,
+    // 派生时的机型底一并落盘：复用校验要比对底有没有变（真机
+    // 型号补达后底变了就得按新底重派生），且复用身份的 query
+    // 档案必须与派生时同源。
+    'profileBrand': profile.brand,
+    'profileModel': profile.model,
   };
 
-  factory HongguoAnonIdentity.fromJson(Map<String, dynamic> json) =>
-      HongguoAnonIdentity(
-        deviceId: '${json['deviceId'] ?? ''}',
-        installId: '${json['installId'] ?? ''}',
-        dateStamp: '${json['dateStamp'] ?? ''}',
-        ipStamp: '${json['ipStamp'] ?? ''}',
-        generation: json['generation'] is num
-            ? (json['generation'] as num).toInt()
-            : 0,
-      );
+  factory HongguoAnonIdentity.fromJson(Map<String, dynamic> json) {
+    final profileBrand = '${json['profileBrand'] ?? ''}';
+    final profileModel = '${json['profileModel'] ?? ''}';
+    // 旧落盘没有档案字段 → 档案池底；存的底与档案池不同 → 按
+    // 真机底重建档案（版本等字段仍全链同源）。
+    final profile =
+        profileBrand.isNotEmpty &&
+            profileModel.isNotEmpty &&
+            (profileBrand != HongguoDeviceProfile.current.brand ||
+                profileModel != HongguoDeviceProfile.current.model)
+        ? HongguoDeviceProfile.forRealDevice(
+            brand: profileBrand,
+            model: profileModel,
+          )
+        : HongguoDeviceProfile.current;
+    return HongguoAnonIdentity(
+      deviceId: '${json['deviceId'] ?? ''}',
+      installId: '${json['installId'] ?? ''}',
+      dateStamp: '${json['dateStamp'] ?? ''}',
+      ipStamp: '${json['ipStamp'] ?? ''}',
+      generation: json['generation'] is num
+          ? (json['generation'] as num).toInt()
+          : 0,
+      profile: profile,
+    );
+  }
 
   bool get isWellFormed =>
       RegExp(r'^\d{19}$').hasMatch(deviceId) &&
@@ -299,11 +516,13 @@ class HongguoIdentityService {
     HongguoIdentityStore? store,
     Future<String> Function()? ipProbe,
     DateTime Function()? clock,
+    HongguoRealDevice? Function()? realDeviceSource,
     this.profile = HongguoDeviceProfile.current,
   }) : _store = store ?? SharedPreferencesHongguoIdentityStore(),
        // 注入名 ipProbe 是对外测试口径，字段名带下划线保持私有。
        // ignore: prefer_initializing_formals
        _ipProbe = ipProbe,
+       _realDeviceSource = realDeviceSource ?? (() => HongguoDeviceModel.current),
        _clock = clock ?? DateTime.now;
 
   static const unknownIp = 'unknown';
@@ -313,8 +532,26 @@ class HongguoIdentityService {
 
   final HongguoIdentityStore _store;
   final Future<String> Function()? _ipProbe;
+  final HongguoRealDevice? Function() _realDeviceSource;
   final DateTime Function() _clock;
+
+  /// 档案池兜底（真机型号未送达时用）。真机已送达时生效档案
+  /// 见 [activeProfile]。
   final HongguoDeviceProfile profile;
+
+  /// 当前生效档案：每次校验现读真机送达值——真机已到就以真机
+  /// 为底生成，没到 / 被过滤就用档案池。异步补达由此只影响下
+  /// 一次校验，不动已定格的客户端身份。
+  HongguoDeviceProfile get activeProfile {
+    final real = _realDeviceSource();
+    if (real != null) {
+      return HongguoDeviceProfile.forRealDevice(
+        brand: real.brand,
+        model: real.model,
+      );
+    }
+    return profile;
+  }
 
   HongguoAnonIdentity? _snapshot;
   Future<HongguoAnonIdentity>? _ensuring;
@@ -344,7 +581,7 @@ class HongguoIdentityService {
       ip: unknownIp,
       dateStamp: dateStampOf(_clock()),
       generation: 0,
-      profile: profile,
+      profile: activeProfile,
     );
     // 临时身份不进快照：等 ensureCurrent 校准后才定格。
     unawaited(ensureCurrent());
@@ -374,6 +611,7 @@ class HongguoIdentityService {
     }
     final ip = await _probeIp();
     final deriver = const HongguoIdentityDeriver();
+    final basis = activeProfile;
 
     if (stored != null && stored.isWellFormed) {
       final sameDay = stored.dateStamp == today;
@@ -382,16 +620,23 @@ class HongguoIdentityService {
           stored.ipStamp != unknownIp &&
           ip != unknownIp &&
           stored.ipStamp != ip;
-      if (sameDay && !ipChanged && !rejected) {
+      // 机型底变了（真机型号补达、或落盘底与当前生效底不一致）
+      // 等于换了派生根：按新底重派生，轮次从 0 起。
+      final basisChanged =
+          stored.profile.brand != basis.brand ||
+          stored.profile.model != basis.model;
+      if (sameDay && !ipChanged && !rejected && !basisChanged) {
         _snapshot = stored;
         return stored;
       }
       final next = deriver.derive(
         ip: ip,
         dateStamp: today,
-        // 同日同网被拒：轮次 +1；跨天/换网：新一天新网络从 0 起。
-        generation: (sameDay && !ipChanged) ? stored.generation + 1 : 0,
-        profile: profile,
+        // 同日同网同底被拒：轮次 +1；跨天/换网/换底：从 0 起。
+        generation: (sameDay && !ipChanged && !basisChanged)
+            ? stored.generation + 1
+            : 0,
+        profile: basis,
       );
       await _persist(next, rejected: false);
       return next;
@@ -401,7 +646,7 @@ class HongguoIdentityService {
       ip: ip,
       dateStamp: today,
       generation: 0,
-      profile: profile,
+      profile: basis,
     );
     await _persist(fresh, rejected: false);
     return fresh;

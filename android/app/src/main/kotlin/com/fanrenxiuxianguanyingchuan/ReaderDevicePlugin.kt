@@ -166,6 +166,17 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "deviceInfo") {
+            // 设备三字段：供红果匿名身份以真机型号为底派生（见
+            // hongguo_identity.dart）。只读 Build 静态字段，不需要
+            // 会话、不需要 Activity。
+            result.success(mapOf(
+                "model" to Build.MODEL,
+                "brand" to Build.BRAND,
+                "manufacturer" to Build.MANUFACTURER
+            ))
+            return
+        }
         if (call.method == "pickFont") {
             pickFont(result)
             return

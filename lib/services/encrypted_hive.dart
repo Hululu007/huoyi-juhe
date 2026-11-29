@@ -88,6 +88,27 @@ class EncryptedHive {
     return preserved;
   }
 
+  /// Directory holding throwaway boxes for the degraded session when
+  /// the real encrypted boxes cannot be opened (see the fail-closed
+  /// branches in [openBox]): stores open same-named plain boxes here so
+  /// the app stays usable for the session without touching the real
+  /// files. Lives under the Hive home so it shares the volume and is
+  /// cleaned up by the owning store once a real open succeeds again.
+  static Future<Directory> degradedFallbackDir({
+    bool create = true,
+    String? segment,
+  }) async {
+    final home = (Hive as dynamic).homePath as String?;
+    if (home == null || home.isEmpty) {
+      throw StateError('Hive 尚未初始化，无法定位降级目录');
+    }
+    var path = '$home${Platform.pathSeparator}degraded_fallback';
+    if (segment != null) path = '$path${Platform.pathSeparator}$segment';
+    final dir = Directory(path);
+    if (create) await dir.create(recursive: true);
+    return dir;
+  }
+
   /// The open box, preferring the encrypted one. Callers must check
   /// [isBoxOpen] first.
   static Box<E> box<E>(HiveInterface hive, String name) =>

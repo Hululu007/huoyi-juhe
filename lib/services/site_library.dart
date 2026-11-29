@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'app_log.dart';
 import 'import_debug_log.dart';
 import 'live_sources.dart';
 import 'public_folder.dart';
@@ -1118,14 +1119,40 @@ class SiteLibraryService {
         if (outcome.ok) {
           _bundledLoad = true;
           await prefs.setString(_bundledAssetStampKey, assetSha);
+        } else {
+          // 装载没成不写戳：下次启动照常重试（幂等）。失败原因
+          // 必须留痕（20261129 加固：此前全程无声，真机出问题
+          // 只能靠猜）——应用日志一条 + 定点日志一条。
+          final reason = outcome.error ?? '未知原因';
+          AppLog.w('site-library', '打包站点库导入未成功，下次启动重试：$reason');
+          unawaited(
+            ImportDebugLog.record(
+              stage: '打包站点库首启装载',
+              error: reason,
+            ),
+          );
         }
       } finally {
         try {
           await tmp.delete();
         } catch (_) {}
       }
-    } catch (_) {
+    } catch (error, stack) {
       // fail-soft：打包站点装不上不挡启动，名单态照常可用。
+      // 但失败不能再无声（同上）：留痕供下次定点。
+      AppLog.w(
+        'site-library',
+        '打包站点库首启装载失败，已跳过（不挡启动）',
+        error: error,
+        stack: stack,
+      );
+      unawaited(
+        ImportDebugLog.record(
+          stage: '打包站点库首启装载',
+          error: error,
+          stack: stack,
+        ),
+      );
     }
   }
 

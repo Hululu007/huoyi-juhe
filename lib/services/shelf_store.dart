@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
 import '../models/media_item.dart';
+import 'app_log.dart';
 import 'encrypted_hive.dart';
 
 /// One 加入书架 record.
@@ -54,9 +55,36 @@ class ShelfStore {
   static String keyOf(MediaItem item) =>
       keyFor(item.kind, item.seriesId ?? item.id);
 
+  /// 本会话是否处于降级态：真加密箱打不开时以临时空箱兜底
+  /// （见 [init]），口径与 LibraryStore 一致。
+  bool _initDegraded = false;
+  bool get initDegraded => _initDegraded;
+
   Future<void> init() async {
-    if (_openBox != null) return;
-    _box = await EncryptedHive.openBox<dynamic>(Hive, boxName);
+    if (_openBox != null && !_initDegraded) return;
+    if (_initDegraded) {
+      // 先关降级箱再重试真箱（同名不同路，不关永远开不到真箱）。
+      try {
+        await _box?.close();
+      } catch (_) {}
+      _box = null;
+      _initDegraded = false;
+    }
+    try {
+      _box = await EncryptedHive.openBox<dynamic>(Hive, boxName);
+    } catch (error, stack) {
+      // 与 LibraryStore 同口径：书架打不开不许把整个 App 挡死
+      // 在启动门外，临时空箱兜底本会话，真箱文件一字不动。
+      AppLog.e(
+        'startup',
+        '书架初始化失败，本会话降级为空书架（真数据未动，下次启动重试）',
+        error: error,
+        stack: stack,
+      );
+      _initDegraded = true;
+      final dir = await EncryptedHive.degradedFallbackDir(segment: 'shelf');
+      _box = await Hive.openBox<dynamic>(boxName, path: dir.path);
+    }
     _revision.value++;
   }
 

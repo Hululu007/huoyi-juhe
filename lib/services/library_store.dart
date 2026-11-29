@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_log.dart';
 import 'encrypted_hive.dart';
 import 'reader_underline_store.dart';
 
@@ -143,29 +145,92 @@ class LibraryStore implements ReaderStore {
   ValueListenable<Box<dynamic>> get readTimeListenable =>
       _readTimeBox.listenable();
 
+  /// 本会话是否处于降级态：真加密箱打不开时以临时空箱兜底
+  /// （见 [init]）。真数据一字未动，下次 init（横幅重试或下次
+  /// 启动）先关降级箱再重试真箱；降级期间的写入只落在临时箱、
+  /// 真箱恢复后不回灌（历史/进度都是可重建数据，换 App 不被
+  /// 挡在启动门外）。
+  bool _initDegraded = false;
+  bool get initDegraded => _initDegraded;
+
   Future<void> init() async {
     _writes = Future<void>.value();
     _localHistoryCount = null;
-    _histBox = await EncryptedHive.openBox(Hive, _histBoxName);
-    _readTimeBox = await EncryptedHive.openBox(Hive, _readTimeBoxName);
-    _watchedBox = await EncryptedHive.openBox(Hive, _watchedBoxName);
-    // Hive has a directory now, so optional boxes may be opened too.
-    ReaderUnderlineStore.hiveReady = true;
-    await _migrateFromSp();
-    // Copy typed legacy media before a novel can reuse its original key.
-    // The originals remain available if a write fails or migration is retried.
-    for (final key in _histBox.keys.toList()) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
-      if (record == null) continue;
-      try {
-        await _preserveLegacyMedia(record);
-      } catch (_) {
-        // Saving that media or replacing its key retries the preservation.
-      }
+    if (_initDegraded) {
+      // 先关降级箱再重试真箱：降级箱与真箱同名不同路，不关的
+      // 话 Hive 按名返回已打开的降级箱，真箱永远没机会打开。
+      await _closeDegradedBoxes();
+      _initDegraded = false;
     }
-    // Upgrade path: bound records written before retention existed, and enforce
-    // the identity cap on an already oversized box.
-    await _sweepReadTime();
+    try {
+      _histBox = await EncryptedHive.openBox(Hive, _histBoxName);
+      _readTimeBox = await EncryptedHive.openBox(Hive, _readTimeBoxName);
+      _watchedBox = await EncryptedHive.openBox(Hive, _watchedBoxName);
+      // Hive has a directory now, so optional boxes may be opened too.
+      ReaderUnderlineStore.hiveReady = true;
+      await _migrateFromSp();
+      // Copy typed legacy media before a novel can reuse its original key.
+      // The originals remain available if a write fails or migration is retried.
+      for (final key in _histBox.keys.toList()) {
+        final record = _historyRecord(_histBox.get(key), id: key.toString());
+        if (record == null) continue;
+        try {
+          await _preserveLegacyMedia(record);
+        } catch (_) {
+          // Saving that media or replacing its key retries the preservation.
+        }
+      }
+      // Upgrade path: bound records written before retention existed, and enforce
+      // the identity cap on an already oversized box.
+      await _sweepReadTime();
+    } catch (error, stack) {
+      // 打开/迁移/清扫任一步失败都不许再把整个 App 挡死在启动门
+      // 外（20261129 真机实报：安全存储密钥一时读不到时
+      // EncryptedHive 的 fail-closed 直接砸穿启动门，重试与重装
+      // 都绕不过）。降级为临时空箱兜底本会话：真箱文件一字不
+      // 动，失败原因记入应用日志，界面横幅提示并可重试。
+      AppLog.e(
+        'startup',
+        '本地阅读数据初始化失败，本会话降级为空库（真数据未动，下次启动重试）',
+        error: error,
+        stack: stack,
+      );
+      _initDegraded = true;
+      await _openDegradedBoxes();
+      return;
+    }
+    // 真箱恢复后清掉降级临时箱文件（会话临时数据不回灌真箱）。
+    unawaited(_deleteDegradedDir());
+  }
+
+  /// 关掉降级临时箱（按裸名关：降级箱就是以裸名开在降级目录
+  /// 里的，真加密箱是 `_enc` 名，不受影响）。
+  Future<void> _closeDegradedBoxes() async {
+    for (final name in [_histBoxName, _readTimeBoxName, _watchedBoxName]) {
+      try {
+        if (Hive.isBoxOpen(name)) await Hive.box<dynamic>(name).close();
+      } catch (_) {}
+    }
+  }
+
+  /// 以同名临时空箱兜底本会话（降级目录与真箱不同路，真箱
+  /// 文件一字不动）。连临时箱都开不出来时异常继续上抛——那
+  /// 是连临时目录都写不了的真故障，启动门保留阻断。
+  Future<void> _openDegradedBoxes() async {
+    final dir = await EncryptedHive.degradedFallbackDir(segment: 'library');
+    _histBox = await Hive.openBox<dynamic>(_histBoxName, path: dir.path);
+    _readTimeBox = await Hive.openBox<dynamic>(_readTimeBoxName, path: dir.path);
+    _watchedBox = await Hive.openBox<dynamic>(_watchedBoxName, path: dir.path);
+  }
+
+  Future<void> _deleteDegradedDir() async {
+    try {
+      final dir = await EncryptedHive.degradedFallbackDir(
+        create: false,
+        segment: 'library',
+      );
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
   }
 
   /// Prunes every over-limit read-time record at startup and enforces the
