@@ -69,8 +69,6 @@ import 'services/zakatv_builtin.dart';
 import 'services/short_series_font_scale.dart';
 import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
-import 'services/api_client.dart';
-import 'services/source_policy_controller.dart';
 import 'services/shelf_store.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/local_media_proxy.dart';
@@ -342,7 +340,6 @@ Future<void> _initializeLocalData() async {
   // 启动：偏好与本地数据是两回事，不许互相挡门（20261129 加固）。
   final sp = await _loadPreferencesOrNull();
   if (sp != null) {
-    _startSourcePolicy(sp);
     // Note: Optional preference schemas cannot block local data startup; see
     // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
     final savedTheme = sp.get(themeModeKey);
@@ -379,35 +376,6 @@ Future<SharedPreferences?> _loadPreferencesOrNull() async {
   } catch (error, stack) {
     AppLog.w('startup', '偏好读取失败，本次启动使用默认值', error: error, stack: stack);
     return null;
-  }
-}
-
-SourcePolicyController? _sourcePolicyController;
-
-/// Starts the A5 runtime policy once. Bootstrap retries reuse the same
-/// controller so the lifecycle observer is never registered twice.
-///
-/// Fail-soft by construction (20261129 启动门加固): the policy is an
-/// optional runtime extra, so any failure while constructing or
-/// starting it is logged and skipped — it must never block startup.
-/// This was the only unguarded new code on the awaited bootstrap path
-/// in 20261129, whose on-device failure presented as the full-screen
-/// 「无法读取本地数据」 gate.
-void _startSourcePolicy(SharedPreferences preferences) {
-  try {
-    final existing = _sourcePolicyController;
-    if (existing != null) {
-      existing.start();
-      return;
-    }
-    final controller = SourcePolicyController(
-      api: ApiClient.instance,
-      preferences: preferences,
-    );
-    _sourcePolicyController = controller;
-    controller.start();
-  } catch (error, stack) {
-    AppLog.w('startup', '远程源策略启动失败，已跳过', error: error, stack: stack);
   }
 }
 

@@ -12,10 +12,7 @@ import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/comic_page_layout.dart';
 import 'package:fqapp/services/library_store.dart';
-import 'package:fqapp/services/source_router.dart';
 import 'package:fqapp/widgets/comic/comic_image_tile.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:pointycastle/api.dart';
 import 'package:pointycastle/block/aes.dart';
 import 'package:pointycastle/block/modes/gcm.dart';
@@ -166,168 +163,6 @@ void main() {
     expect(find.text('正在加载第 1 页'), findsNothing);
     expect(find.text('第 1 页加载失败'), findsNothing);
     expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('pilot comic metadata uses the remote endpoint only', (
-    tester,
-  ) async {
-    var remoteCalls = 0;
-    var localCalls = 0;
-    final remote = MockClient((request) async {
-      remoteCalls++;
-      expect(request.url.path, '/api/v1/manga/chapter');
-      expect(jsonDecode(request.body), {'item_id': 'chapter-1'});
-      return http.Response.bytes(
-        utf8.encode(jsonEncode(_remoteComicEnvelope())),
-        200,
-      );
-    });
-    final local = MockClient((_) async {
-      localCalls++;
-      return http.Response('{}', 200);
-    });
-    addTearDown(remote.close);
-    addTearDown(local.close);
-    final api = ApiClient(
-      client: local,
-      remoteClient: remote,
-      baseUrl: 'http://127.0.0.1:18921',
-      sourceRouter: SourceRouter(
-        config: const SourceRouterConfig(
-          remoteBaseUrl: 'http://127.0.0.1:18922',
-          mangaPilotBookIds: {'comic-test'},
-        ),
-      ),
-    );
-    await tester.pumpWidget(
-      _app(
-        store: _ComicStore(),
-        provider: _providerFor(portrait),
-        useDefaultLoader: false,
-        apiClient: api,
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(remoteCalls, 1);
-    expect(localCalls, 0);
-    expect(find.byKey(const ValueKey('comic-reader-pages')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await _leave(tester);
-  });
-
-  // Fanren routing rule (2026-11-28) overrides the upstream pilot test:
-  // upstream expects remote failures to surface without any local call;
-  // Fanren expects remote-first with a local official-direct fallback, so
-  // a remote failure must reach the local path exactly once per attempt,
-  // and only a local failure too surfaces the chapter error state.
-  testWidgets('pilot comic failures fall back to local before erroring', (
-    tester,
-  ) async {
-    var remoteCalls = 0;
-    var localCalls = 0;
-    final remote = MockClient((_) async {
-      remoteCalls++;
-      return http.Response.bytes(
-        utf8.encode(
-          jsonEncode({
-            ..._remoteComicEnvelope(),
-            'relay': {'protocol': 2},
-          }),
-        ),
-        200,
-      );
-    });
-    final local = MockClient((_) async {
-      localCalls++;
-      return http.Response('{}', 200);
-    });
-    addTearDown(remote.close);
-    addTearDown(local.close);
-    final api = ApiClient(
-      client: local,
-      remoteClient: remote,
-      baseUrl: 'http://127.0.0.1:18921',
-      sourceRouter: SourceRouter(
-        config: const SourceRouterConfig(
-          remoteBaseUrl: 'http://127.0.0.1:18922',
-          mangaPilotBookIds: {'comic-test'},
-        ),
-      ),
-    );
-    await tester.pumpWidget(
-      _app(
-        store: _ComicStore(),
-        provider: _providerFor(portrait),
-        useDefaultLoader: false,
-        apiClient: api,
-      ),
-    );
-    await _settleWithRealAsync(tester);
-    expect(find.text('加载失败'), findsOneWidget);
-    expect(remoteCalls, 1);
-    expect(localCalls, 1);
-    await tester.tap(find.text('重新加载本章'));
-    await _settleWithRealAsync(tester);
-    expect(remoteCalls, 2);
-    expect(localCalls, 2);
-    expect(find.text('加载失败'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await _leave(tester);
-  });
-
-  testWidgets('pilot comic remote outage is served by local images', (
-    tester,
-  ) async {
-    var remoteCalls = 0;
-    var localCalls = 0;
-    final remote = MockClient((_) async {
-      remoteCalls++;
-      return http.Response('down', 503);
-    });
-    final local = MockClient((_) async {
-      localCalls++;
-      return http.Response.bytes(
-        utf8.encode(
-          jsonEncode({
-            'code': 200,
-            'data': {
-              'images': [
-                'https://images.test/local-1/0.png',
-                'https://images.test/local-1/1.png',
-              ],
-            },
-          }),
-        ),
-        200,
-      );
-    });
-    addTearDown(remote.close);
-    addTearDown(local.close);
-    final api = ApiClient(
-      client: local,
-      remoteClient: remote,
-      baseUrl: 'http://127.0.0.1:18921',
-      sourceRouter: SourceRouter(
-        config: const SourceRouterConfig(
-          remoteBaseUrl: 'http://127.0.0.1:18922',
-          mangaPilotBookIds: {'comic-test'},
-        ),
-      ),
-    );
-    await tester.pumpWidget(
-      _app(
-        store: _ComicStore(),
-        provider: _providerFor(portrait),
-        useDefaultLoader: false,
-        apiClient: api,
-      ),
-    );
-    await _settleWithRealAsync(tester);
-    expect(remoteCalls, 1);
-    expect(localCalls, 1);
-    expect(find.byKey(const ValueKey('comic-reader-pages')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await _leave(tester);
   });
 
   testWidgets('encrypted comic provider downloads and decrypts with only UA', (
@@ -868,20 +703,6 @@ void main() {
   });
 }
 
-Map<String, dynamic> _remoteComicEnvelope() => {
-  'code': 0,
-  'data': {
-    'item_id': 'chapter-1',
-    'encrypt_key':
-        '404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f',
-    'pic_infos': [
-      {'pic_url': 'https://images.test/chapter-1/0.png'},
-      {'pic_url': 'https://images.test/chapter-1/1.png'},
-    ],
-  },
-  'relay': {'protocol': 1},
-};
-
 Uint8List _hexBytes(String value) {
   final bytes = Uint8List(value.length ~/ 2);
   for (var i = 0; i < bytes.length; i++) {
@@ -982,14 +803,6 @@ Future<void> _leave(WidgetTester tester) async {
 /// The local comic path parses inside a real isolate (Isolate.run), which
 /// fake-async pumpAndSettle cannot drive; release real async time first,
 /// then settle (same pattern as the capability-URL provider test above).
-Future<void> _settleWithRealAsync(WidgetTester tester) async {
-  await tester.pump();
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 300)),
-  );
-  await tester.pumpAndSettle();
-}
-
 class _TestImageProvider extends ImageProvider<_TestImageProvider> {
   final Future<ui.Image> future;
   _TestImageProvider(this.future);

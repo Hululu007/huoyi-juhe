@@ -522,6 +522,13 @@ Future<Socket> connectSocketWithTimeout(
 
 /// 建带容灾连接工厂的 [HttpClient]。DoH 开关关着时返回原生客户端
 /// （不挂工厂＝真关）。
+///
+/// 注意：本函数经 `HttpClient()` 工厂构造客户端，工厂会先分发到当前
+/// 全局 [HttpOverrides]。全局覆写已安装时（见 [ResilientHttpOverrides]），
+/// 工厂进的是覆写的 `super` 实现、不会再绕回本函数，所以这里安全；
+/// 但覆写自己的 `createHttpClient` 绝不能调本函数或工厂——那会让
+/// 工厂与覆写互相递归、构造必爆 StackOverflowError（20261129 真机
+/// 首页/短剧整页灰的根因：覆写装上后任何 HttpClient 构造都死）。
 HttpClient createResilientHttpClient({SecurityContext? context}) {
   final client = HttpClient(context: context);
   if (NetResiliencePreferences.instance.dohEnabled.value) {
@@ -538,6 +545,12 @@ HttpClient createResilientHttpClient({SecurityContext? context}) {
 class ResilientHttpOverrides extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) {
-    return createResilientHttpClient(context: context);
+    // 必须走基类实现直达 SDK 默认客户端：调 HttpClient() 工厂会
+    // 分发回本方法、无限递归（见 createResilientHttpClient 的注释）。
+    final client = super.createHttpClient(context);
+    if (NetResiliencePreferences.instance.dohEnabled.value) {
+      client.connectionFactory = ResilientConnectionFactory.connect;
+    }
+    return client;
   }
 }
