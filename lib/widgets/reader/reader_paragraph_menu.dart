@@ -297,14 +297,18 @@ class _Item extends StatelessWidget {
           Icon(icon, size: ReaderParagraphMenu._iconSize,
               color: ReaderParagraphMenu._foreground),
           const SizedBox(height: ReaderParagraphMenu._labelTopGap),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.visible,
-            style: const TextStyle(
-              color: ReaderParagraphMenu._foreground,
-              fontSize: ReaderParagraphMenu._labelSize,
-              height: 1.0,
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: const TextStyle(
+                  color: ReaderParagraphMenu._foreground,
+                  fontSize: ReaderParagraphMenu._labelSize,
+                  height: 1.0,
+                ),
+              ),
             ),
           ),
         ],
