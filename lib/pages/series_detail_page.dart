@@ -1346,6 +1346,13 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     contentLoader: widget.contentLoader,
     onBack: () => Navigator.of(context).maybePop(),
     onFullscreen: _openInlineFullscreen,
+    onEpisodeChanged: (index) {
+      // 内嵌会话完播自动连播推进了集号：页级集号（选集高亮、集名）
+      // 跟着对齐。不滚屏——用户正在看钉顶的播放器。
+      if (mounted && index != _currentIndex) {
+        setState(() => _currentIndex = index);
+      }
+    },
     onOpenEpisodes: () {
       // 选集区在魔蚁详情里；滚到播放器下方一点让它露出来。
       if (!_scroll.hasClients) return;

@@ -80,6 +80,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   var _firstFrame = false;
   var _startedNotified = false;
   var _playing = false;
+  var _completed = false;
   var _buffering = true;
   var _position = Duration.zero;
   var _duration = Duration.zero;
@@ -249,6 +250,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       _firstFrame = false;
       _startedNotified = false;
       _playing = false;
+      _completed = false;
       _buffering = true;
       _position = startAt;
       _duration = Duration.zero;
@@ -301,6 +303,20 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     _subs.add(
       player.durationStream.listen((duration) {
         if (mounted && stamp == _stamp) setState(() => _duration = duration);
+      }),
+    );
+    _subs.add(
+      player.completedStream.listen((done) {
+        if (!mounted || stamp != _stamp || !done) return;
+        // 作品是单片、没有下一集：停在完播态（出「已播完」+ 重播
+        // 入口），不黑屏假死。此前没订这个流，播完只停在末帧、
+        // 再按播放键靠播放器对 ended 状态的兜底，行为不保证。
+        _hideTimer?.cancel();
+        setState(() {
+          _completed = true;
+          _playing = false;
+          _controlsVisible = true;
+        });
       }),
     );
     _subs.add(
@@ -362,6 +378,18 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   Future<void> _togglePlay() async {
     final player = _player;
     if (player == null || _error != null) return;
+    if (_completed) {
+      // 完播态重播：先 seek 回零再播。原生已 ended 时直接 play
+      // 未必从头播，必须显式归零。
+      setState(() {
+        _completed = false;
+        _position = Duration.zero;
+      });
+      await player.seek(Duration.zero);
+      if (!mounted) return;
+      await player.play();
+      return;
+    }
     if (_playing) {
       await player.pause();
     } else {
@@ -429,6 +457,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     setState(() {
       _scrubFraction = null;
       _position = target;
+      // 拖离结尾即离开完播态。
+      _completed = false;
     });
     unawaited(_player?.seek(target));
     _scheduleHide();
@@ -564,6 +594,32 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
           if (_firstFrame && _buffering)
             const Center(
               child: CircularProgressIndicator(color: Colors.white70),
+            ),
+          // 完播态排在两个转圈浮层之后：转圈没有 IgnorePointer、
+          // 会占住中央命中，排在后面重播钮才真点得到。
+          if (_completed && _error == null)
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton.filled(
+                    key: const ValueKey('inline-player-replay'),
+                    tooltip: '从头重播',
+                    onPressed: () => unawaited(_togglePlay()),
+                    icon: const Icon(Icons.replay_rounded, size: 32),
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(56, 56),
+                      backgroundColor: Colors.white.withValues(alpha: 0.92),
+                      foregroundColor: Colors.black87,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    '已播完',
+                    style: TextStyle(color: Colors.white, fontSize: 13),
+                  ),
+                ],
+              ),
             ),
           if (_error != null)
             Center(

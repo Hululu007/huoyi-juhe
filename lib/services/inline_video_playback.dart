@@ -17,6 +17,7 @@ import 'library_store.dart';
 import 'native_player.dart';
 import 'playback_issue.dart';
 import 'player_history.dart';
+import 'player_menu_preferences.dart';
 import 'player_panel_preferences.dart';
 import 'player_preferences.dart';
 import 'player_pool.dart';
@@ -33,9 +34,15 @@ import 'user_facing_error.dart';
 ///
 /// Progress is saved when a player is stopped or released, using the same
 /// fields as the full page player (`player_page.dart`). Deliberately *not*
-/// implemented in this round: 累计阅读时长/统计、诊断日志、自动连播、相邻剧
-/// 地址预取 — the inline feed only starts, stops and remembers where the
-/// viewer was. 倍速（面板选档 + 长按快进）与横滑 seek 已在会话内支持。
+/// implemented in this round: 累计阅读时长/统计、诊断日志 — the inline feed
+/// only starts, stops and remembers where the viewer was. 倍速（面板选档 +
+/// 长按快进）与横滑 seek 已在会话内支持。
+///
+/// 完播连播（2026-11-29 补）：会话订 completedStream，按全局播放顺序
+/// [PlayOrderMode]（与全页播放页同一口径，默认自动连播）推进——自动
+/// 连播时切到同剧下一集，起播前已把下一集地址预解析进 [_sources] 缓存
+/// （见 [_prefetchNextEpisode]），切集直接命中；单集循环回开头重播；
+/// 最后一集或「播完暂停」停在完播态（[completed] 置真），不回跳第一集。
 class InlineVideoPlayback {
   InlineVideoPlayback({
     this.directoryLoader,
@@ -82,6 +89,11 @@ class InlineVideoPlayback {
 
   /// Playback was requested and the current episode has not completed.
   final ValueNotifier<bool> playing = ValueNotifier<bool>(false);
+
+  /// 当前集已播完且停在完播态：最后一集播完、或播放顺序是「播完暂停」
+  /// 时置真。自动连播切集途中不置真；任何新激活、seek、恢复播放都会
+  /// 清掉。宿主面（内嵌播放器）据此画明确的已播完呈现与重播入口。
+  final ValueNotifier<bool> completed = ValueNotifier<bool>(false);
 
   /// Id of the drama this session is currently targeting. Set synchronously at
   /// the start of [activate], cleared by [release].
@@ -177,6 +189,12 @@ class InlineVideoPlayback {
   bool _hasDisplayed = false;
   bool _wantsPlay = true;
   bool _playIssued = false;
+
+  /// 本台播放器这一轮「播到结尾」是否已被 [_onPlaybackCompleted] 消费。
+  /// 原生侧同一次完播可能重复上报，闩住防重复切集；新建播放器（每次
+  /// [_subscribe]）、seek、resume 时复位，让「看完→回退→再看完」还能
+  /// 再触发一次。
+  bool _completionHandled = false;
   bool _disposed = false;
   bool _reusedFromPool = false;
 
@@ -317,6 +335,8 @@ class InlineVideoPlayback {
     firstFrame.value = false;
     error.value = null;
     playing.value = false;
+    completed.value = false;
+    completed.value = false;
     // The previous player is parked rather than released when a new drama
     // takes over: that is what makes a swipe back instant. Its subscriptions
     // are dropped here so it stops driving this session's notifiers.
@@ -338,7 +358,10 @@ class InlineVideoPlayback {
     }
 
     // Reuse path: the pool still holds this drama's paused decoder.
-    if (await _reuseParked(contentId, generation) != null) return;
+    if (await _reuseParked(contentId, generation) != null) {
+      _prefetchNextEpisode();
+      return;
+    }
 
     // Restart the value notifiers now: either nothing was parked, or the parked
     // entry above was rejected.
@@ -438,6 +461,8 @@ class InlineVideoPlayback {
         if (!_current(generation, player)) return;
         playing.value = _playbackRequested(player);
       }
+      // 本集已起播：把下一集地址预解析进缓存，完播切集直接命中。
+      _prefetchNextEpisode();
     } catch (failure) {
       if (_current(generation)) {
         await _fail(failure);
@@ -772,6 +797,9 @@ class InlineVideoPlayback {
   Future<void> resume() async {
     if (_disposed) return;
     _wantsPlay = true;
+    // 恢复播放即离开完播态：完播闩复位，再播到结尾还能再推进一次。
+    _completionHandled = false;
+    completed.value = false;
     final player = _player;
     if (player == null || !player.isCreated || error.value != null) return;
     final generation = _generation;
@@ -845,6 +873,9 @@ class InlineVideoPlayback {
   Future<void> seek(Duration target) async {
     final player = _player;
     if (player == null || !player.isCreated) return;
+    // 跳离结尾即离开完播态：完播闩复位，再播到结尾还能再推进一次。
+    _completionHandled = false;
+    completed.value = false;
     final total = player.duration;
     final clamped = target < Duration.zero
         ? Duration.zero
@@ -946,6 +977,7 @@ class InlineVideoPlayback {
     activeVid.value = null;
     firstFrame.value = false;
     playing.value = false;
+    completed.value = false;
     error.value = null;
     position.value = Duration.zero;
     duration.value = Duration.zero;
@@ -967,6 +999,7 @@ class InlineVideoPlayback {
     activeVid.value = null;
     firstFrame.value = false;
     playing.value = false;
+    completed.value = false;
     error.value = null;
     position.value = Duration.zero;
     duration.value = Duration.zero;
@@ -1000,6 +1033,7 @@ class InlineVideoPlayback {
     textureId.dispose();
     firstFrame.dispose();
     playing.dispose();
+    completed.dispose();
     rotation.dispose();
     videoSize.dispose();
     position.dispose();
@@ -1049,9 +1083,17 @@ class InlineVideoPlayback {
   }
 
   void _subscribe(NativePlayer player, int generation) {
+    // 每台新播放器都是一轮新的「播到结尾」：完播闩复位。
+    _completionHandled = false;
     _subs.addAll([
       player.firstFrameStream.listen((_) {
         if (_current(generation, player)) _onFirstFrame(player, generation);
+      }),
+      player.completedStream.listen((done) {
+        if (!done || !_current(generation, player)) return;
+        if (_completionHandled) return;
+        _completionHandled = true;
+        unawaited(_onPlaybackCompleted(player, generation));
       }),
       player.playWhenReadyStream.listen((_) {
         if (_current(generation, player)) {
@@ -1115,6 +1157,11 @@ class InlineVideoPlayback {
       _rate = await PlayerPreferences.loadPlaybackRate();
       rate.value = _rate;
     }
+    // 播放顺序（自动连播/单集循环/播完暂停）同为全局菜单偏好：顺手
+    // 读一次盘（loadAll 自带幂等门，重复调直接返回），让直达内嵌面、
+    // 没先开过全页播放页的会话也按用户存过的档走，而不是永远停在
+    // 内存默认值（自动连播）上误判「播完暂停」用户的心意。
+    await PlayerMenuPreferences.loadAll();
     try {
       await player.setVolume(_muted ? 0.0 : 1.0);
     } catch (_) {
@@ -1145,6 +1192,76 @@ class InlineVideoPlayback {
     if (!_current(generation, player) || !player.firstFrameRendered) return;
     if (!_hasDisplayed) _hasDisplayed = true;
     firstFrame.value = true;
+  }
+
+  /// 边播边预解析下一集的播放地址（只解析地址、不下载媒体字节）：
+  /// 完播切集时 [_sources] 直接命中缓存，不现等解析。只有「自动连播」
+  /// 档才预取——单集循环/播完暂停没有下一集需求，不白发请求。预取
+  /// 失败静默：缓存会把失败条目淘汰，切集时按现行链现解析并由宿主面
+  /// 给出加载中反馈。
+  void _prefetchNextEpisode() {
+    if (PlayerMenuPreferences.playOrder.value != PlayOrderMode.autoNext) {
+      return;
+    }
+    final index = _activeIndex;
+    if (index == null || index + 1 >= _episodes.length) return;
+    final generation = _generation;
+    final next = _episodes[index + 1];
+    unawaited(
+      _sources.prefetch(
+        next,
+        stillWanted: () =>
+            !_disposed && generation == _generation && _activeIndex == index,
+      ),
+    );
+  }
+
+  /// 本集播完后的推进（与全页播放页 completed 处理器同一口径）：
+  /// 先把完播进度落盘，再按播放顺序分流——单集循环回开头重播本集；
+  /// 自动连播且有下一集就切过去（地址多半已预解析，见
+  /// [_prefetchNextEpisode]；没预解析成则在新一轮 [activate] 里现解析，
+  /// 宿主面出加载态）；最后一集或「播完暂停」停在完播态（[completed]
+  /// 置真），不自动回跳第一集。切集走 [activate] 的同剧再激活路：
+  /// 进度按新集记、倍速/静音由 [_applyPlaybackPrefs] 在新播放器上重放。
+  Future<void> _onPlaybackCompleted(
+    NativePlayer player,
+    int generation,
+  ) async {
+    if (!_current(generation, player)) return;
+    playing.value = false;
+    // 完播也要落进度（官方 video_progress 的完成写入点）：这一集从此
+    // 算看完，续看/已看标记都靠它。
+    await _persistProgress();
+    if (!_current(generation, player)) return;
+    final order = PlayerMenuPreferences.playOrder.value;
+    if (order == PlayOrderMode.singleLoop) {
+      try {
+        await player.seek(Duration.zero);
+        if (!_current(generation, player)) return;
+        position.value = Duration.zero;
+        seeked.value = Duration.zero;
+        // 同一台播放器重播：下一轮完播还要能再触发，闩先复位再起播。
+        _completionHandled = false;
+        await player.play();
+        if (_current(generation, player)) {
+          playing.value = _playbackRequested(player);
+        }
+      } catch (failure) {
+        if (_current(generation, player)) await _fail(failure);
+      }
+      return;
+    }
+    final index = _activeIndex;
+    final series = _active;
+    if (order == PlayOrderMode.autoNext &&
+        series != null &&
+        index != null &&
+        index + 1 < _episodes.length) {
+      await activate(series, startEpisodeIndex: index + 1);
+      return;
+    }
+    // 最后一集或「播完暂停」：停在完播态，宿主面画已播完呈现。
+    completed.value = true;
   }
 
   Future<void> _fail(Object failure) async {

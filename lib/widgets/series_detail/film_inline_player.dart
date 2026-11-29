@@ -45,6 +45,7 @@ class FilmInlinePlayer extends StatefulWidget {
     this.onBack,
     this.onFullscreen,
     this.onOpenEpisodes,
+    this.onEpisodeChanged,
   });
 
   /// 剧 id：历史存档与取流共用这一份。
@@ -75,6 +76,11 @@ class FilmInlinePlayer extends StatefulWidget {
 
   /// 选集按钮：父级把选集区滚到可见处。
   final VoidCallback? onOpenEpisodes;
+
+  /// 会话自行推进集号（完播自动连播）时报给父级：父级持有的集号
+  /// （选集高亮、集名、历史）要跟着对齐。手动选集是父级先改集号再
+  /// 调 [FilmInlinePlayerState.playEpisode]，不会经这里重复报。
+  final ValueChanged<int>? onEpisodeChanged;
 
   @override
   State<FilmInlinePlayer> createState() => FilmInlinePlayerState();
@@ -117,6 +123,17 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
       playerFactory: widget.playerFactory,
     );
     _session.playing.addListener(_onPlayingChanged);
+    _session.activeVid.addListener(_syncEpisodeWithSession);
+  }
+
+  /// 会话集号变化时与父级对齐：自动连播推进后 activeVid 换成新集，
+  /// 会话的集号与父级持有的不一致就报上去。手动选集时父级已先改
+  /// 集号，比对相等、不会重复报。
+  void _syncEpisodeWithSession() {
+    if (!mounted) return;
+    final index = _session.activeEpisodeIndex;
+    if (index == null || index == widget.episodeIndex) return;
+    widget.onEpisodeChanged?.call(index);
   }
 
   @override
@@ -128,6 +145,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     _pipOwner = null;
     if (pipOwner != null) unawaited(NativePlayer.stopFloating(pipOwner));
     _session.playing.removeListener(_onPlayingChanged);
+    _session.activeVid.removeListener(_syncEpisodeWithSession);
     unawaited(_session.dispose());
     super.dispose();
   }
@@ -284,11 +302,25 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
       await playEpisode(widget.episodeIndex);
       return;
     }
+    // 完播态下按播放 = 从头重播本集：先 seek 回零再恢复，不靠播放器
+    // 对 ended 状态的兜底（原生已 ended 时直接 play 未必会重头播）。
+    if (_session.completed.value) {
+      await _replayFromStart();
+      return;
+    }
     if (_session.playing.value) {
       await _session.pause();
     } else {
       await _session.resume();
     }
+    _showControlsTemporarily();
+  }
+
+  /// 从头重播本集（完播态的中央钮与双击手势共用）。
+  Future<void> _replayFromStart() async {
+    await _session.seek(Duration.zero);
+    if (!mounted) return;
+    await _session.resume();
     _showControlsTemporarily();
   }
 
@@ -485,6 +517,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
             _session.firstFrame,
             _session.error,
             _session.playing,
+            _session.completed,
             _session.position,
             _session.duration,
             _session.rate,
@@ -546,6 +579,10 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
           _errorOverlay(error)
         else if (loading)
           _loadingOverlay(episode)
+        // 完播态（最后一集播完或「播完暂停」档）：明确的已播完呈现，
+        // 排在暂停态之前——同样是停着，语义是「看完了」不是「暂停了」。
+        else if (_session.completed.value && !playing)
+          _completedOverlay(episode)
         // 控件层整层同显同隐（九项修法第 2 项）：中央暂停钮不再自成
         // 一层——未起播时它就是起播入口常驻；起播后跟顶栏/底栏共用
         // 同一个 _controlsVisible，隐时一起隐、显时一起显。
@@ -645,6 +682,34 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
           backgroundColor: Colors.white.withValues(alpha: 0.92),
           foregroundColor: Colors.black87,
         ),
+      ),
+    );
+  }
+
+  /// 完播态呈现：重播钮 + 「已播完」字样。不自动回跳第一集、不黑屏
+  /// 假死——停在最后一帧上，用户点重播才从头来。
+  Widget _completedOverlay(Chapter? episode) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton.filled(
+            key: const ValueKey('film-inline-replay'),
+            tooltip: '从头重播',
+            onPressed: _replayFromStart,
+            icon: const Icon(Icons.replay_rounded, size: 36),
+            style: IconButton.styleFrom(
+              minimumSize: const Size(64, 64),
+              backgroundColor: Colors.white.withValues(alpha: 0.92),
+              foregroundColor: Colors.black87,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            episode == null ? '已播完' : '已播完 · ${episode.title}',
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+          ),
+        ],
       ),
     );
   }
