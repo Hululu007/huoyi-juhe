@@ -1470,11 +1470,23 @@ class SqfliteActressDatabase implements ActressDatabase {
         '(SELECT person_id FROM person_names WHERE name_key LIKE ?)';
     // 番号搜索：输入像番号时，另按作品番号键模糊匹配（SSIS-12 能命中
     // SSIS123）；键只含大写字母与数字，拼进 LIKE 无通配符风险。
+    // 2026-11-29 前缀归一：等价键集合逐键 OR（存量全形键与新存
+    // 规范键都罩得住），另加保零字母数字键一档——正番号的保零
+    // 键是存量全形键的连排子串（HMNF071 ⊂ 001HMNF071），搜正
+    // 番号能捞出只存了前缀形的旧行。
     final codeKey = actressCodeQueryKey(trimmed);
     if (codeKey != null) {
-      args.add('%$codeKey%');
+      final patterns = <String>{
+        for (final key in avCodeMatchKeys(trimmed)) '%$key%',
+        '%${actressCodeAlnumKey(trimmed)}%',
+      };
+      final clauses = <String>[];
+      for (final pattern in patterns) {
+        args.add(pattern);
+        clauses.add('code_key LIKE ?');
+      }
       where +=
-          ' OR id IN (SELECT person_id FROM works WHERE code_key LIKE ?)';
+          ' OR id IN (SELECT person_id FROM works WHERE ${clauses.join(' OR ')})';
     }
     return '$where)';
   }
@@ -2356,7 +2368,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         );
         return {
           for (final row in rows)
-            '${normalizeAvCode((row['vod_id'] ?? '').toString())}|'
+            '${canonicalAvCodeKey((row['vod_id'] ?? '').toString())}|'
                 '${extractPlayUrl(row['first_url'])}',
         };
       } catch (_) {
@@ -2374,7 +2386,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       );
       return {
         for (final row in rows)
-          '${normalizeAvCode((row['vod_id'] ?? '').toString())}|'
+          '${canonicalAvCodeKey((row['vod_id'] ?? '').toString())}|'
               '${extractPlayUrl(
             (row['m3u8_url']?.toString() ?? '').isNotEmpty
                 ? row['m3u8_url']
@@ -2655,14 +2667,14 @@ class MemoryActressDatabase implements ActressDatabase {
   /// 测试用：给某番号登记作品标签（与 video_tag 表同一口径，
   /// 番号键用归一化后的 codeKey）。
   void setWorkTagsForCode(String codeKey, List<String> tags) {
-    final key = normalizeAvCode(codeKey);
+    final key = canonicalAvCodeKey(codeKey);
     if (key.isEmpty) return;
     _workTags[key] = {...tags.where((t) => t.isNotEmpty)};
   }
 
   bool _workHasVideoTag(ActressWork work, String videoTag) {
     if (videoTag.isEmpty) return true;
-    final tags = _workTags[normalizeAvCode(work.codeKey)];
+    final tags = _workTags[canonicalAvCodeKey(work.codeKey)];
     return tags != null && tags.contains(videoTag);
   }
 
@@ -2800,13 +2812,20 @@ class MemoryActressDatabase implements ActressDatabase {
       };
       if (keys.any((candidate) => candidate.contains(key))) return true;
     }
-    // 番号搜索：与 SQL 版同一口径，作品番号键模糊匹配。
+    // 番号搜索：与 SQL 版同一口径——等价键任一键被存键包含，
+    // 或与作品原始番号键集合有交集（存量全形键行靠保零子串与
+    // 交集两档捞回）。
     final codeKey = actressCodeQueryKey(trimmed);
     if (codeKey != null) {
+      final matchKeys = avCodeMatchKeys(trimmed);
+      final alnum = actressCodeAlnumKey(trimmed);
       return _works.values.any(
         (work) =>
             work.personId == person.localId &&
-            work.codeKey.contains(codeKey),
+            (matchKeys.any((key) => work.codeKey.contains(key)) ||
+                (alnum.isNotEmpty && work.codeKey.contains(alnum)) ||
+                (work.codeDisplay.isNotEmpty &&
+                    avCodesMatch(work.codeDisplay, trimmed))),
       );
     }
     return false;
@@ -3073,7 +3092,8 @@ class MemoryActressDatabase implements ActressDatabase {
     if (personId == null) return const {};
     return {
       for (final work in _works.values)
-        if (work.personId == personId) '${work.codeKey}|',
+        if (work.personId == personId)
+          '${canonicalAvCodeKey(work.codeKey)}|',
     };
   }
 
@@ -3109,7 +3129,7 @@ class MemoryActressDatabase implements ActressDatabase {
   Future<List<(String, int)>> dbTags() async {
     final counts = <String, int>{};
     for (final work in _works.values) {
-      final tags = _workTags[normalizeAvCode(work.codeKey)];
+      final tags = _workTags[canonicalAvCodeKey(work.codeKey)];
       if (tags == null) continue;
       for (final tag in tags) {
         counts[tag] = (counts[tag] ?? 0) + 1;
@@ -3224,7 +3244,12 @@ class MemoryActressDatabase implements ActressDatabase {
     if (codeKey.isEmpty && titleKey.isEmpty) return;
     bool matches(ActressWork work) {
       if (work.personId != personId) return false;
-      if (codeKey.isNotEmpty) return work.codeKey == codeKey;
+      if (codeKey.isNotEmpty) {
+        return avCodesMatch(
+          work.codeDisplay.isNotEmpty ? work.codeDisplay : work.codeKey,
+          codeKey,
+        );
+      }
       return work.codeKey.isEmpty && work.titleKey == titleKey;
     }
 

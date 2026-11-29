@@ -758,8 +758,17 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     final q = query.trim();
     if (q.isNotEmpty) {
       final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
-      where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
-      args.addAll([like, like]);
+      // 2026-11-29 前缀归一：查询带序号前缀时另加 bare 形
+      // （剥前缀正番号）一档 vod_id LIKE——库存正番号形靠它
+      // 命中；标题 LIKE 不动（与火蚁 #3 同款）。
+      final bare = avCodeBareForm(q);
+      if (bare != null) {
+        where.add('(v.title LIKE ? OR v.vod_id LIKE ? OR v.vod_id LIKE ?)');
+        args.addAll([like, like, '%${bare.toLowerCase()}%']);
+      } else {
+        where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
+        args.addAll([like, like]);
+      }
     }
     return (sql: where.join(' AND '), args: args);
   }
@@ -884,8 +893,17 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final q = query.trim();
       if (q.isNotEmpty) {
         final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
-        where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
-        args.addAll([like, like]);
+        // 前缀归一：bare 形一档（见 _buildWhere 同款）。
+        final bare = avCodeBareForm(q);
+        if (bare != null) {
+          where.add(
+            '(v.title LIKE ? OR v.vod_id LIKE ? OR v.vod_id LIKE ?)',
+          );
+          args.addAll([like, like, '%${bare.toLowerCase()}%']);
+        } else {
+          where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
+          args.addAll([like, like]);
+        }
       }
       // 2026-11-22 加载优化：原来一页 60 行也要先对 34 万行做
       // LEFT JOIN video_actress + GROUP BY v.vod_id 再 LIMIT，
@@ -995,8 +1013,17 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final q = query.trim();
       if (q.isNotEmpty) {
         final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
-        where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
-        args.addAll([like, like]);
+        // 前缀归一：bare 形一档（见 _buildWhere 同款）。
+        final bare = avCodeBareForm(q);
+        if (bare != null) {
+          where.add(
+            '(v.title LIKE ? OR v.vod_id LIKE ? OR v.vod_id LIKE ?)',
+          );
+          args.addAll([like, like, '%${bare.toLowerCase()}%']);
+        } else {
+          where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
+          args.addAll([like, like]);
+        }
       }
       // COUNT(*) 与 COUNT(DISTINCT vod_id) 等价：这里没有 JOIN，不会
       // 产生重复行；DISTINCT 会逼出临时 B 树，冷库全表扫时更慢。
@@ -1100,8 +1127,17 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final q = query.trim();
       if (q.isNotEmpty) {
         final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
-        where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
-        args.addAll([like, like]);
+        // 前缀归一：bare 形一档（见 _buildWhere 同款）。
+        final bare = avCodeBareForm(q);
+        if (bare != null) {
+          where.add(
+            '(v.title LIKE ? OR v.vod_id LIKE ? OR v.vod_id LIKE ?)',
+          );
+          args.addAll([like, like, '%${bare.toLowerCase()}%']);
+        } else {
+          where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
+          args.addAll([like, like]);
+        }
       }
       if (isSlim) {
         // 瘦身：没有发行日期列，「最新在前」按主键倒序近似
@@ -1191,8 +1227,17 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final q = query.trim();
       if (q.isNotEmpty) {
         final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
-        where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
-        args.addAll([like, like]);
+        // 前缀归一：bare 形一档（见 _buildWhere 同款）。
+        final bare = avCodeBareForm(q);
+        if (bare != null) {
+          where.add(
+            '(v.title LIKE ? OR v.vod_id LIKE ? OR v.vod_id LIKE ?)',
+          );
+          args.addAll([like, like, '%${bare.toLowerCase()}%']);
+        } else {
+          where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
+          args.addAll([like, like]);
+        }
       }
       final rows = await db.rawQuery(
         'SELECT COUNT(*) AS c FROM videos v '
@@ -1309,6 +1354,16 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   /// 按番号取作品：严格结构按 slug 精确匹配（jul-893 与
   /// jul-893-uncensored-leak 是同一 slug 的两行，都回）；
   /// 通用结构按通用读出的番号归一化匹配。
+  /// 行番号与查询番号是否同一部（片库口径）：slug 相等，或
+  /// 等价键集合有交集（[avCodesMatch]，与火蚁 #4 同款）。
+  /// slug 口径与离线合并脚本同规不动，交集档只作附加判定：
+  /// 查询带前缀（001hmnf-071）能中存正番号的行，库里存带
+  /// 前缀写法（003T28-262）的行也能被正番号查询中。
+  bool _sameFilmCode(String rowCode, String slug, String queryCode) {
+    if (filmSlugCode(rowCode) == slug) return true;
+    return avCodesMatch(rowCode, queryCode);
+  }
+
   @override
   Future<List<ActressJsonEntry>> entriesForCode(
     String codeKey, {
@@ -1318,25 +1373,46 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       if (!await _ensureFilmOpen()) return const [];
       final slug = filmSlugCode(codeKey);
       if (slug.isEmpty) return const [];
+      final canonSlug = actressCanonicalCode(codeKey).toLowerCase();
       if (isStrict) {
         // 2026-11-22 加载优化：先走主键精确取（约 0.003 秒）。
         // 只有库里写法与所给番号对不上（大小写/分隔符差异）时，
         // 才回落到原来的 LIKE 扫表 + slug 过滤（全表扫，慢）。
         final fast = await entriesForCodes([codeKey], site: site);
         if (fast.isNotEmpty) return fast;
-        final films = await listFilms(query: slug, offset: 0, limit: 100);
+        final films = [...await listFilms(query: slug, offset: 0, limit: 100)];
+        if (canonSlug.isNotEmpty && canonSlug != slug) {
+          final seenIds = {for (final f in films) f.vodId};
+          final more = await listFilms(
+            query: canonSlug,
+            offset: 0,
+            limit: 100,
+          );
+          films.addAll(more.where((f) => seenIds.add(f.vodId)));
+        }
         final out = <ActressJsonEntry>[
           for (final f in films)
-            if (filmSlugCode(f.vodId) == slug) f.toJsonEntry(),
+            if (_sameFilmCode(f.vodId, slug, codeKey)) f.toJsonEntry(),
         ];
         return _filterFallbackSite(out, site);
       }
       final reader = _genericReader;
       if (reader == null) return const [];
-      final works = await reader.works(offset: 0, limit: 1000, query: slug);
+      final works = [
+        ...await reader.works(offset: 0, limit: 1000, query: slug),
+      ];
+      if (canonSlug.isNotEmpty && canonSlug != slug) {
+        final seenCodes = {for (final w in works) w.code};
+        final more = await reader.works(
+          offset: 0,
+          limit: 1000,
+          query: canonSlug,
+        );
+        works.addAll(more.where((w) => seenCodes.add(w.code)));
+      }
       final out = <ActressJsonEntry>[
         for (final work in works)
-          if (filmSlugCode(work.code) == slug)
+          if (_sameFilmCode(work.code, slug, codeKey))
             _genericWorkToEntry(work).toJsonEntry(),
       ];
       return _filterFallbackSite(out, site);
@@ -1368,6 +1444,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         final slug = filmSlugCode(codeKey);
         if (slug.isEmpty) continue;
         wanted.add(slug);
+        // 规范形（渠道前缀已剥）小写也进候选集：查询带前缀
+        // 时靠它命中存正番号的主键行（见 _sameFilmCode）。
+        final canon = actressCanonicalCode(codeKey).toLowerCase();
+        if (canon.isNotEmpty) wanted.add(canon);
         final trimmed = codeKey.trim();
         wanted.add(trimmed);
         wanted.add(trimmed.toLowerCase());
@@ -1378,7 +1458,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         final films = await _strictFilmsByIds(wanted.toList());
         final out = <ActressJsonEntry>[
           for (final f in films)
-            if (wanted.contains(filmSlugCode(f.vodId))) f.toJsonEntry(),
+            if (wanted.contains(filmSlugCode(f.vodId)) ||
+                wanted.contains(actressCanonicalCode(f.vodId).toLowerCase()) ||
+                codeKeys.any((k) => avCodesMatch(f.vodId, k)))
+              f.toJsonEntry(),
         ];
         return _filterFallbackSite(out, site);
       }

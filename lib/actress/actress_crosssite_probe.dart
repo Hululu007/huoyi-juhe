@@ -3,6 +3,7 @@ import 'dart:async';
 import '../services/source_registry.dart' show SourceRegistry;
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_models.dart';
+import 'actress_models.dart' show avCodesMatch;
 
 /// 跨站选线路：详情页按番号向多家站源探活，平台→版本→线路三级。
 /// 规格见 ~/workspace/moyi_crosssite_probe/SPEC.md：只复用魔蚁现有源
@@ -14,6 +15,10 @@ import 'actress_adapter_models.dart';
 ///
 /// 标题里可接受无分隔符的写法（如 SSIS123）；站源 id 里只认带分隔符
 /// 的写法，避免把网址、哈希里的字母数字串误认成番号。
+/// 本体不剥渠道序号前缀（001HMNF-071 提出 001HMNF-071 全形）：
+/// 它是展示/种子口径，且 259LUXU、1PONDO 等真数字厂牌靠它
+/// 保全形；前缀互认全在比对层（[crossSiteHitMatches] 的等价
+/// 键交集档），与火蚁侧同题批口径一致。
 String? extractAvId({
   required String title,
   String id = '',
@@ -59,7 +64,7 @@ String? _extractAvIdFromText(String text, {required bool requireSeparator}) {
   }
   // 数字开头：1PONDO-102726、259LUXU-1234、10MUSUME-123456。
   final digitLeading = RegExp(
-    r'(\d{1,4}[a-z]{2,6})[-\s_]?(\d{3,7})',
+    r'(\d{1,4}[a-z]{2,6})[-\s_]?(\d{2,7})',
     caseSensitive: false,
   ).allMatches(text);
   for (final match in digitLeading) {
@@ -67,11 +72,20 @@ String? _extractAvIdFromText(String text, {required bool requireSeparator}) {
     final prefix = match.group(1)!.toUpperCase();
     final number = match.group(2)!;
     if (requireSeparator && !_matchHasSeparator(match)) continue;
+    // 2 位尾护栏（见标准形注释）：无分隔符不认。
+    if (number.length == 2 && !_matchHasSeparator(match)) continue;
     return '$prefix-$number';
   }
-  // 标准形：SSIS-123、HMN-927、SIRO-1234。
+  // 标准形：SSIS-123、HMN-927、SIRO-1234、CWPBD-07。
+  // 数字尾下限 2 位（2026-11-29 与火蚁同题对齐：CWPBD-07/09
+  // 这类两位数字番号 3 位下限时提不出）；护栏：尾数只有 2 位
+  // 时必须带分隔符（CWPBD-07 认、CWPBD07 不认）——连写 2 位
+  // 尾与普通词/哈希片段同形，宁漏不误提；另有停用前缀表与
+  // 两端干净边界兜底。Tokyo-hot 的 n 系列（n0999：单字母＋
+  // 数字）不在本语法内（字母段至少 2 位），提不出、更不会
+  // 误截成 HOT-0999（HOT 与数字之间隔着 n，凑不成一段）。
   final standard = RegExp(
-    r'([a-z]{2,7})[-\s_]?(\d{3,7})',
+    r'([a-z]{2,7})[-\s_]?(\d{2,7})',
     caseSensitive: false,
   ).allMatches(text);
   for (final match in standard) {
@@ -80,6 +94,7 @@ String? _extractAvIdFromText(String text, {required bool requireSeparator}) {
     if (_avIdStopPrefixes.contains(prefix)) continue;
     final number = match.group(2)!;
     if (requireSeparator && !_matchHasSeparator(match)) continue;
+    if (number.length == 2 && !_matchHasSeparator(match)) continue;
     return '$prefix-$number';
   }
   return null;
@@ -106,7 +121,12 @@ bool _matchHasSeparator(RegExpMatch match) {
   return text.contains('-') || text.contains('_') || text.contains(' ');
 }
 
-/// 搜索命中是否与番号同一部片：标题或 id 里含番号核心（去分隔符比对）。
+/// 搜索命中是否与番号同一部片：两档判定——
+/// ①旧口径：标题或 id 里含番号核心（去分隔符比对）；
+/// ②等价键交集档：命中侧能提出番号（[extractAvId]）且与目标
+/// 番号键集合有交集（[avCodesMatch]）——目标带渠道序号前缀
+/// （001hmnf-071）、命中是正番号（hmnf-071）时①不成立、靠
+/// ②认亲；反之亦然。近似番号两档都不认，不串片。
 bool crossSiteHitMatches({
   required String title,
   required String id,
@@ -115,7 +135,14 @@ bool crossSiteHitMatches({
   final core = avId.replaceAll('-', '').toUpperCase();
   String norm(String value) =>
       value.toUpperCase().replaceAll(RegExp(r'[-_\s]'), '');
-  return norm(title).contains(core) || norm(id).contains(core);
+  if (norm(title).contains(core) || norm(id).contains(core)) {
+    return true;
+  }
+  for (final text in [title, id]) {
+    final found = extractAvId(title: text);
+    if (found != null && avCodesMatch(found, avId)) return true;
+  }
+  return false;
 }
 
 /// 版本名：命中标题/id 里含番号的那段代号（如 HMN-927-LADA），

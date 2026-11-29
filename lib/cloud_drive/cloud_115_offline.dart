@@ -41,6 +41,7 @@ import 'package:http/http.dart' as http;
 
 import 'cloud_drive_types.dart';
 import 'cloud_m115_crypto.dart';
+import '../actress/actress_models.dart' show actressCodeAlnumKey;
 
 /// 离线任务一条（任务列表宽容解析后的形状）。
 class Pan115OfflineTask {
@@ -75,10 +76,10 @@ String pan115InfoHashOf(String url) {
   return match.group(1)!.toLowerCase();
 }
 
-/// 番号归一键（与演员库 actressCodeKey 同规则：去非字母数字
-/// 后大写）——云盘文件名/任务名含番号的匹配用。
-String pan115CodeKeyOf(String text) =>
-    text.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+/// 番号归一键（与演员库同一口径：规范形的字母数字键
+/// actressCodeAlnumKey——渠道序号前缀已剥、数字尾前导零
+/// 保留）——云盘文件名/任务名含番号的匹配用。
+String pan115CodeKeyOf(String text) => actressCodeAlnumKey(text);
 
 /// 明显不是番号的字母前缀（分辨率/编码/发布组词，照
 /// CodeExtractor 的屏蔽表逐字抄录）。

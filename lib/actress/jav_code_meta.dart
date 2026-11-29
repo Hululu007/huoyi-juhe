@@ -135,7 +135,10 @@ class JavCodeMeta {
       final meta = _parseLine(line);
       if (meta == null) continue;
       byCode[meta.code] = meta;
-      byCodeKey[normalizeAvCode(meta.code)] = meta;
+      // 等价键双登记：全形键与正番号规范键都可达（前缀归一）。
+      for (final key in avCodeMatchKeys(meta.code)) {
+        byCodeKey[key] = meta;
+      }
       for (final t in [meta.title, ...meta.titleAlts]) {
         final key = normalizeTitle(t);
         if (key.isNotEmpty) byTitle.putIfAbsent(key, () => meta);
@@ -222,7 +225,9 @@ class JavCodeMeta {
   CodeMeta? metaForCode(String code) {
     final key = code.trim().toUpperCase();
     if (key.isEmpty) return null;
-    return _byCode[key] ?? _byCodeKey[normalizeAvCode(key)];
+    return _byCode[key] ??
+        _byCodeKey[normalizeAvCode(key)] ??
+        _byCodeKey[canonicalAvCodeKey(key)];
   }
 
   /// 标题兜底查元数据：归一化标题在标题 + 别名索引里查；查不到 null。

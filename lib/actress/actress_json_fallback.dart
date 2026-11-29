@@ -174,8 +174,8 @@ class ActressJsonEntry {
   /// 不再绕蜘蛛取一次流（蜘蛛站挂了/没这个番号也不会播不出来）。
   final bool directPlay;
 
-  /// 归一化番号（与库内 works.codeKey 同一口径）。
-  String get codeKey => normalizeAvCode(vodCode);
+  /// 归一化番号（与库内 works.codeKey 同一口径：正番号规范键）。
+  String get codeKey => canonicalAvCodeKey(vodCode);
 
   /// `正片$地址` 里的直链地址；空表示这条还没取到流。
   String get playUrl {
@@ -378,7 +378,10 @@ class ActressJsonFallback {
     _byActor.clear();
     for (final entry in _entries) {
       if (entry.codeKey.isNotEmpty) {
-        (_byCode[entry.codeKey] ??= []).add(entry);
+        // 等价键全登记：带前缀存入的条目按全形/规范两键都可达。
+        for (final key in avCodeMatchKeys(entry.vodCode)) {
+          (_byCode[key] ??= []).add(entry);
+        }
       }
       final actorKey = normalizeActressJsonName(entry.vodActor);
       if (actorKey.isNotEmpty) {
@@ -505,10 +508,17 @@ class ActressJsonFallback {
   }
 
   /// 按番号取兜底条目（两站各留各的，不跨站合并）。
+  /// 2026-11-29 前缀归一：等价键全查、结果去重——库存前缀形
+  /// 或正番号形都捞得回。
   List<ActressJsonEntry> entriesForCode(String codeKey, {String? site}) {
-    final key = normalizeAvCode(codeKey);
-    if (key.isEmpty) return const [];
-    final rows = _byCode[key] ?? const [];
+    final keys = avCodeMatchKeys(codeKey);
+    if (keys.isEmpty) return const [];
+    final seen = <ActressJsonEntry>{};
+    final rows = <ActressJsonEntry>[
+      for (final key in keys)
+        for (final e in _byCode[key] ?? const <ActressJsonEntry>[])
+          if (seen.add(e)) e,
+    ];
     if (site == null || site == 'all') return List.unmodifiable(rows);
     return [for (final e in rows) if (e.site == site) e];
   }
@@ -678,11 +688,10 @@ List<ActressJsonEntry> jsonEntriesForWorkCode(
   Iterable<ActressJsonEntry> pool,
   String workCode,
 ) {
-  final key = normalizeAvCode(workCode);
-  if (key.isEmpty) return const [];
+  if (normalizeAvCode(workCode).isEmpty) return const [];
   return [
     for (final entry in pool)
-      if (entry.playable && entry.codeKey == key) entry,
+      if (entry.playable && avCodesMatch(entry.vodCode, workCode)) entry,
   ];
 }
 
@@ -694,11 +703,11 @@ List<ActressJsonEntry> jsonEntriesForWorkTitle(
   Iterable<ActressJsonEntry> pool,
   String workTitle,
 ) {
-  final key = normalizeAvCode(workTitle);
+  final key = canonicalAvCodeKey(workTitle);
   if (key.isEmpty) return const [];
   return [
     for (final entry in pool)
       if (entry.playable &&
-          normalizeAvCode(entry.vodName) == key) entry,
+          canonicalAvCodeKey(entry.vodName) == key) entry,
   ];
 }

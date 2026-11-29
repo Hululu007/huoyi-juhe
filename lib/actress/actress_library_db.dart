@@ -7,7 +7,13 @@ import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_source.dart';
 import 'actress_library_version.dart';
 import 'actress_magnet_library.dart' show ActressMagnetAutoRegistration;
-import 'actress_models.dart' show actressNameKey, normalizeAvCode;
+import 'actress_models.dart'
+    show
+        actressCanonicalCode,
+        actressCodeQueryKey,
+        actressNameKey,
+        avCodeBareForm,
+        canonicalAvCodeKey;
 import 'actress_mytv_bind.dart';
 
 /// 合并演员库页的本地女优库兜底查询：参数化只读 SQL 的形态。
@@ -459,17 +465,32 @@ class ActressLibraryDbFallback {
     final limit = _limit(params);
     final code = raw.toLowerCase();
     final contains = '%${_escapeLike(code)}%';
+    // 带渠道序号前缀的番号（001hmnf-071）：库里存的是正番号，
+    // 原词对 vod_id 的包含匹配永远落空——输入像番号时把规范
+    // 形（小写，见 actressCanonicalCode）也加进 vod_id 匹配，
+    // 并与原词同列精确档（排最前）。
+    final canon = actressCodeQueryKey(raw) != null
+        ? actressCanonicalCode(raw).toLowerCase()
+        : '';
+    final hasCanon = canon.isNotEmpty && canon != code;
     final items = await _videoRows(
       query,
       tables,
       where: "$_exclusionSql AND (v.vod_id LIKE ? ESCAPE '\\' "
+          "${hasCanon ? "OR v.vod_id LIKE ? ESCAPE '\\' " : ''}"
           "OR v.title LIKE ? ESCAPE '\\')",
-      whereArgs: [..._exclusionArgs, contains, '%${_escapeLike(raw)}%'],
+      whereArgs: [
+        ..._exclusionArgs,
+        contains,
+        if (hasCanon) '%${_escapeLike(canon)}%',
+        '%${_escapeLike(raw)}%',
+      ],
       // 番号精确 > 番号前缀 > 其余包含（接口说明口径）。
       orderBy: 'CASE WHEN v.vod_id = ? THEN 0 '
+          "${hasCanon ? 'WHEN v.vod_id = ? THEN 0 ' : ''}"
           "WHEN v.vod_id LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, "
           '${_isSlim ? 'v.vod_id DESC' : 'v.vod_pubdate DESC, v.vod_id DESC'}',
-      orderArgs: [code, '${_escapeLike(code)}%'],
+      orderArgs: [code, if (hasCanon) canon, '${_escapeLike(code)}%'],
       limit: limit,
       offset: (page - 1) * limit,
     );
@@ -1642,10 +1663,16 @@ List<String> actressSameCodeCandidateIds({
   }
 
   expandFrom(vodId);
+  // bare 形（剥序号前缀的正番号）先展开：查询带前缀
+  //（001hmnf-071）时，正番号一族候选（hmnf-071 等）靠它进
+  // 集——候选集有 24 个上限，前缀原形一族放后面补。
+  final bare = avCodeBareForm(code);
+  if (bare != null) expandFrom(bare);
   expandFrom(code);
-  // 归一化键再拆一次：入口番号带多余符号时与 slug 拆法互补
-  //（如 'SSIS-001' 归一 SSIS1 → ssis-1/ssis-001/... 一族）。
-  final key = normalizeAvCode(code.isNotEmpty ? code : vodId);
+  // 规范键再拆一次：入口番号带多余符号时与 slug 拆法互补
+  //（如 'SSIS-001' 归一 SSIS1 → ssis-1/ssis-001/... 一族）；
+  // 走正番号规范键，前缀形的键拆解与正番号同族。
+  final key = canonicalAvCodeKey(code.isNotEmpty ? code : vodId);
   final keyMatch = RegExp(r'^([A-Z]+)(\d+)$').firstMatch(key);
   if (keyMatch != null) {
     expand(keyMatch.group(1)!.toLowerCase(), keyMatch.group(2)!);

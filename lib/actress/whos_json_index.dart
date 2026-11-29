@@ -175,6 +175,7 @@ class WhosJsonIndex {
     if (key.isEmpty) return const [];
     return _codeToActors[key] ??
         _codeToActors[normalizeAvCode(key)] ??
+        _codeToActors[canonicalAvCodeKey(key)] ??
         const [];
   }
 
@@ -191,7 +192,8 @@ class WhosJsonIndex {
     final key = code.trim().toUpperCase();
     if (key.isEmpty) return null;
     return _codeToVideo[key] ??
-        _codeToVideo[normalizeAvCode(key)];
+        _codeToVideo[normalizeAvCode(key)] ??
+        _codeToVideo[canonicalAvCodeKey(key)];
   }
 
   // —— 无库时 JSON 顶首页用（2026-11-26）：只读分页访问器 ——

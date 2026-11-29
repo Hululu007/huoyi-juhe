@@ -93,15 +93,14 @@ class MultiDbFilmFallback implements FilmDbFallbackProvider {
     String codeKey, {
     String? site,
   }) async {
-    final key = normalizeAvCode(codeKey);
-    if (key.isEmpty) return const [];
+    if (normalizeAvCode(codeKey).isEmpty) return const [];
     final rows = <ActressJsonEntry>[];
     try {
       rows.addAll(await primary.entriesForCode(codeKey, site: site));
     } catch (_) {}
     for (final db in await _extraDatabases()) {
       try {
-        final works = await db.reader.worksForCode(key);
+        final works = await db.reader.worksForCode(codeKey);
         rows.addAll([for (final work in works) work.toJsonEntry()]);
       } catch (_) {}
     }
@@ -123,11 +122,10 @@ class MultiDbFilmFallback implements FilmDbFallbackProvider {
     } catch (_) {}
     final extras = await _extraDatabases();
     for (final codeKey in codeKeys) {
-      final key = normalizeAvCode(codeKey);
-      if (key.isEmpty) continue;
+      if (normalizeAvCode(codeKey).isEmpty) continue;
       for (final db in extras) {
         try {
-          final works = await db.reader.worksForCode(key);
+          final works = await db.reader.worksForCode(codeKey);
           rows.addAll([for (final work in works) work.toJsonEntry()]);
         } catch (_) {}
       }

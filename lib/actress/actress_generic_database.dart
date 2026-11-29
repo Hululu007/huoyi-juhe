@@ -21,7 +21,7 @@ String _q(String identifier) =>
 /// 读法口径与严格库同一套：
 /// - 人物归并按归一化名字（列表页 _loadMergedPersons 做，与严格库同）；
 /// - 作品去重键是 `归一化番号|有效播放地址`（与严格库
-///   distinctWorkKeysForName 同形，番号键都过 normalizeAvCode，
+///   distinctWorkKeysForName 同形，番号键都过 canonicalAvCodeKey，
 ///   跨库同作品才能对上；无番号的作品用标题当番号位）；
 /// - 分类取通用读法的分类（优先 video_category.main_category，
 ///   否则作品表自己的分类列，见 GenericDbReader.categories）。
@@ -544,7 +544,7 @@ class GenericActressDatabase implements ActressDatabase {
       );
       return {
         for (final row in rows)
-          '${normalizeAvCode(row['code_key']?.toString() ?? '')}|'
+          '${canonicalAvCodeKey(row['code_key']?.toString() ?? '')}|'
               '${extractPlayUrl(row['play_url'])}',
       };
     } catch (_) {

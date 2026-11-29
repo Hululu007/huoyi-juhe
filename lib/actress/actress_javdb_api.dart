@@ -5,7 +5,8 @@ import 'package:crypto/crypto.dart';
 
 import 'actress_adapter_http.dart' show ContentHttp;
 import 'actress_adapter_models.dart' show AppFailure;
-import 'actress_online_sources.dart' show actressCodeKey;
+import 'actress_models.dart'
+    show actressCanonicalCode, avCodesMatch, normalizeAvCode;
 
 /// JavDB 接口（信息源）：2026-11-27 对齐 jar 版蜘蛛
 /// ZakaJavdbAmns 的已验证路线（魔蚁侧同日转写 Dart 并实证，
@@ -1067,13 +1068,14 @@ actressJavdbSupplement({
   required JavdbApiClient client,
   Duration timeout = const Duration(seconds: 6),
 }) async {
-  final target = actressCodeKey(code);
-  if (target.isEmpty) return null;
+  if (normalizeAvCode(code).isEmpty) return null;
   try {
-    final hits = await client.searchMovies(code).timeout(timeout);
+    final hits = await client
+        .searchMovies(actressCanonicalCode(code))
+        .timeout(timeout);
     JavdbMovie? hit;
     for (final movie in hits) {
-      if (actressCodeKey(movie.number) == target) {
+      if (avCodesMatch(movie.number, code)) {
         hit = movie;
         break;
       }

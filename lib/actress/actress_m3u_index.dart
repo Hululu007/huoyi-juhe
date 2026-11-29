@@ -190,8 +190,8 @@ class WhosM3uIndex {
             (byActress[nameKey] ??= []).add(entry);
             names.add(entry.vodActor);
           }
-          final codeKey = normalizeAvCode(entry.vodCode);
-          if (codeKey.isNotEmpty) {
+          // 等价键全登记：前缀形/正番号形两键都可达。
+          for (final codeKey in avCodeMatchKeys(entry.vodCode)) {
             (byCode[codeKey] ??= []).add(entry);
           }
         }
@@ -341,16 +341,25 @@ class WhosM3uIndex {
   /// 叠加“按（站，番号）去重”的口径一致，调用方按站|mergeKey
   /// 去重）。内置分片读失败时只回用户文件里的行。
   Future<List<ActressJsonEntry>> entriesForCode(String codeKey) async {
-    final key = normalizeAvCode(codeKey);
-    if (key.isEmpty) return const [];
+    final keys = avCodeMatchKeys(codeKey);
+    if (keys.isEmpty) return const [];
     final out = <ActressJsonEntry>[];
+    final seen = <ActressJsonEntry>{};
     final user = await _userEntries();
-    out.addAll(user.byCode[key] ?? const []);
+    for (final key in keys) {
+      for (final e in user.byCode[key] ?? const <ActressJsonEntry>[]) {
+        if (seen.add(e)) out.add(e);
+      }
+    }
     try {
       final manifest = await _manifest();
       final codeMap = manifest['code'];
-      if (codeMap is! Map || !codeMap.containsKey(key)) return out;
-      final shardIdxs = _shardIdxs(codeMap[key]);
+      if (codeMap is! Map) return out;
+      final shardIdxs = <int>{
+        for (final key in keys)
+          if (codeMap.containsKey(key)) ..._shardIdxs(codeMap[key]),
+      };
+      if (shardIdxs.isEmpty) return out;
       for (final idx in shardIdxs) {
         final shard = await _shard(idx);
         final a = shard['a'];
@@ -362,7 +371,7 @@ class WhosM3uIndex {
           for (final row in rows) {
             if (row is List &&
                 row.length > 1 &&
-                normalizeAvCode(row[1].toString()) == key) {
+                avCodesMatch(row[1].toString(), codeKey)) {
               out.add(_rowToEntry(actress, row));
             }
           }
@@ -388,7 +397,9 @@ class WhosM3uIndex {
       }
     }
     for (final codeKey in codeKeys) {
-      if (user.byCode.containsKey(normalizeAvCode(codeKey))) return true;
+      if (avCodeMatchKeys(codeKey).any(user.byCode.containsKey)) {
+        return true;
+      }
     }
     try {
       final manifest = await _manifest();
@@ -405,7 +416,9 @@ class WhosM3uIndex {
       final codeMap = manifest['code'];
       if (codeMap is Map) {
         for (final codeKey in codeKeys) {
-          if (codeMap.containsKey(normalizeAvCode(codeKey))) return true;
+          if (avCodeMatchKeys(codeKey).any(codeMap.containsKey)) {
+            return true;
+          }
         }
       }
     } catch (_) {

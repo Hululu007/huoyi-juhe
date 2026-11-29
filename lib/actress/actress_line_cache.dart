@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'actress_models.dart' show normalizeAvCode;
+import 'actress_models.dart' show canonicalAvCodeKey;
 
 /// 跨站搜线线路缓存（2026-11-29 对齐火蚁移植，用户在火蚁侧
 /// 定版「查找线路播放成功要自动保存、下次打开无需重找」）：
@@ -12,8 +12,10 @@ import 'actress_models.dart' show normalizeAvCode;
 /// - 独立小存储（SharedPreferences 一个键的 JSON），**不写
 ///   进导入的合并库本体**——用户重导库不会把缓存冲掉，删库
 ///   也不连带删缓存；
-/// - 按番号归一键（[normalizeAvCode]）存，一部作品多源各存
-///   一份（按来源 id 一源一份、后成功覆盖先成功）；
+/// - 按番号正番号规范键（[canonicalAvCodeKey]）存，一部作品多源各存
+///   一份（按来源 id 一源一份、后成功覆盖先成功）；正番号条目
+///   键值与旧口径相同照常命中，早先以带前缀番号存入的条目键
+///   对不上自然孤儿化，下次播成按新键重存，无害不迁移；
 /// - 读取按「上次成功时间」倒序：上次成功的那家排第一；
 /// - 容量封顶（作品数 / 每作品线路数都有上限，作品按最近
 ///   使用淘汰），不许无限长；
@@ -176,7 +178,7 @@ class ActressLineCache {
   /// 读一部作品的缓存线路：按上次成功时间倒序（上次成功
   /// 的那家排第一）。没有/读坏回空表。
   Future<List<CachedActressLine>> linesFor(String code) async {
-    final key = normalizeAvCode(code);
+    final key = canonicalAvCodeKey(code);
     if (key.isEmpty) return const [];
     return _serialized(() async {
       try {
@@ -194,7 +196,7 @@ class ActressLineCache {
   /// 新请求头），成功时间刷新、作品提到最近使用序最前；
   /// 超容量的作品按最近使用淘汰。
   Future<void> recordSuccess(String code, CachedActressLine line) async {
-    final key = normalizeAvCode(code);
+    final key = canonicalAvCodeKey(code);
     if (key.isEmpty || line.url.trim().isEmpty) return;
     await _serialized(() async {
       try {
@@ -242,7 +244,7 @@ class ActressLineCache {
   /// 删掉一部作品某来源的缓存线路（点播失败确认是死线时
   /// 用）：删完该作品没有线路了就整部移出。
   Future<void> removeLine(String code, String sourceId) async {
-    final key = normalizeAvCode(code);
+    final key = canonicalAvCodeKey(code);
     if (key.isEmpty) return;
     await _serialized(() async {
       try {

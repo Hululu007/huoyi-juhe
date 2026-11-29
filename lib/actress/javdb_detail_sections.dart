@@ -43,7 +43,8 @@ import 'actress_adapter_repository.dart' show AppRepository;
 import 'actress_crosssite_probe.dart';
 import 'actress_javdb_api.dart';
 import 'actress_neon.dart';
-import 'actress_online_sources.dart' show actressCodeKey;
+import 'actress_models.dart'
+    show actressCanonicalCode, avCodesMatch, normalizeAvCode;
 
 /// 片库详情页挂载判据（可测纯函数）：有番号才挂 JavDB 三件，
 /// 无番号作品整块不出现。
@@ -295,13 +296,14 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
       _reservedVersion = null;
       _reservedLine = null;
     });
-    final target = actressCodeKey(code);
-    if (target.isEmpty) return;
+    if (normalizeAvCode(code).isEmpty) return;
     String? movieId;
     try {
-      final hits = await _rootRun(() => widget.client.searchMovies(code));
+      final hits = await _rootRun(
+        () => widget.client.searchMovies(actressCanonicalCode(code)),
+      );
       for (final movie in hits) {
-        if (actressCodeKey(movie.number) == target) {
+        if (avCodesMatch(movie.number, code)) {
           movieId = movie.id;
           break;
         }

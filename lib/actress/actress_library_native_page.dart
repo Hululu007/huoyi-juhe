@@ -46,7 +46,12 @@ import 'actress_ios_import.dart';
 import 'actress_library_db.dart';
 import 'actress_list_page.dart';
 import 'actress_magnet_state.dart';
-import 'actress_models.dart' show actressNameKey, normalizeAvCode;
+import 'actress_models.dart'
+    show
+        actressCanonicalCode,
+        actressCodeQueryKey,
+        actressNameKey,
+        normalizeAvCode;
 import 'missav_categories.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
@@ -1048,6 +1053,12 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     }());
     // 在线段：逐段填充、互不拖累（Dart 直连与 py 桥同走
     // fetchCards 接口，py 源忽略 fetch 参数走仓储机件）。
+    // 查询像番号时在线段改发规范形（渠道序号前缀已剥）：带
+    // 前缀原样发给站方搜索只会查无此物；不像番号（人名/片
+    // 名）原样发，不动语义。本地段仍用原词（库内自有归一）。
+    final onlineQuery = actressCodeQueryKey(query) != null
+        ? actressCanonicalCode(query)
+        : query;
     for (final (id, _) in _onlineTabs) {
       unawaited(() async {
         final section = _searchSections
@@ -1060,7 +1071,7 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
               .fetchCards(
                 primaryId: source.defaultPrimaryId,
                 secondaryId: source.defaultSecondaryId,
-                query: query,
+                query: onlineQuery,
                 page: 1,
                 fetch: _onlineFetch,
               )

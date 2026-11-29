@@ -3,6 +3,7 @@ import 'actress_adapter_http.dart'
 import 'actress_adapter_models.dart'
     show AppFailure, Drama, PlaybackPlan;
 import 'actress_adapter_repository.dart' show AppRepository;
+import 'actress_models.dart' show actressCanonicalCode;
 import 'actress_online_parse.dart';
 import 'actress_online_sources.dart';
 import 'actress_work_detail_page.dart' show ActressPlayTarget;
@@ -67,7 +68,11 @@ class ActressPyBridge {
 
   /// MissAV 线：按番号搜 seed_missav，命中（标题/编号含
   /// 目标番号）后取流。只接搜 + 取流，不做浏览面解析。
+  /// 种子先定形为规范形（渠道序号前缀已剥，见
+  /// [actressCanonicalCode]）：带前缀的番号原样发给蜘蛛
+  /// 只会查无此物。
   Future<ActressPlayTarget?> playMissavByCode(String code) async {
+    code = actressCanonicalCode(code);
     final hits = await _search(missavSiteId, code);
     final target = actressCodeKey(code);
     for (final hit in hits) {
@@ -86,6 +91,7 @@ class ActressPyBridge {
   /// 拿到地址先轻验：验活才递送；验死/取不到 → 落 MJV
   /// 现拉线（[playChaoliuLive]），不递死地址。
   Future<ActressPlayTarget?> playChaoliuIndex(String code) async {
+    code = actressCanonicalCode(code);
     final drama = Drama(
       id: 'code_$code',
       source: chaoliuSiteId,
@@ -102,6 +108,7 @@ class ActressPyBridge {
   /// 不进主竞速总闸（详情页作后补线，见
   /// actress_work_detail_page.dart）。
   Future<ActressPlayTarget?> playChaoliuLive(String code) async {
+    code = actressCanonicalCode(code);
     final hits = await _search(chaoliuSiteId, code);
     final target = actressCodeKey(code);
     for (final hit in hits) {

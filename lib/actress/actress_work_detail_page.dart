@@ -46,7 +46,7 @@ import 'javdb_detail_sections.dart';
 import 'actress_still_capture.dart';
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
 import 'actress_magnet_state.dart';
-import 'actress_models.dart' show actressNameKey;
+import 'actress_models.dart' show actressCanonicalCode, actressNameKey;
 import 'actress_neon.dart';
 import 'actress_online_parse.dart'
     show OnlineDetailInfo, OnlineVideoCard;
@@ -809,7 +809,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         .fetchCards(
           primaryId: source.defaultPrimaryId,
           secondaryId: source.defaultSecondaryId,
-          query: _code,
+          // 种子用规范形（渠道前缀已剥）：带前缀原样搜站方
+          // 只会查无此物；命中判定仍用原始 _code（判定侧全
+          // 归一，两种写法同结果）。
+          query: actressCanonicalCode(_code),
           page: 1,
           fetch: _fetch,
         )

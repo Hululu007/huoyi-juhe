@@ -4,6 +4,14 @@ import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 
 import 'actress_json_fallback.dart';
+import 'actress_models.dart'
+    show
+        actressCanonicalCode,
+        actressCodeAlnumKey,
+        avCodeBareForm,
+        avCodesMatch,
+        canonicalAvCodeKey,
+        normalizeAvCode;
 
 /// 通用读库层（2026-11-20 用户令）：用户往 MYTV/db 里放的 db 不一定
 /// 是女优库结构——表名、字段名都可能不一样。本层打开 sqlite 文件后
@@ -1459,7 +1467,9 @@ class GenericDbReader {
 
   /// 按番号取作品（名册/搜索对接库索引用）：SQL 侧把番号列的
   /// 连字符、下划线、空格去掉再比（库里 "JUL-893"、查询 "jul893"
-  /// 都能对上），Dart 侧再按归一化番号精确比对。
+  /// 都能对上），Dart 侧再精确比对。查询带渠道序号前缀
+  /// （001hmnf-071）时与正番号同结果：判定走等价键集合交集
+  /// （[avCodesMatch]），预筛另备全形/规范/保零/原始四模式捞行。
   Future<List<GenericDbWork>> worksForCode(
     String codeKey, {
     int limit = 200,
@@ -1470,7 +1480,7 @@ class GenericDbReader {
     if (testWorks != null) {
       return [
         for (final work in testWorks)
-          if (_normalizeCodeKey(work.code) == normalized) work,
+          if (avCodesMatch(work.code, codeKey)) work,
       ].take(limit).toList();
     }
     final mapping = schema.worksTable;
@@ -1494,13 +1504,28 @@ class GenericDbReader {
       if (exact.isNotEmpty) return exact;
     }
     final tokens = [for (final column in columns) _normalizedColumn(column)];
+    // 预筛模式（都只是捞行、最终判定在 Dart 侧走等价键交集）：
+    // 全形键与规范键（去零）捞存着薄零宽写法的行、规范形字母
+    // 数字键（保零）捞存着正番号的行、原始字母数字形捞存着带
+    // 渠道前缀写法的行——四种存法都给机会，互不替代。
+    final patterns = <String>{
+      normalized,
+      canonicalAvCodeKey(codeKey),
+      actressCodeAlnumKey(codeKey),
+      _rawAlnumKey(codeKey),
+    }.where((p) => p.isNotEmpty).toList();
     final List<Map<String, Object?>> rows;
     try {
       rows = await db.query(
         mapping.table,
         columns: _selectColumns(mapping),
-        where: tokens.map((t) => "$t LIKE ?").join(' OR '),
-        whereArgs: [for (final _ in tokens) '%$normalized%'],
+        where: tokens
+            .map((t) => patterns.map((_) => '$t LIKE ?').join(' OR '))
+            .join(' OR '),
+        whereArgs: [
+          for (final _ in tokens)
+            for (final pattern in patterns) '%$pattern%',
+        ],
         orderBy: 'rowid',
         limit: limit * 4,
       );
@@ -1510,8 +1535,10 @@ class GenericDbReader {
     final out = <GenericDbWork>[];
     for (final row in rows) {
       final work = _rowToWork(mapping, row);
-      final codeMatch = _normalizeCodeKey(work.code) == normalized;
-      final titleMatch = _normalizeCodeKey(work.title).contains(normalized);
+      final codeMatch = avCodesMatch(work.code, codeKey);
+      final titleMatch = actressCodeAlnumKey(
+        work.title,
+      ).contains(actressCodeAlnumKey(codeKey));
       if (!codeMatch && !titleMatch) continue;
       out.add(work);
       if (out.length >= limit) break;
@@ -1533,7 +1560,14 @@ class GenericDbReader {
     final codeCol = mapping.columnFor(GenericDbRole.code);
     if (codeCol == null) return const [];
     final variants = <String>{};
-    for (final raw in [codeKey, normalized]) {
+    // 规范形与 bare 形（渠道前缀已剥的正番号）也进变体：查询
+    // 带前缀时库里存正番号靠它们走主键精确命中。
+    for (final raw in [
+      codeKey,
+      normalized,
+      actressCanonicalCode(codeKey),
+      avCodeBareForm(codeKey) ?? '',
+    ]) {
       final t = raw.trim();
       if (t.isEmpty) continue;
       variants.add(t);
@@ -1564,7 +1598,7 @@ class GenericDbReader {
     final out = <GenericDbWork>[];
     for (final row in rows) {
       final work = _rowToWork(mapping, row);
-      if (_normalizeCodeKey(work.code) != normalized) continue;
+      if (!avCodesMatch(work.code, codeKey)) continue;
       out.add(work);
       if (out.length >= limit) break;
     }
@@ -1583,7 +1617,14 @@ class GenericDbReader {
   static String _escapeLike(String value) =>
       value.replaceAll('%', '').replaceAll('_', '').replaceAll("'", '');
 
-  static String _normalizeCodeKey(String raw) =>
+  /// 番号全形键：与全 App 同一口径（[normalizeAvCode]）。
+  /// 只作预筛模式与空判；精确判定走 [avCodesMatch] 等价键交集。
+  static String _normalizeCodeKey(String raw) => normalizeAvCode(raw);
+
+  /// 番号原始字母数字形（只大写去分隔、不剥前缀不去零）：
+  /// 只作 SQL 预筛的兜底模式之一——库里存着带前缀写法时
+  /// 靠它捞行，最终判定仍走 [_normalizeCodeKey] 精确比对。
+  static String _rawAlnumKey(String raw) =>
       raw.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
 
   /// 分类维度：作品表里像分类/分类名/标签/系列/地区的列，每列出

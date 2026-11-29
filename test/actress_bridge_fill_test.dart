@@ -292,7 +292,10 @@ void main() {
 
     test('标题扫描：FC2 与连写式', () {
       expect(actressExtractCode('FC2-PPV-1234567 标题'), 'FC2-PPV-1234567');
-      expect(actressExtractCode('前缀 UMSO659 后缀'), 'UMSO659');
+      // 2026-11-29 番号归一：提取出口统一过 actressCanonicalCode
+      // 定形，连写式回带连字符的正番号形（旧口径回连写原样
+      // 'UMSO659'）；全部消费方都走键口径，不受影响。
+      expect(actressExtractCode('前缀 UMSO659 后缀'), 'UMSO-659');
       expect(actressExtractCode('2026/11/27 发布'), isNull);
       expect(actressExtractCode(''), isNull);
     });

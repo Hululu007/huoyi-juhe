@@ -383,7 +383,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
     for (final work in _works) {
       final pic = work.hasCover
           ? null
-          : picByCode[normalizeAvCode(work.codeKey)];
+          : picByCode[canonicalAvCodeKey(work.codeKey)];
       if (pic == null) {
         patched.add(work);
       } else {
@@ -505,14 +505,17 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       codes.addAll(index.codesForActor(name));
     }
     if (codes.isEmpty) return;
-    // 库里已有的番号不重复补（按归一化番号比）。
+    // 库里已有的番号不重复补（等价键集合比：带序号前缀的
+    // 外部番号与库里正番号行互认，不重复补行）。
     final inDb = <String>{
       for (final work in _works)
-        if (work.codeKey.isNotEmpty) normalizeAvCode(work.codeKey),
+        ...avCodeMatchKeys(
+          work.codeDisplay.isNotEmpty ? work.codeDisplay : work.codeKey,
+        ),
     };
     final missing = <String>[
       for (final code in codes)
-        if (!inDb.contains(normalizeAvCode(code))) code,
+        if (!avCodeMatchKeys(code).any(inDb.contains)) code,
     ];
     if (missing.isEmpty) return;
     // 先按 JSON 番号查本地库（2026-11-24 用户令：内置 JSON 索引本地库，
@@ -548,7 +551,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       }
       final seenKeys = <String>{};
       for (final entry in entries) {
-        final key = normalizeAvCode(entry.vodId);
+        final key = canonicalAvCodeKey(entry.vodId);
         if (key.isEmpty) continue;
         // 同番号两站各留一条（与列表去重口径一致）；同一站内只留一条。
         if (!seenKeys.add('${entry.site}|$key')) continue;

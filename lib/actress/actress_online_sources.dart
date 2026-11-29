@@ -1,6 +1,8 @@
 import 'actress_adapter_http.dart' show ContentHttp;
 import 'actress_adapter_models.dart' show AppFailure;
 import 'actress_av18_source.dart';
+import 'actress_models.dart'
+    show actressCanonicalCode, actressCodeAlnumKey, avCodesMatch;
 import 'actress_online_parse.dart';
 
 /// 演员库在线源（123AV / PH）的取数服务：Dart 直连站点页面，
@@ -308,28 +310,33 @@ ActressOnlineSource? actressOnlineSourceById(String id) {
 }
 
 /// 从一段文本里提取 JAV 番号（详情页补全链的钥匙）：
-/// FC2 系优先，其次「字母+分隔+数字」，最后「字母数字连写」
-/// 整词。提取不到回 null（不硬凑，年份/时长这类数字不算）。
-/// 返回展示形：大写、空格折成连字符。
+/// FC2 系优先，其次「字母+分隔+数字」，再「渠道前缀连写」，
+/// 最后「字母数字连写」整词。提取不到回 null（不硬凑，年份/
+/// 时长这类数字不算）。返回值一律过 [actressCanonicalCode]
+/// 定形为规范形（大写、单连字符、渠道序号前缀已剥）。
 String? actressExtractCode(String text) {
   if (text.trim().isEmpty) return null;
   final fc2 = RegExp(
     r'FC2(?:[- ]?PPV)?[- ]?\d{5,7}',
     caseSensitive: false,
   ).firstMatch(text);
-  if (fc2 != null) {
-    return fc2.group(0)!.toUpperCase().replaceAll(' ', '-');
-  }
+  if (fc2 != null) return actressCanonicalCode(fc2.group(0)!);
   final separated = RegExp(
     r'[A-Za-z]{2,8}[- ]\d{2,7}(?![\d])',
   ).firstMatch(text);
   if (separated != null) {
-    return separated.group(0)!.toUpperCase().replaceAll(' ', '-');
+    return actressCanonicalCode(separated.group(0)!);
+  }
+  final prefixedJoined = RegExp(
+    r'(?:^|[^A-Za-z0-9])(0\d{2}[A-Za-z]{2,8}\d{2,7})(?![A-Za-z0-9])',
+  ).firstMatch(text);
+  if (prefixedJoined != null) {
+    return actressCanonicalCode(prefixedJoined.group(1)!);
   }
   final joined = RegExp(
     r'(?:^|[^A-Za-z0-9])([A-Za-z]{2,8}\d{2,7})(?![A-Za-z0-9])',
   ).firstMatch(text);
-  if (joined != null) return joined.group(1)!.toUpperCase();
+  if (joined != null) return actressCanonicalCode(joined.group(1)!);
   return null;
 }
 
@@ -371,15 +378,18 @@ String actressOnlineCardCode(
 OnlineTabOption actressPickTab(List<OnlineTabOption> tabs, String id) =>
     tabs.firstWhere((row) => row.id == id, orElse: () => tabs.first);
 
-/// 番号归一化（去分隔符、大写）：123AV/PH 搜索命中判定用。
+/// 番号字母数字键（规范形派生、保留前导零，见
+/// [actressCodeAlnumKey]）：123AV/PH 搜索命中判定用。
 /// 空番号不参与匹配（返回空串，调用方按未找到处理）。
-String actressCodeKey(String code) =>
-    code.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+String actressCodeKey(String code) => actressCodeAlnumKey(code);
 
 /// 一张在线卡是否就是这部片：
-/// - 123AV：详情页地址里的番号与目标番号归一化后相等；
-/// - PH：没有番号体系，只认标题里带目标番号（归一化后包含），
-///   对不上不算找到——不拿别的片充数（2026-11-26 用户令）。
+/// - 123AV：详情页地址里的番号与目标番号走等价键集合交集
+///   （[avCodesMatch]：渠道前缀、分隔符、数字尾零宽都收敛，
+///   001HMNF-071 与 HMNF-071 算同一部，近似番号不串片）；
+/// - PH：没有番号体系，标题里能提出番号时先走交集判定，
+///   提不出才回落「标题包含目标番号（归一化后）」的旧口径——
+///   对不上不算找到，不拿别的片充数（2026-11-26 用户令）。
 bool actressOnlineCardMatches({
   required ActressOnlineSource source,
   required OnlineVideoCard card,
@@ -388,10 +398,12 @@ bool actressOnlineCardMatches({
   final target = actressCodeKey(code);
   if (target.isEmpty) return false;
   if (source.id == '123av') {
-    return actressCodeKey(av123CodeOf(card.pageUrl)) == target;
+    return avCodesMatch(av123CodeOf(card.pageUrl), code);
   }
   if (source.id == 'av18') {
     return av18CardMatches(card, code);
   }
+  final fromTitle = actressExtractCode(card.title);
+  if (fromTitle != null) return avCodesMatch(fromTitle, code);
   return actressCodeKey(card.title).contains(target);
 }

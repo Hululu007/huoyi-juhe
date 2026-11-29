@@ -1,5 +1,6 @@
 import 'actress_adapter_models.dart' show AppFailure;
 import 'actress_mjv_parse.dart';
+import 'actress_models.dart' show avCodesMatch, normalizeAvCode;
 import 'actress_online_parse.dart';
 import 'actress_online_sources.dart';
 
@@ -169,11 +170,12 @@ String av18ListUrl({required String base, required int page}) =>
 String av18PlayPhpUrl(String pid, int resolution) =>
     '$av18Site/js/player/play.php?numresolution=$resolution&lo=on&id=$pid';
 
-/// 18AV 卡命中判定：详情地址尾段就是番号 slug，归一化后
-/// 与目标番号相等才算找到（与 123AV 同口径）。
+/// 18AV 卡命中判定：详情地址尾段就是番号 slug，全归一
+/// （[normalizeAvCode]：渠道前缀/分隔符/零宽都收敛）后与
+/// 目标番号相等才算找到（与 123AV 同口径）。
 bool av18CardMatches(OnlineVideoCard card, String code) {
-  final target = actressCodeKey(code);
-  if (target.isEmpty) return false;
+  if (normalizeAvCode(code).isEmpty) return false;
   final slug = card.pageUrl.split('/').last.replaceAll('.html', '');
-  return actressCodeKey(slug) == target;
+  // 等价键集合交集：带渠道前缀的目标与正番号 slug 互认。
+  return avCodesMatch(slug, code);
 }
