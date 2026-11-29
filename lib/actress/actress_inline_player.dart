@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 
 import '../services/native_player.dart' show NativePlayer;
+import '../services/pip_window.dart';
 import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
 
@@ -123,6 +124,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    PipWindowService.instance.inPipMode.addListener(_onSystemPipChanged);
     unawaited(_loadRate());
     _start();
   }
@@ -214,6 +216,45 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     }
   }
 
+  /// 系统画中画进/出窗：进窗即收起控件（小窗里只剩画面），出窗后
+  /// 控件随点按恢复（与全屏播放页同一口径）。
+  void _onSystemPipChanged() {
+    if (!mounted) return;
+    if (PipWindowService.instance.inPipMode.value) {
+      _hideTimer?.cancel();
+      setState(() => _controlsVisible = false);
+    } else {
+      setState(() {});
+    }
+  }
+
+  /// 系统画中画：整个应用进系统小窗，与上面的悬浮窗（应用自绘）
+  /// 是两套机制。权限被系统关掉时给中文实话并打开系统设置页，
+  /// 不假装已进窗。
+  Future<void> _enterSystemPip() async {
+    final player = _player;
+    if (player == null || _error != null || !_firstFrame) {
+      _pipSnack('先开始播放，再用画中画小窗');
+      return;
+    }
+    final outcome = await PipWindowService.instance.enterPip(
+      videoWidth: player.videoWidth,
+      videoHeight: player.videoHeight,
+    );
+    if (!mounted) return;
+    switch (outcome) {
+      case PipEnterOutcome.entered:
+        break;
+      case PipEnterOutcome.unsupported:
+        _pipSnack(PipWindowService.unsupportedMessage);
+      case PipEnterOutcome.permissionDenied:
+        _pipSnack('画中画权限未开启：允许后，再点一次画中画小窗');
+        await PipWindowService.instance.openPermissionSettings();
+      case PipEnterOutcome.failed:
+        _pipSnack(PipWindowService.failedMessage);
+    }
+  }
+
   void _pipSnack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(
@@ -253,6 +294,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     _reportProgress(force: true);
     _stamp++;
     WidgetsBinding.instance.removeObserver(this);
+    PipWindowService.instance.inPipMode.removeListener(_onSystemPipChanged);
     final pipOwner = _pipOwner;
     _pipOwner = null;
     if (pipOwner != null) unawaited(NativePlayer.stopFloating(pipOwner));
@@ -309,6 +351,14 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       player.playingStream.listen((playing) {
         if (mounted && stamp == _stamp) {
           setState(() => _playing = playing);
+          // 系统画中画参数保鲜：内嵌在播时按 Home 也能自动进窗。
+          unawaited(
+            PipWindowService.instance.updateParams(
+              videoWidth: player.videoWidth,
+              videoHeight: player.videoHeight,
+              playbackActive: playing,
+            ),
+          );
           _maybeNotifyStarted();
           if (playing) {
             _scheduleHide();
@@ -776,6 +826,20 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
                         padding: EdgeInsets.zero,
                         icon: const Icon(
                           Icons.picture_in_picture_alt_rounded,
+                          color: Colors.white,
+                          size: 19,
+                        ),
+                      ),
+                    ),
+                    SizedBox.square(
+                      dimension: 36,
+                      child: IconButton(
+                        key: const ValueKey('inline-player-system-pip'),
+                        tooltip: '系统画中画',
+                        onPressed: () => unawaited(_enterSystemPip()),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(
+                          Icons.picture_in_picture_rounded,
                           color: Colors.white,
                           size: 19,
                         ),

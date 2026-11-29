@@ -40,6 +40,43 @@ class PlayerPreferences {
     }
   }
 
+  static const _pipAutoEnterKey = 'player_pip_auto_enter_enabled';
+
+  /// 按 Home 自动进系统画中画（默认关）：开启且正在播放时，按 Home
+  /// 由系统把播放带进画中画小窗。与 #24 悬浮窗（应用自绘）是两套
+  /// 机制；同时开着时画中画优先——播放页生命周期里处于画中画就
+  /// 不再另起悬浮窗（见 PipWindowService）。
+  static final ValueNotifier<bool> pipAutoEnter = ValueNotifier<bool>(false);
+  static bool _pipAutoEnterLoaded = false;
+
+  static Future<void> loadPipAutoEnter() async {
+    if (_pipAutoEnterLoaded) return;
+    _pipAutoEnterLoaded = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      pipAutoEnter.value = preferences.getBool(_pipAutoEnterKey) ?? false;
+    } catch (_) {
+      // 异常时退回默认关闭
+    }
+  }
+
+  /// 重置测试状态，让下一次 [loadPipAutoEnter] 重新读取。
+  @visibleForTesting
+  static void resetPipAutoEnterForTest() {
+    _pipAutoEnterLoaded = false;
+    pipAutoEnter.value = false;
+  }
+
+  static Future<void> setPipAutoEnter(bool enabled) async {
+    pipAutoEnter.value = enabled;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setBool(_pipAutoEnterKey, enabled);
+    } catch (_) {
+      // 忽略持久化失败
+    }
+  }
+
   /// 官方 `player_control_panel_opt_v645.playrate_list` 的实测档位（用户设备
   /// 官方截图 + 横屏子列表证据）：含 2x/3x，**没有 1.75x**。
   static const playbackRates = <double>[0.75, 1, 1.25, 1.5, 2, 3];

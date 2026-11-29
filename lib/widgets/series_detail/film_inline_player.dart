@@ -11,6 +11,7 @@ import '../../services/inline_video_playback.dart';
 import '../../services/library_store.dart';
 import '../../services/local_media_proxy.dart';
 import '../../services/native_player.dart';
+import '../../services/pip_window.dart';
 import '../../services/player_history.dart';
 import '../../services/shell_proxy_url.dart';
 
@@ -124,6 +125,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     );
     _session.playing.addListener(_onPlayingChanged);
     _session.activeVid.addListener(_syncEpisodeWithSession);
+    PipWindowService.instance.inPipMode.addListener(_onSystemPipChanged);
   }
 
   /// 会话集号变化时与父级对齐：自动连播推进后 activeVid 换成新集，
@@ -146,6 +148,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     if (pipOwner != null) unawaited(NativePlayer.stopFloating(pipOwner));
     _session.playing.removeListener(_onPlayingChanged);
     _session.activeVid.removeListener(_syncEpisodeWithSession);
+    PipWindowService.instance.inPipMode.removeListener(_onSystemPipChanged);
     unawaited(_session.dispose());
     super.dispose();
   }
@@ -237,6 +240,55 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
       _armHideTimer();
     } else {
       _hideTimer?.cancel();
+    }
+    // 系统画中画参数保鲜：内嵌会话在播时按 Home 也能自动进窗（开关
+    // 开时）；暂停即把播放态同步成假，原生不会误进窗。
+    final size = _session.videoSize.value;
+    unawaited(
+      PipWindowService.instance.updateParams(
+        videoWidth: size.width.round(),
+        videoHeight: size.height.round(),
+        playbackActive: _session.playing.value,
+      ),
+    );
+  }
+
+  /// 系统画中画进/出窗：进窗即收起控件层（小窗里只剩画面），出窗
+  /// 后控件随点按恢复（与全屏播放页同一口径）。
+  void _onSystemPipChanged() {
+    if (!mounted) return;
+    if (PipWindowService.instance.inPipMode.value) {
+      _hideTimer?.cancel();
+      setState(() => _controlsVisible = false);
+    } else {
+      setState(() {});
+    }
+  }
+
+  /// 系统画中画：整个应用进系统小窗，与上面的悬浮窗（应用自绘）
+  /// 是两套机制。权限被系统关掉时给中文实话并打开系统设置页，
+  /// 不假装已进窗。
+  Future<void> _enterSystemPip() async {
+    if (!_started || !_hasPlayer) {
+      _pipSnack('先开始播放，再用画中画小窗');
+      return;
+    }
+    final size = _session.videoSize.value;
+    final outcome = await PipWindowService.instance.enterPip(
+      videoWidth: size.width.round(),
+      videoHeight: size.height.round(),
+    );
+    if (!mounted) return;
+    switch (outcome) {
+      case PipEnterOutcome.entered:
+        break;
+      case PipEnterOutcome.unsupported:
+        _pipSnack(PipWindowService.unsupportedMessage);
+      case PipEnterOutcome.permissionDenied:
+        _pipSnack('画中画权限未开启：允许后，再点一次画中画小窗');
+        await PipWindowService.instance.openPermissionSettings();
+      case PipEnterOutcome.failed:
+        _pipSnack(PipWindowService.failedMessage);
     }
   }
 
@@ -924,6 +976,13 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
                   tooltip: '画中画',
                   onPressed: () => unawaited(_enterPip()),
                   icon: Icons.picture_in_picture_alt_rounded,
+                  iconSize: 19,
+                ),
+                _barButton(
+                  key: const ValueKey('film-inline-system-pip'),
+                  tooltip: '系统画中画',
+                  onPressed: () => unawaited(_enterSystemPip()),
+                  icon: Icons.picture_in_picture_rounded,
                   iconSize: 19,
                 ),
                 _barButton(

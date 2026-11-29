@@ -37,6 +37,7 @@ import '../services/connectivity_status.dart';
 import 'drama_download_sheet.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart';
+import '../services/pip_window.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_tracks.dart';
 import '../services/app_update.dart';
@@ -334,6 +335,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Duration _duration = Duration.zero;
   bool _playing = false;
 
+  /// 本机是否支持系统画中画（initState 异步查一次，未知前按不支持、
+  /// 小窗钮不摆）。与 #24 悬浮窗是两套机制，见 [PipWindowService]。
+  bool _pipSupported = false;
+
+  Future<void> _loadPipSupport() async {
+    final supported = await PipWindowService.instance.isSupported();
+    if (mounted && supported != _pipSupported) {
+      setState(() => _pipSupported = supported);
+    }
+  }
+
   bool _current(int generation, [NativePlayer? player]) =>
       mounted &&
       generation == _loadGeneration &&
@@ -367,6 +379,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         .registerFlushHandler(_persistProgress);
     unawaited(NativePlayer.setKeepScreenOn(true).catchError((Object _) {}));
     unawaited(PlayerPreferences.loadFloatingWindow());
+    unawaited(PlayerPreferences.loadPipAutoEnter());
+    unawaited(_loadPipSupport());
     // 照录屏改造批：菜单偏好（屏显/播放顺序/长按倍速/常驻进度/字幕
     // 样式）进页读一次；播放顺序变化时同步旧自动连播字段（跨季门禁
     // 与回退链还读它）。
@@ -1369,13 +1383,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _resumePendingAutoplay();
     } else {
       unawaited(_persistProgress());
+      // 系统画中画在播时小窗里就是这个播放器：不另起悬浮窗（两套
+      // 小窗机制不叠加）、也不拆预热播放器。
+      final inSystemPip = PipWindowService.instance.inPipMode.value;
       // 真正退到后台（不是悬浮窗）就不再占着第二个解码器。
-      if (!_floating) _dropWarm();
+      if (!_floating && !inSystemPip) _dropWarm();
       if (state == AppLifecycleState.inactive) {
         // 悬浮窗在仍属前台的过渡态启动服务（后台启动前台服务会被系统拒绝），
         // 等 hidden 确认切后台后再显示悬浮窗；只是下拉通知栏时 resumed 会
         // 跟着来，服务随即停掉，悬浮窗全程不出现。
-        if (_canFloat()) unawaited(_startFloating());
+        if (_canFloat() && !inSystemPip) unawaited(_startFloating());
       } else if (state == AppLifecycleState.hidden ||
           state == AppLifecycleState.paused) {
         if (_floatingOwner case final int owner) {
@@ -2059,10 +2076,27 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _onFirstFrame(player, generation);
       _updatePrefetch();
       _syncWatchClock();
+      // 系统画中画参数先同步一帧：起播后立刻按 Home 也能自动进窗。
+      unawaited(
+        PipWindowService.instance.updateParams(
+          videoWidth: player.videoWidth,
+          videoHeight: player.videoHeight,
+          playbackActive: _playing,
+        ),
+      );
       _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         // A paused episode must not keep re-stamping its history record.
         // 5s 心跳与听书页一致：暂停/切集/退出都另有即时保存，只在这里兜底。
         if (_playing) unawaited(_persistProgress());
+        // 系统画中画参数保鲜：自动进窗靠原生持有的这份参数（比例随
+        // 尺寸到手刷新、播放态随暂停/恢复刷新），5 秒一同步足够。
+        unawaited(
+          PipWindowService.instance.updateParams(
+            videoWidth: _player?.videoWidth ?? 0,
+            videoHeight: _player?.videoHeight ?? 0,
+            playbackActive: _playing,
+          ),
+        );
         // 静默卡死：播着、没缓冲、位置 20 秒不动，降一档重建。
         // 误触发的代价只是一次重建（位置从刚落盘的历史恢复）。
         if (_playing &&
@@ -2470,25 +2504,120 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    // 设置页切「播放页布局」后要立刻换形态：偏好走全局 notifier，回到播放页
-    // 时 chrome 与分屏面板一起重建，不依赖路由回弹时的偶然 build。
-    return ValueListenableBuilder<PlayerLayoutMode>(
-      valueListenable: PlayerLayoutPreferences.mode,
-      builder: (context, layoutMode, _) => Stack(
-        fit: StackFit.expand,
-        children: [
-          _chrome(layoutMode),
-          // 左缘播放控制浮钮已按改造批删除：它的全部功能（定时/
-          // 跳片头片尾/音轨字幕/画面模式/旋转/跨季连播）迁进统一
-          // 「更多」菜单（见 _buildEmbedActions）。
-          if (!_externalPanelOpen &&
-              !_switchingSeries &&
-              widget.shortSeries &&
-              _danmakuEnabled)
-            _danmakuSendButton(),
+    // 系统画中画里只留画面：全部控件收起，点小窗由系统展开回全屏、
+    // 模式事件把 inPipMode 置假后整套 chrome 自动恢复（同一个播放器
+    // 不重建，进度不丢）。
+    return ValueListenableBuilder<bool>(
+      valueListenable: PipWindowService.instance.inPipMode,
+      builder: (context, inPip, _) {
+        if (inPip) return _videoArea();
+        // 设置页切「播放页布局」后要立刻换形态：偏好走全局 notifier，回到播放页
+        // 时 chrome 与分屏面板一起重建，不依赖路由回弹时的偶然 build。
+        return ValueListenableBuilder<PlayerLayoutMode>(
+          valueListenable: PlayerLayoutPreferences.mode,
+          builder: (context, layoutMode, _) => Stack(
+            fit: StackFit.expand,
+            children: [
+              _chrome(layoutMode),
+              // 左缘播放控制浮钮已按改造批删除：它的全部功能（定时/
+              // 跳片头片尾/音轨字幕/画面模式/旋转/跨季连播）迁进统一
+              // 「更多」菜单（见 _buildEmbedActions）。
+              if (!_externalPanelOpen &&
+                  !_switchingSeries &&
+                  widget.shortSeries &&
+                  _danmakuEnabled)
+                _danmakuSendButton(),
+              // 系统画中画浮钮：右缘中部（左缘是弹幕钮，互不打架）。
+              if (PipWindowService.buttonVisible(
+                supported: _pipSupported,
+                hasPlayer: _player != null,
+                playing: _playing,
+                hasError: _error != null,
+                inPip: inPip,
+              ))
+                _pipButton(),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// 系统画中画浮钮（右缘中部圆形钮，样式与左缘弹幕钮同款）。
+  Widget _pipButton() {
+    return Positioned(
+      right: 8,
+      top: 0,
+      bottom: 0,
+      child: Center(
+        child: Material(
+          key: const ValueKey('player-pip-button'),
+          color: Colors.black.withValues(alpha: 0.45),
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => unawaited(_enterSystemPip()),
+            child: const SizedBox(
+              width: 40,
+              height: 40,
+              child: Icon(
+                Icons.picture_in_picture_alt,
+                color: Colors.white,
+                size: 22,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 点小窗钮进系统画中画：比例按当前视频真实尺寸算；权限被系统
+  /// 关掉时弹中文引导（可直达系统设置），不露英文原文。
+  Future<void> _enterSystemPip() async {
+    final player = _player;
+    if (player == null || !_playing || _error != null) {
+      PlayerToast.show(context, PipWindowService.notPlayingMessage);
+      return;
+    }
+    final outcome = await PipWindowService.instance.enterPip(
+      videoWidth: player.videoWidth,
+      videoHeight: player.videoHeight,
+    );
+    if (!mounted) return;
+    switch (outcome) {
+      case PipEnterOutcome.entered:
+        break;
+      case PipEnterOutcome.unsupported:
+        PlayerToast.show(context, PipWindowService.unsupportedMessage);
+      case PipEnterOutcome.permissionDenied:
+        await _showPipPermissionGuide();
+      case PipEnterOutcome.failed:
+        PlayerToast.show(context, PipWindowService.failedMessage);
+    }
+  }
+
+  Future<void> _showPipPermissionGuide() async {
+    final goSettings = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text(PipWindowService.permissionGuideTitle),
+        content: const Text(PipWindowService.permissionGuideBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('去系统设置'),
+          ),
         ],
       ),
     );
+    if (goSettings == true) {
+      await PipWindowService.instance.openPermissionSettings();
+    }
   }
 
   /// 发弹幕浮钮：挂在左缘中部（播放控制浮钮删除后它回到正中）。
@@ -2614,6 +2743,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       backgroundPlay: PlayerPreferences.floatingWindow.value,
       onBackgroundPlayChanged: (value) {
         unawaited(PlayerPreferences.setFloatingWindow(value));
+        setState(() {});
+      },
+      pipAutoEnter: PlayerPreferences.pipAutoEnter.value,
+      onPipAutoEnterChanged: (value) {
+        unawaited(PlayerPreferences.setPipAutoEnter(value));
         setState(() {});
       },
       mutedDefault: _defaultMute,

@@ -36,6 +36,8 @@ class PlayerEmbedPageActions {
     required this.onDecoderChanged,
     required this.backgroundPlay,
     required this.onBackgroundPlayChanged,
+    this.pipAutoEnter = false,
+    this.onPipAutoEnterChanged,
     required this.mutedDefault,
     required this.onMutedDefaultChanged,
     required this.adBlockEnabled,
@@ -85,6 +87,11 @@ class PlayerEmbedPageActions {
 
   final bool backgroundPlay;
   final ValueChanged<bool> onBackgroundPlayChanged;
+
+  /// 按 Home 自动进系统画中画（默认关）。回调为空 = 当前形态没有
+  /// 这项能力，菜单不摆这一行（与其它可选项同一口径）。
+  final bool pipAutoEnter;
+  final ValueChanged<bool>? onPipAutoEnterChanged;
   final bool mutedDefault;
   final ValueChanged<bool> onMutedDefaultChanged;
   final bool adBlockEnabled;
@@ -307,6 +314,7 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
   late bool _mirrorH = widget.mirrorH;
   late bool _mirrorV = widget.mirrorV;
   late bool _backgroundPlay = widget.pageActions.backgroundPlay;
+  late bool _pipAutoEnter = widget.pageActions.pipAutoEnter;
   late bool _mutedDefault = widget.pageActions.mutedDefault;
   late bool _adBlock = widget.pageActions.adBlockEnabled;
   late bool? _danmakuEnabled = widget.danmakuEnabled;
@@ -641,6 +649,17 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
             _actions.onBackgroundPlayChanged(value);
           },
         ),
+        if (_actions.onPipAutoEnterChanged != null)
+          _switchRow(
+            key: const ValueKey('embed-menu-pip-auto-enter'),
+            icon: Icons.picture_in_picture_alt,
+            label: '按 Home 自动进画中画',
+            value: _pipAutoEnter,
+            onChanged: (value) {
+              setState(() => _pipAutoEnter = value);
+              _actions.onPipAutoEnterChanged!(value);
+            },
+          ),
         _navRow(
           key: const ValueKey('embed-menu-fallback'),
           icon: Icons.alt_route,

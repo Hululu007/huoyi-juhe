@@ -1,5 +1,6 @@
 package com.fanrenxiuxianguanyingchuan
 
+import android.content.res.Configuration
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -7,6 +8,9 @@ import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    // 系统画中画桥：插件本身是 ActivityAware，但 PiP 模式变化与
+    // onUserLeaveHint 是 Activity 方法、插件拿不到，只能在这里转发。
+    private var pipPlugin: PipPlugin? = null
     // 音量键翻页桥。Dart 侧在阅读页且开启“音量键翻页”时通过 setEnabled(true)
     // 通知原生拦截音量键，原生 dispatchKeyEvent 吃掉按键（系统音量不再变化）并通过
     // volumeKey 回调让 Dart 翻页。该方案在原生层拦截，不受 Flutter 生命周期
@@ -56,6 +60,9 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(SystemProxyPlugin())
         // bytevc2 转码验证（43 轮验证批）：设置页验证入口的四项探测通道。
         flutterEngine.plugins.add(Bytevc2VerifyPlugin())
+        // 系统画中画桥（fqapp/pip）：进窗/权限/参数同步，见 PipPlugin。
+        pipPlugin = PipPlugin()
+        flutterEngine.plugins.add(pipPlugin!!)
         // 蜘蛛引擎：Python 蜘蛛走 Chaquopy，jar 蜘蛛走 Dex 加载，JS 蜘蛛走 QuickJS。
         JarBridge.register(flutterEngine.dartExecutor.binaryMessenger, this)
         PyBridge(this).register(flutterEngine.dartExecutor.binaryMessenger)
@@ -77,6 +84,19 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipPlugin?.onPipModeChanged(isInPictureInPictureMode)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        pipPlugin?.onUserLeaveHint()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
