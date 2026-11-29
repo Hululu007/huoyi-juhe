@@ -189,6 +189,9 @@ void main() {
         ),
       );
       await settle(tester);
+      // 2026-11-30 起默认媒体库墙：本用例验文件夹网格，先切过去。
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+      await settle(tester);
       expect(find.text('电影收藏'), findsOneWidget);
       expect(find.text('某部电影.mkv'), findsOneWidget);
       expect(find.text('文件夹'), findsOneWidget);
@@ -218,6 +221,8 @@ void main() {
           ),
         ),
       );
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       await tester.tap(find.text('电影收藏'));
       await settle(tester);
@@ -257,6 +262,8 @@ void main() {
         ),
       );
       await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+      await settle(tester);
       await tester.tap(find.text('某部电影.mkv'));
       await settle(tester);
       expect(opened, hasLength(1));
@@ -289,6 +296,8 @@ void main() {
           ),
         ),
       );
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       // 全部网盘聚合：两家的片都在。
       expect(find.text('115的片.mkv'), findsOneWidget);
@@ -327,6 +336,8 @@ void main() {
           ),
         ),
       );
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       expect(coveredCode, 'ABC-123');
       final card = tester.widget<HomeMediaCard>(

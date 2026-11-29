@@ -1,0 +1,1060 @@
+/// 网盘媒体库海报墙（呈现层）：把刮削缓存里的成果本身组
+/// 成媒体库式界面——hero 大图轮播＋按归档分类分组的海报
+/// 横滑＋「最近更新」＋未识别兜底组。数据只读刮削缓存
+/// （[PanScrapeCache.allRecords]），不触发任何刮削/移动，
+/// 队列、缓存写逻辑、广告处置、网盘接口一律不在本文件。
+///
+/// 分组口径与页面文件夹视图同一套：分类判定复用
+/// [panClassify]（12 类定稿），缓存记录没存原始文件名，
+/// 识别结果由记录的稳定钥匙（identityKey）＋meta 重建
+/// （film 型把年份/季号从钥匙拆回，电视剧判定不丢）。
+library;
+
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import '../models/media_item.dart';
+import '../widgets/home/home_media_card.dart';
+import '../widgets/home/home_shelf.dart';
+import 'cloud_filename.dart';
+import 'pan_scrape_ad_disposal.dart' show panAdCollectionLabel;
+import 'pan_scrape_archive.dart';
+import 'pan_scrape_cache.dart';
+import 'pan_scrape_identify.dart';
+import 'pan_scrape_models.dart';
+
+/// 正记录但分类判不出的组 id（与负记录的「未识别」分开：
+/// 这组是刮到了、只是归不进 12 类）。
+const panMediaWallOtherGroupId = '__other';
+const panMediaWallOtherGroupLabel = '其他';
+
+/// 海报墙一条（刮削成果的呈现模型）。
+class PanMediaWallEntry {
+  const PanMediaWallEntry({
+    required this.itemKey,
+    required this.providerId,
+    required this.itemId,
+    required this.identityKey,
+    required this.categoryId,
+    required this.title,
+    required this.cover,
+    required this.backdrop,
+    required this.rating,
+    required this.year,
+    required this.atMs,
+    required this.scraped,
+    required this.isFolder,
+    this.meta,
+  });
+
+  /// 缓存条目键（网盘id|条目id），强刮与处置匹配认它。
+  final String itemKey;
+  final String providerId;
+
+  /// 条目 id（与文件夹视图 DramaSiteItem.id 同形）。
+  final String itemId;
+  final String identityKey;
+
+  /// 归档分类 id（panClassify 口径）；负记录为 unidentified。
+  final String categoryId;
+
+  /// 卡面标题：刮到的真标题优先，没刮到/没标题回落识别
+  /// 钥匙里的番号/cid/片名键（原文件名不在缓存里，这是
+  /// 兜底组能给出的最真标签，绝不编造）。
+  final String title;
+
+  /// 卡面图（竖海报优先，与页面展示副本同一口径）。
+  final String cover;
+
+  /// hero 背图（横封面优先）。
+  final String backdrop;
+
+  /// 评分原文（meta 真值）；空＝无评分，hero 不显角标。
+  final String rating;
+
+  /// 年份（发行日/年份字段前 4 位数字）；无则空、行内不显。
+  final String year;
+
+  /// 落缓存时间（排序键：最近更新/hero 都按它倒序）。
+  final int atMs;
+
+  /// 是否有刮削成果（负缓存为 false，进未识别兜底组）。
+  final bool scraped;
+
+  final bool isFolder;
+  final PanScrapedMeta? meta;
+}
+
+/// 一组横滑（分类组）。
+class PanMediaWallGroup {
+  const PanMediaWallGroup({
+    required this.id,
+    required this.label,
+    required this.entries,
+  });
+
+  final String id;
+  final String label;
+  final List<PanMediaWallEntry> entries;
+}
+
+/// 继续观看一条（来自既有播放历史：看过、没看完的网盘
+/// 条目，点开走既有打开链、播放器按历史自动续播）。
+class PanContinueWatchingEntry {
+  const PanContinueWatchingEntry({
+    required this.itemKey,
+    required this.providerId,
+    required this.itemId,
+    required this.title,
+    required this.cover,
+    required this.episodeIndex,
+    required this.positionSec,
+    required this.durationSec,
+    required this.timeMs,
+  });
+
+  final String itemKey;
+  final String providerId;
+
+  /// 条目 id（与播放历史里的 id 同形：cloud:<网盘>:<文件>）。
+  final String itemId;
+  final String title;
+  final String cover;
+
+  /// 集下标（历史里的 episode）；单片/未知为 null。
+  final int? episodeIndex;
+  final double positionSec;
+  final double durationSec;
+  final int timeMs;
+
+  double get progress =>
+      durationSec > 0 ? (positionSec / durationSec).clamp(0, 1) : 0;
+}
+
+/// 组墙结果。
+class PanMediaWallData {
+  const PanMediaWallData({
+    required this.hero,
+    required this.recent,
+    required this.groups,
+    required this.unidentified,
+    required this.ads,
+    required this.scrapedCount,
+    this.continueWatching = const [],
+  });
+
+  final List<PanMediaWallEntry> hero;
+
+  /// 继续观看（hero 之后、最近加入之前，Yumilo 三段式）。
+  final List<PanContinueWatchingEntry> continueWatching;
+  final List<PanMediaWallEntry> recent;
+  final List<PanMediaWallGroup> groups;
+
+  /// 负缓存兜底组（刮过没刮到的文件名卡）。
+  final List<PanMediaWallEntry> unidentified;
+
+  /// 广告处置虚拟集中在缓存里的对应记录（单独成组，其
+  /// 余组不露，与文件夹视图的虚拟集中同一份数据）。
+  final List<PanMediaWallEntry> ads;
+
+  /// 去重后的刮削成果条数。
+  final int scrapedCount;
+
+  bool get isEmpty =>
+      hero.isEmpty &&
+      continueWatching.isEmpty &&
+      recent.isEmpty &&
+      groups.isEmpty &&
+      unidentified.isEmpty &&
+      ads.isEmpty;
+
+  /// 换上继续观看段（组墙纯函数只管缓存，历史段由页面
+  /// 读完历史后补入，保持两边数据源分开）。
+  PanMediaWallData withContinueWatching(
+    List<PanContinueWatchingEntry> entries,
+  ) => PanMediaWallData(
+    hero: hero,
+    continueWatching: entries,
+    recent: recent,
+    groups: groups,
+    unidentified: unidentified,
+    ads: ads,
+    scrapedCount: scrapedCount,
+  );
+}
+
+/// 继续观看组装（纯函数）：播放历史快照 → 网盘条目段。
+///
+/// - 只认 id 形如 `cloud:<网盘id>:<条目>` 的记录（网盘
+///   播放走 PlayerPage 落账的 id 就是条目 id 本形），且
+///   网盘在 [providerScope] 内；
+/// - 没看完才进：位置 ≥5 秒（开头不算看过）、剩余 >5 秒
+///   （与全仓「看完」现行口径一致：剩 ≤5 秒判看完）、总
+///   长未知（duration ≤0）不进（进度条无从画）；
+/// - 按历史时间倒序，[limit] 截断；同 id 只留一条（快照
+///   本按 id 唯一，此为防御）；
+/// - 历史自带标题/封面缺时，从刮削成果按条目键借（同一
+///   条目刮到过就用刮到的真标题/封面）。
+List<PanContinueWatchingEntry> buildPanContinueWatching({
+  required List<Map<String, dynamic>> history,
+  required Set<String> providerScope,
+  Map<String, PanMediaWallEntry> scrapedByItemKey = const {},
+  int limit = 10,
+}) {
+  final seen = <String>{};
+  final entries = <PanContinueWatchingEntry>[];
+  for (final record in history) {
+    final id = record['id'];
+    if (id is! String || !id.startsWith('cloud:')) continue;
+    final rest = id.substring(6);
+    final split = rest.indexOf(':');
+    if (split <= 0) continue;
+    final providerId = rest.substring(0, split);
+    if (!providerScope.contains(providerId)) continue;
+    final position = (record['position'] as num?)?.toDouble() ?? 0;
+    final duration = (record['duration'] as num?)?.toDouble() ?? 0;
+    if (duration <= 0 || position < 5 || duration - position <= 5) continue;
+    if (!seen.add(id)) continue;
+    final itemKey = '$providerId|$id';
+    final scraped = scrapedByItemKey[itemKey];
+    final title = (record['title'] as String?) ?? '';
+    final cover = (record['cover'] as String?) ?? '';
+    final episode = record['episode'];
+    entries.add(
+      PanContinueWatchingEntry(
+        itemKey: itemKey,
+        providerId: providerId,
+        itemId: id,
+        title: title.isNotEmpty ? title : (scraped?.title ?? id),
+        cover: cover.isNotEmpty ? cover : (scraped?.cover ?? ''),
+        episodeIndex: episode is num ? episode.toInt() : null,
+        positionSec: position,
+        durationSec: duration,
+        timeMs: (record['time'] as num?)?.toInt() ?? 0,
+      ),
+    );
+  }
+  entries.sort((a, b) {
+    final byTime = b.timeMs.compareTo(a.timeMs);
+    return byTime != 0 ? byTime : a.itemKey.compareTo(b.itemKey);
+  });
+  return entries.take(limit).toList();
+}
+
+/// 由稳定钥匙重建识别结果（喂 [panClassify] 与强刮用）：
+/// 番号/cid 钥匙把钥匙本体喂回 [panIdentify]（同一套识
+/// 别规则，不另写第二份）；film 钥匙拆出归一键/年份/季
+/// 号重建 [ParsedCloudFileName]，保住电视剧判定。
+PanScrapeIdentity panIdentityFromStableKey(
+  String identityKey, {
+  PanScrapedMeta? meta,
+}) {
+  if (identityKey.startsWith('code:')) {
+    return panIdentify(identityKey.substring(5));
+  }
+  if (identityKey.startsWith('cid:')) {
+    // cid 钥匙本身已把分型钉死：直接构造，不再喂回识别
+    // 器——裸 cid 串（如 ssni00321）会被番号提取器抢先认
+    // 成番号，分型就串了。
+    final cid = identityKey.substring(4);
+    return PanScrapeIdentity(
+      kind: PanScrapeKind.cid,
+      rawName: meta?.title ?? '',
+      cid: cid,
+    );
+  }
+  if (identityKey.startsWith('film:')) {
+    final parts = identityKey.substring(5).split('|');
+    final name = parts.first;
+    final year = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : null;
+    final season = parts.length > 2 ? int.tryParse(parts[2]) : null;
+    final title = meta?.title ?? '';
+    return PanScrapeIdentity(
+      kind: PanScrapeKind.film,
+      rawName: title.isNotEmpty ? title : name,
+      parsed: ParsedCloudFileName(
+        seriesTitle: name,
+        normalizedKey: name,
+        searchTitle: name,
+        year: year,
+        season: season,
+      ),
+    );
+  }
+  return panIdentify(meta?.title ?? '');
+}
+
+/// 兜底标签：识别钥匙里能给出的最真名字（番号/cid 原样、
+/// film 取片名键）；都没有回「未识别条目」。
+String panWallFallbackTitle(String identityKey) {
+  if (identityKey.startsWith('code:')) {
+    final value = identityKey.substring(5);
+    if (value.isNotEmpty) return value;
+  }
+  if (identityKey.startsWith('cid:')) {
+    final value = identityKey.substring(4);
+    if (value.isNotEmpty) return value;
+  }
+  if (identityKey.startsWith('film:')) {
+    final name = identityKey.substring(5).split('|').first;
+    if (name.isNotEmpty) return name;
+  }
+  return '未识别条目';
+}
+
+String _yearOf(PanScrapedMeta meta) {
+  final date = meta.releaseDate;
+  if (date.length < 4) return '';
+  final head = date.substring(0, 4);
+  return int.tryParse(head) != null ? head : '';
+}
+
+/// 组墙（纯函数）：缓存记录 → 海报墙数据。
+///
+/// - [providerScope]：在范围内的网盘 id 集合（选中单盘＝
+///   只它，全部网盘＝全部已登录盘）；范围外记录不进墙；
+/// - [virtualDisposedKeys]：广告处置虚拟集中条目键——命
+///   中的记录只进广告组，不进任何其他组；
+/// - 其余记录按 identityKey 去重（同作品多文件只留落缓
+///   存最新的一条，播放/强刮走那条），钥匙为空按条目键
+///   各自成条；
+/// - 正记录按 panClassify 分组（组序照 12 类定稿序），
+///   判未识别的正记录落「其他」组；负记录进未识别组；
+/// - hero／最近更新按 atMs 倒序；组内同一口径倒序。
+PanMediaWallData buildPanMediaWall({
+  required Map<String, PanScrapeCacheRecord> records,
+  required Set<String> providerScope,
+  Set<String> virtualDisposedKeys = const {},
+  bool preferVerticalPoster = true,
+  int heroLimit = 8,
+  int recentLimit = 12,
+}) {
+  PanMediaWallEntry toEntry(
+    String itemKey,
+    String providerId,
+    String itemId,
+    PanScrapeCacheRecord record,
+    String categoryId,
+  ) {
+    final meta = record.meta;
+    return PanMediaWallEntry(
+      itemKey: itemKey,
+      providerId: providerId,
+      itemId: itemId,
+      identityKey: record.identityKey,
+      categoryId: categoryId,
+      title: meta != null && meta.title.isNotEmpty
+          ? meta.title
+          : panWallFallbackTitle(record.identityKey),
+      cover: meta?.displayCover(preferVertical: preferVerticalPoster) ?? '',
+      backdrop: meta == null
+          ? ''
+          : (meta.cover.isNotEmpty ? meta.cover : meta.poster),
+      rating: meta?.rating ?? '',
+      year: meta == null ? '' : _yearOf(meta),
+      atMs: record.atMs,
+      scraped: meta != null,
+      isFolder: itemId.startsWith('folder:'),
+      meta: meta,
+    );
+  }
+
+  final ads = <PanMediaWallEntry>[];
+  final deduped = <String, (String, PanScrapeCacheRecord)>{};
+  // 键排序后处理：去重同分时结果稳定，不随 Map 迭代序漂。
+  final itemKeys = records.keys.toList()..sort();
+  for (final itemKey in itemKeys) {
+    final record = records[itemKey]!;
+    final split = itemKey.indexOf('|');
+    if (split <= 0) continue;
+    final providerId = itemKey.substring(0, split);
+    if (!providerScope.contains(providerId)) continue;
+    final itemId = itemKey.substring(split + 1);
+    if (virtualDisposedKeys.contains(itemKey)) {
+      ads.add(
+        toEntry(
+          itemKey,
+          providerId,
+          itemId,
+          record,
+          record.meta == null
+              ? 'unidentified'
+              : panClassify(
+                  panIdentityFromStableKey(record.identityKey, meta: record.meta),
+                  record.meta,
+                ),
+        ),
+      );
+      continue;
+    }
+    final dedupeKey = record.identityKey.isNotEmpty
+        ? 'id:${record.identityKey}'
+        : 'item:$itemKey';
+    final previous = deduped[dedupeKey];
+    if (previous == null || record.atMs >= previous.$2.atMs) {
+      deduped[dedupeKey] = (itemKey, record);
+    }
+  }
+
+  final positives = <PanMediaWallEntry>[];
+  final negatives = <PanMediaWallEntry>[];
+  for (final (itemKey, record) in deduped.values) {
+    final split = itemKey.indexOf('|');
+    final providerId = itemKey.substring(0, split);
+    final itemId = itemKey.substring(split + 1);
+    if (record.meta == null) {
+      negatives.add(toEntry(itemKey, providerId, itemId, record, 'unidentified'));
+      continue;
+    }
+    var categoryId = panClassify(
+      panIdentityFromStableKey(record.identityKey, meta: record.meta),
+      record.meta,
+    );
+    if (categoryId == 'unidentified') categoryId = panMediaWallOtherGroupId;
+    positives.add(toEntry(itemKey, providerId, itemId, record, categoryId));
+  }
+
+  int byRecent(PanMediaWallEntry a, PanMediaWallEntry b) {
+    final byTime = b.atMs.compareTo(a.atMs);
+    return byTime != 0 ? byTime : a.itemKey.compareTo(b.itemKey);
+  }
+
+  positives.sort(byRecent);
+  negatives.sort(byRecent);
+  ads.sort(byRecent);
+
+  final hero = [
+    for (final entry in positives)
+      if (entry.backdrop.isNotEmpty || entry.cover.isNotEmpty) entry,
+  ].take(heroLimit).toList();
+  final recent = positives.take(recentLimit).toList();
+
+  final groups = <PanMediaWallGroup>[];
+  for (final category in panScrapeCategories) {
+    if (category.id == 'unidentified') continue;
+    final entries = [
+      for (final entry in positives)
+        if (entry.categoryId == category.id) entry,
+    ];
+    if (entries.isNotEmpty) {
+      groups.add(
+        PanMediaWallGroup(
+          id: category.id,
+          label: category.label,
+          entries: entries,
+        ),
+      );
+    }
+  }
+  final others = [
+    for (final entry in positives)
+      if (entry.categoryId == panMediaWallOtherGroupId) entry,
+  ];
+  if (others.isNotEmpty) {
+    groups.add(
+      PanMediaWallGroup(
+        id: panMediaWallOtherGroupId,
+        label: panMediaWallOtherGroupLabel,
+        entries: others,
+      ),
+    );
+  }
+
+  return PanMediaWallData(
+    hero: hero,
+    recent: recent,
+    groups: groups,
+    unidentified: negatives,
+    ads: ads,
+    scrapedCount: positives.length,
+  );
+}
+
+/// 墙内分类名（「其他」组走本组文案，其余走 12 类定稿名）。
+String panWallCategoryLabel(String categoryId) =>
+    categoryId == panMediaWallOtherGroupId
+    ? panMediaWallOtherGroupLabel
+    : panCategoryLabel(categoryId);
+
+/// 卡下副题（与文件夹视图同一口径：年份 · 首位女优 · 评分）。
+String? panWallSubtitle(PanMediaWallEntry entry) {
+  final meta = entry.meta;
+  if (meta == null) return null;
+  final parts = <String>[
+    if (entry.year.isNotEmpty) entry.year,
+    if (meta.actresses.isNotEmpty) meta.actresses.first,
+    if (meta.rating.isNotEmpty) '评分 ${meta.rating}',
+  ];
+  return parts.isEmpty ? null : parts.join(' · ');
+}
+
+// ---------------------------------------------------------------------------
+// 视图
+// ---------------------------------------------------------------------------
+
+typedef PanMediaWallTap = void Function(PanMediaWallEntry entry);
+typedef PanMediaWallSeeAll = void Function(String categoryId);
+typedef PanContinueTap = void Function(PanContinueWatchingEntry entry);
+
+class PanMediaWallView extends StatelessWidget {
+  const PanMediaWallView({
+    super.key,
+    required this.data,
+    required this.onTapEntry,
+    required this.onLongPressEntry,
+    this.onSeeAllGroup,
+    this.onTapContinue,
+    this.providerNameOf,
+  });
+
+  final PanMediaWallData data;
+  final PanMediaWallTap onTapEntry;
+  final PanMediaWallTap onLongPressEntry;
+
+  /// 组头「全部 ›」：参数是该组对应的文件夹视图分类 id
+  /// （最近加入传空串＝不筛选）。
+  final PanMediaWallSeeAll? onSeeAllGroup;
+
+  /// 继续观看卡点击（缺省时该段只展示不可点，页面应传入）。
+  final PanContinueTap? onTapContinue;
+
+  /// 网盘 id → 显示名（多盘同墙时卡面标注来源盘用）。
+  final String Function(String providerId)? providerNameOf;
+
+  /// 墙里是否跨多个网盘（全部网盘聚合时卡面带来源标注）。
+  bool get _multiProvider {
+    final providers = <String>{
+      for (final e in data.hero) e.providerId,
+      for (final e in data.recent) e.providerId,
+      for (final g in data.groups)
+        for (final e in g.entries) e.providerId,
+      for (final e in data.unidentified) e.providerId,
+      for (final e in data.ads) e.providerId,
+    };
+    return providers.length > 1;
+  }
+
+  String? _subtitle(BuildContext context, PanMediaWallEntry entry) {
+    final base = panWallSubtitle(entry);
+    if (_multiProvider && providerNameOf != null) {
+      final name = providerNameOf!(entry.providerId);
+      return base == null ? name : '$name · $base';
+    }
+    return base;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 段序照 Yumilo 三段式：hero → 继续观看 → 最近加入
+    // → 按库（分型）分组 → 未识别兜底 → 广告组。
+    return SingleChildScrollView(
+      key: const ValueKey('pan-media-wall'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (data.hero.isNotEmpty)
+            PanMediaHeroCarousel(entries: data.hero, onTapEntry: onTapEntry),
+          if (data.continueWatching.isNotEmpty) _continueSection(context),
+          if (data.recent.isNotEmpty)
+            _section(
+              context,
+              title: '最近加入',
+              entries: data.recent,
+              seeAllCategoryId: '',
+            ),
+          for (final group in data.groups)
+            _section(
+              context,
+              title: group.label,
+              entries: group.entries,
+              seeAllCategoryId: group.id == panMediaWallOtherGroupId
+                  ? null
+                  : group.id,
+            ),
+          if (data.unidentified.isNotEmpty)
+            _section(
+              context,
+              title: '未识别',
+              entries: data.unidentified,
+              seeAllCategoryId: 'unidentified',
+            ),
+          if (data.ads.isNotEmpty)
+            _section(
+              context,
+              title: panAdCollectionLabel,
+              entries: data.ads,
+              seeAllCategoryId: null,
+            ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+
+  /// 继续观看段：宽卡（封面＋标题＋集号＋进度条），点开
+  /// 走既有打开链、播放器按历史续播。
+  Widget _continueSection(BuildContext context) {
+    final entries = data.continueWatching;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(homeGutter, 14, homeGutter, 6),
+          child: Row(
+            children: [
+              const Text(
+                '继续观看',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${entries.length}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 118,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+            itemCount: entries.length,
+            itemBuilder: (context, index) {
+              final entry = entries[index];
+              return Padding(
+                padding: EdgeInsets.only(
+                  right: index == entries.length - 1 ? 0 : homeGridGap,
+                ),
+                child: _ContinueWatchingCard(
+                  entry: entry,
+                  onTap: onTapContinue == null
+                      ? null
+                      : () => onTapContinue!(entry),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _section(
+    BuildContext context, {
+    required String title,
+    required List<PanMediaWallEntry> entries,
+    required String? seeAllCategoryId,
+  }) {
+    const cardWidth = 104.0;
+    final scaler = MediaQuery.textScalerOf(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(homeGutter, 14, homeGutter, 6),
+          child: Row(
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${entries.length}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              if (onSeeAllGroup != null && seeAllCategoryId != null)
+                TextButton(
+                  key: ValueKey('pan-media-wall-seeall-$title'),
+                  onPressed: () => onSeeAllGroup!(seeAllCategoryId),
+                  child: const Text('全部 ›'),
+                ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: homeCardExtent(context, cardWidth, scaler),
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+            itemCount: entries.length,
+            itemBuilder: (context, index) {
+              final entry = entries[index];
+              return Padding(
+                padding: EdgeInsets.only(
+                  right: index == entries.length - 1 ? 0 : homeGridGap,
+                ),
+                // HomeMediaCard 的 coverWidth 只喂图缓存宽度、
+                // 不约束自身宽，横滑行里必须外包定宽。
+                child: SizedBox(
+                  width: cardWidth,
+                  child: GestureDetector(
+                  key: ValueKey('pan-media-wall-wrap-${entry.itemKey}'),
+                  behavior: HitTestBehavior.deferToChild,
+                  onLongPress: () => onLongPressEntry(entry),
+                  child: HomeMediaCard(
+                    key: ValueKey('pan-media-wall-card-${entry.itemKey}'),
+                    item: MediaItem(
+                      id: entry.itemId,
+                      title: entry.title,
+                      cover: entry.cover,
+                      author: '',
+                      badge: entry.isFolder ? '文件夹' : '',
+                      ep: _subtitle(context, entry) ?? '',
+                      kind: 'film',
+                    ),
+                    coverWidth: cardWidth,
+                    onTap: () => onTapEntry(entry),
+                  ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _clockText(double seconds) {
+  final total = seconds.isFinite && seconds > 0 ? seconds.round() : 0;
+  final h = total ~/ 3600;
+  final m = (total % 3600) ~/ 60;
+  final s = total % 60;
+  final mm = m.toString().padLeft(2, '0');
+  final ss = s.toString().padLeft(2, '0');
+  return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
+}
+
+/// 继续观看宽卡：16:9 封面＋播放标、标题、集号/进度行、
+/// 底部进度条。点开走页面既有打开链。
+class _ContinueWatchingCard extends StatelessWidget {
+  const _ContinueWatchingCard({required this.entry, required this.onTap});
+
+  final PanContinueWatchingEntry entry;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const width = 168.0;
+    return SizedBox(
+      width: width,
+      child: GestureDetector(
+        key: ValueKey('pan-media-continue-wrap-${entry.itemKey}'),
+        behavior: HitTestBehavior.deferToChild,
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: SizedBox(
+                width: width,
+                height: 76,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    StoryCover(
+                      item: MediaItem(
+                        id: entry.itemId,
+                        title: entry.title,
+                        cover: entry.cover,
+                        author: '',
+                        badge: '',
+                        ep: '',
+                        kind: 'film',
+                      ),
+                      cacheWidth: 336,
+                    ),
+                    const Center(
+                      child: Icon(
+                        Icons.play_circle_fill,
+                        color: Colors.white70,
+                        size: 30,
+                      ),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LinearProgressIndicator(
+                        value: entry.progress,
+                        minHeight: 3,
+                        backgroundColor: Colors.black38,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              entry.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+            ),
+            Text(
+              [
+                if (entry.episodeIndex != null)
+                  '第 ${entry.episodeIndex! + 1} 集',
+                '看到 ${_clockText(entry.positionSec)} / ${_clockText(entry.durationSec)}',
+              ].join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// hero 大图轮播：背图铺满＋底部渐变＋标题/评分/年份·分类
+/// 行＋圆点；6 秒自动翻页，用户手滑后从当前页续计时。
+/// 评分只在刮削真值非空时显角标，缺项整行可为空——不编造。
+/// 缺横版背图时降级（Yumilo 参照凡人自补）：竖封面放大
+/// 模糊垫底＋左下前景海报小卡，标题行右移让位。
+class PanMediaHeroCarousel extends StatefulWidget {
+  const PanMediaHeroCarousel({
+    super.key,
+    required this.entries,
+    required this.onTapEntry,
+  });
+
+  final List<PanMediaWallEntry> entries;
+  final PanMediaWallTap onTapEntry;
+
+  @override
+  State<PanMediaHeroCarousel> createState() => _PanMediaHeroCarouselState();
+}
+
+class _PanMediaHeroCarouselState extends State<PanMediaHeroCarousel> {
+  final _controller = PageController();
+  Timer? _timer;
+  var _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _armTimer();
+  }
+
+  @override
+  void didUpdateWidget(PanMediaHeroCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.entries.length != widget.entries.length) {
+      if (_index >= widget.entries.length) _index = 0;
+      _armTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _armTimer() {
+    _timer?.cancel();
+    if (widget.entries.length < 2) return;
+    _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (!mounted || !_controller.hasClients) return;
+      final next = (_index + 1) % widget.entries.length;
+      _controller.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeInOut,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = widget.entries;
+    if (entries.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      key: const ValueKey('pan-media-hero'),
+      height: 248,
+      child: Stack(
+        children: [
+          PageView.builder(
+            controller: _controller,
+            itemCount: entries.length,
+            onPageChanged: (index) {
+              setState(() => _index = index);
+              _armTimer();
+            },
+            itemBuilder: (context, index) {
+              final entry = entries[index];
+              final hasBackdrop = entry.backdrop.isNotEmpty;
+              final blurredFallback = !hasBackdrop && entry.cover.isNotEmpty;
+              Widget coverImage(String url, int cacheWidth) => StoryCover(
+                item: MediaItem(
+                  id: entry.itemId,
+                  title: entry.title,
+                  cover: url,
+                  author: '',
+                  badge: '',
+                  ep: '',
+                  kind: 'film',
+                ),
+                cacheWidth: cacheWidth,
+              );
+              return GestureDetector(
+                key: ValueKey('pan-media-hero-page-${entry.itemKey}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => widget.onTapEntry(entry),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (hasBackdrop)
+                      coverImage(entry.backdrop, 1080)
+                    else if (blurredFallback)
+                      ImageFiltered(
+                        imageFilter: ui.ImageFilter.blur(
+                          sigmaX: 18,
+                          sigmaY: 18,
+                        ),
+                        child: coverImage(entry.cover, 540),
+                      )
+                    else
+                      coverImage('', 1080),
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Colors.black87],
+                          stops: [0.45, 1],
+                        ),
+                      ),
+                    ),
+                    if (blurredFallback)
+                      Positioned(
+                        key: const ValueKey('pan-media-hero-poster'),
+                        left: homeGutter,
+                        bottom: 30,
+                        width: 62,
+                        child: AspectRatio(
+                          aspectRatio: 5 / 7,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: coverImage(entry.cover, 186),
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      left: blurredFallback ? homeGutter + 74 : homeGutter,
+                      right: homeGutter,
+                      bottom: 26,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            entry.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              if (entry.rating.isNotEmpty) ...[
+                                Container(
+                                  key: const ValueKey('pan-media-hero-rating'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.shade700,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '★ ${entry.rating}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  [
+                                    if (entry.year.isNotEmpty) entry.year,
+                                    panWallCategoryLabel(entry.categoryId),
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          if (entries.length > 1)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 8,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < entries.length; i++)
+                    Container(
+                      width: i == _index ? 14 : 6,
+                      height: 6,
+                      margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                      decoration: BoxDecoration(
+                        color: i == _index
+                            ? Colors.white
+                            : Colors.white38,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

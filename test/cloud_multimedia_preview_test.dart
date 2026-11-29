@@ -149,6 +149,9 @@ void main() {
       ),
     );
     await _settle(tester);
+    // 2026-11-30 起默认媒体库墙：本预览拍文件夹海报墙版式，先切过去。
+    await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+    await _settle(tester);
     expect(find.text('电影收藏'), findsOneWidget);
     await _capture(tester, 'preview_pan_multimedia_body');
   });

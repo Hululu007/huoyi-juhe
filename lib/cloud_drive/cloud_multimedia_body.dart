@@ -34,6 +34,7 @@ import 'package:flutter/material.dart';
 
 import '../models/media_item.dart';
 import '../services/drama_site_content.dart';
+import '../services/library_store.dart';
 import '../services/drama_site_play.dart';
 import '../services/source_registry.dart';
 import '../tmdb/tmdb_config.dart';
@@ -49,6 +50,7 @@ import 'pan_scrape_ad_disposal.dart';
 import 'pan_scrape_archiver.dart';
 import 'pan_scrape_auto_queue.dart';
 import 'pan_scrape_move_executor.dart';
+import 'pan_media_wall.dart';
 import 'pan_scrape_adapters_impl.dart';
 import 'pan_scrape_archive.dart';
 import 'pan_scrape_cache.dart';
@@ -164,6 +166,17 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   /// 藏、只在「广告·未识别」集合里露面。
   var _virtualDisposedKeys = const <String>{};
   String _categoryFilter = '';
+
+  /// 视图模式：true＝媒体库海报墙（默认，主体是刮削缓存
+  /// 里的成果），false＝文件夹浏览（次级入口，原样保留）。
+  var _showWall = true;
+
+  /// 海报墙数据（刮削缓存组墙结果）；null＝还没组过。
+  PanMediaWallData? _wallData;
+  var _wallLoading = false;
+
+  /// 后台队列上一帧是否在跑（由活转闲＝一轮刮完，重组墙）。
+  var _queueWasActive = false;
   final _pageCache = <String, ({List<_PanEntry> entries, String warning})>{};
   var _generation = 0;
   var _tmdbConfig = const TmdbConfig();
@@ -234,6 +247,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       unawaited(_loadScrapeSettings());
     }
     if (_drives.isNotEmpty) unawaited(_load());
+    if (_drives.isNotEmpty) unawaited(_loadWall());
     if (!_fakePipeline) unawaited(_attachAutoQueue());
   }
 
@@ -245,6 +259,8 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       if (!mounted) return;
       _autoQueue = queue;
       queue.disposalVersion.addListener(_onDisposalChanged);
+      _queueWasActive = queue.progress.value.active;
+      queue.progress.addListener(_onQueueProgress);
       await _reloadVirtualDisposed();
       queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
       if (mounted) setState(() {});
@@ -253,7 +269,20 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     }
   }
 
-  void _onDisposalChanged() => unawaited(_reloadVirtualDisposed());
+  void _onDisposalChanged() {
+    unawaited(_reloadVirtualDisposed());
+    unawaited(_loadWall());
+  }
+
+  /// 后台队列一轮刮完（进度由活转闲）后重组海报墙：新刮
+  /// 到的成果不用等用户切页就上墙。
+  void _onQueueProgress() {
+    final queue = _autoQueue;
+    if (queue == null) return;
+    final active = queue.progress.value.active;
+    if (_queueWasActive && !active) unawaited(_loadWall());
+    _queueWasActive = active;
+  }
 
   Future<void> _reloadVirtualDisposed() async {
     final queue = _autoQueue;
@@ -276,6 +305,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         _scrapeService = null;
         _archiver = null;
       });
+      unawaited(_loadWall());
       unawaited(PanScrapeAutoBootstrap.reloadSettings(loaded));
     } catch (_) {
       // 读不到就用出厂默认档，刮削是补数、不挡列表。
@@ -309,6 +339,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       _categoryFilter = '';
       _pageCache.clear();
       _entries = const [];
+      _wallData = null;
       // 登录集合变了同步给后台队列：新登录起发现轮、退出清队。
       _autoQueue?.onLoggedInProviders(entries.map(_providerIdOf).toSet());
     }
@@ -319,6 +350,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   void dispose() {
     _generation++;
     _autoQueue?.disposalVersion.removeListener(_onDisposalChanged);
+    _autoQueue?.progress.removeListener(_onQueueProgress);
     _searchController.dispose();
     super.dispose();
   }
@@ -650,6 +682,10 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     );
     if (!mounted) return;
     await _scrapeOne(_service, entry, force: false);
+    _showRescrapeResult(outcome);
+  }
+
+  void _showRescrapeResult(PanScrapeOutcome outcome) {
     final messenger = ScaffoldMessenger.of(context);
     if (outcome.meta != null && outcome.complete) {
       messenger.showSnackBar(
@@ -660,6 +696,110 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     } else {
       messenger.showSnackBar(const SnackBar(content: Text('没刮到，保持原文件名')));
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // 媒体库海报墙（默认视图）：主体是刮削缓存里的成果
+  // --------------------------------------------------------------------------
+
+  /// 读刮削缓存组墙：范围＝选中网盘（或全部已登录盘），
+  /// 虚拟集中键摘去广告组。缓存读不到时保留旧墙、不报错
+  /// （墙是呈现层，失败静默与全页补数口径一致）。
+  Future<void> _loadWall() async {
+    if (_drives.isEmpty) return;
+    if (mounted) setState(() => _wallLoading = true);
+    try {
+      final records = await _service.cache.allRecords();
+      if (!mounted) return;
+      final scope = _selectedSource.isEmpty
+          ? _drives.map(_providerIdOf).toSet()
+          : {_selectedSource};
+      var wall = buildPanMediaWall(
+        records: records,
+        providerScope: scope,
+        virtualDisposedKeys: _virtualDisposedKeys,
+        preferVerticalPoster: _scrapeSettings.preferVerticalPoster,
+      );
+      // 继续观看段：读既有播放历史（记忆播放同一份历史
+      // 盒），只取网盘条目；历史读不到就没这段，不挡墙。
+      try {
+        final history = LibraryStore.instance.historySnapshot();
+        final scrapedByItemKey = <String, PanMediaWallEntry>{
+          for (final entry in [
+            ...wall.recent,
+            for (final group in wall.groups) ...group.entries,
+            ...wall.unidentified,
+          ])
+            entry.itemKey: entry,
+        };
+        wall = wall.withContinueWatching(
+          buildPanContinueWatching(
+            history: history,
+            providerScope: scope,
+            scrapedByItemKey: scrapedByItemKey,
+          ),
+        );
+      } catch (_) {
+        // 历史盒未就绪（测试/首启）：继续观看段留空。
+      }
+      setState(() {
+        _wallData = wall;
+        _wallLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _wallLoading = false);
+    }
+  }
+
+  /// 点继续观看卡：重建条目走既有打开链，播放器打开后
+  /// 按历史自动续播（续播判定在播放侧，本页不重复实现）。
+  void _onTapContinueWatching(PanContinueWatchingEntry entry) {
+    _onTapEntry(
+      _PanEntry(
+        entry.providerId,
+        DramaSiteItem(id: entry.itemId, title: entry.title, cover: entry.cover),
+      ),
+    );
+  }
+
+  /// 点墙上卡片：按缓存条目键重建页面条目，走既有打开链
+  /// （文件进详情/播放、文件夹切文件夹视图下钻）。
+  void _onTapWallEntry(PanMediaWallEntry entry) {
+    final panEntry = _PanEntry(
+      entry.providerId,
+      DramaSiteItem(id: entry.itemId, title: entry.title, cover: entry.cover),
+    );
+    if (entry.isFolder) setState(() => _showWall = false);
+    _onTapEntry(panEntry);
+  }
+
+  /// 墙上长按强刮：身份由稳定钥匙重建（缓存里没有原始
+  /// 文件名），刮完重组墙并按既有口径报结果。
+  Future<void> _rescrapeWallEntry(PanMediaWallEntry entry) async {
+    final outcome = await _service.scrape(
+      panIdentityFromStableKey(entry.identityKey, meta: entry.meta),
+      itemKey: entry.itemKey,
+      force: true,
+    );
+    if (!mounted) return;
+    unawaited(_loadWall());
+    _showRescrapeResult(outcome);
+  }
+
+  /// 组头「全部 ›」：切文件夹视图并套对应分类筛选（筛选
+  /// chip 在当前设置下不可见时只切视图、不套筛选，免得
+  /// 筛了却没地方取消）。空串＝最近更新组，不筛选。
+  void _onWallSeeAll(String categoryId) {
+    setState(() {
+      _showWall = false;
+      if (categoryId.isEmpty) {
+        _categoryFilter = '';
+      } else if (categoryId == panAdCollectionCategoryId ||
+          _scrapeSettings.archiveViewEnabled) {
+        _categoryFilter = categoryId;
+      }
+    });
+    if (_entries.isEmpty) unawaited(_load(clearFirst: true));
   }
 
   Future<void> _openScrapeSettings() async {
@@ -677,6 +817,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     });
     unawaited(PanScrapeAutoBootstrap.reloadSettings(next));
     unawaited(_enrichAll(_entries, _generation));
+    unawaited(_loadWall());
   }
 
   // --------------------------------------------------------------------------
@@ -723,6 +864,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       _searchController.clear();
     });
     unawaited(_load(clearFirst: true));
+    unawaited(_loadWall());
   }
 
   Future<void> _openCloudLogin() async {
@@ -738,6 +880,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     // 登录/退出可能已发生：重读条目并重拉当前视图。
     _syncDrives();
     unawaited(_load(clearFirst: true, dropCache: true));
+    unawaited(_loadWall());
   }
 
   String? _subtitleFor(_PanEntry entry) {
@@ -773,10 +916,12 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
           ),
         _driveRow(),
         _searchRow(),
-        if (_scrapeSettings.archiveViewEnabled ||
-            _entries.any((e) => _virtualDisposedKeys.contains(e.key)))
+        _viewToggleRow(),
+        if (!_showWall &&
+            (_scrapeSettings.archiveViewEnabled ||
+                _entries.any((e) => _virtualDisposedKeys.contains(e.key))))
           _categoryRow(),
-        if (_drillStack.isNotEmpty) _breadcrumbRow(),
+        if (!_showWall && _drillStack.isNotEmpty) _breadcrumbRow(),
         if (_error.isNotEmpty && _entries.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -938,6 +1083,41 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     );
   }
 
+  /// 视图切换行：媒体库（默认）／文件夹。文件夹视图降为
+  /// 次级入口、默认不打开，但随时可达。
+  Widget _viewToggleRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+      child: Row(
+        children: [
+          ChoiceChip(
+            key: const ValueKey('pan-multimedia-view-wall'),
+            avatar: const Icon(Icons.grid_view, size: 16),
+            label: const Text('媒体库'),
+            selected: _showWall,
+            onSelected: (_) {
+              if (_showWall) return;
+              setState(() => _showWall = true);
+              unawaited(_loadWall());
+            },
+          ),
+          const SizedBox(width: 8),
+          ChoiceChip(
+            key: const ValueKey('pan-multimedia-view-folder'),
+            avatar: const Icon(Icons.folder_open_outlined, size: 16),
+            label: const Text('文件夹'),
+            selected: !_showWall,
+            onSelected: (_) {
+              if (!_showWall) return;
+              setState(() => _showWall = false);
+              if (_entries.isEmpty) unawaited(_load(clearFirst: true));
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _searchRow() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
@@ -954,7 +1134,12 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
                 isDense: true,
               ),
               textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _load(),
+              onSubmitted: (_) {
+                // 搜索是文件夹视图的能力：在墙上提交自动
+                // 切过去，结果与既有搜索完全一致。
+                if (_showWall) setState(() => _showWall = false);
+                unawaited(_load());
+              },
             ),
           ),
           const SizedBox(width: 8),
@@ -962,7 +1147,9 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
             key: const ValueKey('pan-multimedia-refresh'),
             icon: const Icon(Icons.refresh),
             tooltip: '刷新',
-            onPressed: () => unawaited(_load(dropCache: true)),
+            onPressed: () => _showWall
+                ? unawaited(_loadWall())
+                : unawaited(_load(dropCache: true)),
           ),
         ],
       ),
@@ -992,7 +1179,57 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     );
   }
 
-  Widget _body() {
+  Widget _body() => _showWall ? _wallBody() : _folderBody();
+
+  /// 媒体库墙：还没组过/组墙中先转圈；缓存里一点成果都
+  /// 没有时给空态（后台在刮会自动上墙，也可先去文件夹）。
+  Widget _wallBody() {
+    final data = _wallData;
+    if (data == null || (_wallLoading && data.isEmpty)) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (data.isEmpty) {
+      return Center(
+        key: const ValueKey('pan-media-wall-empty'),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.movie_outlined, size: 48),
+              const SizedBox(height: 12),
+              const Text('还没有刮削成果', style: TextStyle(fontSize: 16)),
+              const SizedBox(height: 8),
+              const Text(
+                '后台刮到的影片会自动出现在这里，按电影、剧集、'
+                '女优作品分组摆成海报墙；等不及也可以先去文件夹里看',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const ValueKey('pan-media-wall-open-folder'),
+                onPressed: () {
+                  setState(() => _showWall = false);
+                  if (_entries.isEmpty) unawaited(_load(clearFirst: true));
+                },
+                child: const Text('打开文件夹'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return PanMediaWallView(
+      data: data,
+      onTapEntry: _onTapWallEntry,
+      onLongPressEntry: (entry) => unawaited(_rescrapeWallEntry(entry)),
+      onSeeAllGroup: _onWallSeeAll,
+      onTapContinue: _onTapContinueWatching,
+      providerNameOf: _driveName,
+    );
+  }
+
+  Widget _folderBody() {
     if (_loading && _entries.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }

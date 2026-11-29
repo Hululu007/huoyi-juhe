@@ -62,6 +62,10 @@ class PanScrapeCacheRecord {
 abstract class PanScrapeCache {
   Future<PanScrapeCacheRecord?> byItem(String itemKey);
   Future<PanScrapeCacheRecord?> byIdentity(String identityKey);
+
+  /// 全部记录快照（条目键 → 记录），只读。媒体库海报墙
+  /// 枚举刮削成果组墙用；不改任何既有读写语义。
+  Future<Map<String, PanScrapeCacheRecord>> allRecords();
   Future<void> put(String itemKey, String identityKey, PanScrapedMeta? meta);
 
   /// 给条目打归档标记（记录不存在时不动）。同一条目重复
@@ -133,6 +137,12 @@ class PanScrapePrefsCache implements PanScrapeCache {
     } catch (_) {
       // 缓存写失败不挡刮削主流程。
     }
+  }
+
+  @override
+  Future<Map<String, PanScrapeCacheRecord>> allRecords() async {
+    await _ensureLoaded();
+    return Map.unmodifiable(_items!);
   }
 
   @override
@@ -209,6 +219,10 @@ class PanScrapeMemoryCache implements PanScrapeCache {
   final int Function() _nowMs;
   final _items = <String, PanScrapeCacheRecord>{};
   final _identityIndex = <String, String>{};
+
+  @override
+  Future<Map<String, PanScrapeCacheRecord>> allRecords() async =>
+      Map.unmodifiable(_items);
 
   @override
   Future<PanScrapeCacheRecord?> byItem(String itemKey) async => _items[itemKey];
