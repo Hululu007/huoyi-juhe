@@ -4,24 +4,28 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'actress_drop_service.dart';
 import 'cultivation.dart';
 import 'game_data.dart';
 
 /// 一次离线结算（切走 / 切后台 / 关掉重开后回来按离开时长算）。
+/// 2026-11-29 燃料更换后离线只结两样：挂机元宝 + 离线期间
+/// 自动战斗的击杀掉落（爆到的演员数，见 drops）；离线修为
+/// 结算已退场（修为只来自爆女优入库）。
 class OfflineReward {
   /// 离开时长（秒，已按 [gameOfflineCapHours] 封顶）。
   final int seconds;
 
-  /// 结算修为。
-  final int xp;
-
   /// 结算元宝。
   final int yuanbao;
 
+  /// 离线期间爆到并自动入库的演员数。
+  final int drops;
+
   const OfflineReward({
     required this.seconds,
-    required this.xp,
     required this.yuanbao,
+    this.drops = 0,
   });
 }
 
@@ -43,11 +47,9 @@ class EquipSynthesizeResult {
   });
 }
 
-/// 一次击杀结算。
+/// 一次击杀结算（2026-11-29 起击杀不再直接给修为——修为
+/// 只来自爆女优入库，见 ActressDropService 的入账口）。
 class KillResult {
-  /// 本次修为。
-  final int xp;
-
   /// 本次元宝。
   final int yuanbao;
 
@@ -55,7 +57,6 @@ class KillResult {
   final String? droppedEquipId;
 
   const KillResult({
-    required this.xp,
     required this.yuanbao,
     this.droppedEquipId,
   });
@@ -299,9 +300,6 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
   /// 最近一次强化自动分解补材料的装备名（页面用来弹提示）。
   List<String> lastAutoSalvageNames = <String>[];
 
-  /// 双倍修为符到期时间（毫秒时间戳）。
-  int doubleXpUntilMillis = 0;
-
   /// 总击杀数。
   int totalKills = 0;
 
@@ -309,19 +307,37 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
   /// [clearOfflineReward] 清掉）。
   OfflineReward? lastOfflineReward;
 
+  /// 最近一次结算爆到的演员（页面用来弹播报卡，展示后调
+  /// [clearActressDrops] 清掉）。掉落规则在
+  /// ActressDropService：小怪 0.5%、爬塔 10%、推图通关必
+  /// 掉、君王必掉绑定的那一位；爆到即自动入库。
+  List<ActressDropEntry> lastActressDrops = <ActressDropEntry>[];
+
+  void clearActressDrops() {
+    lastActressDrops = <ActressDropEntry>[];
+  }
+
+  /// 掉落结算统一入口：任何异常都吞掉——掉落永不拖垮
+  /// 战斗/挂机主结算；库没导入时服务自己回 null 暂停。
+  /// 每次结算都覆写 [lastActressDrops]（没爆到就清空），
+  /// 页面播报的永远是最近一次结算的结果，不串波。
+  Future<void> _rollActressDrop(
+    Future<ActressDropEntry?> Function() roll,
+  ) async {
+    try {
+      final entry = await roll();
+      lastActressDrops = entry == null ? <ActressDropEntry>[] : [entry];
+    } catch (_) {}
+  }
+
   Timer? _timer;
   bool _ticking = false;
   bool _observerAdded = false;
-  double _doubleXpAccum = 0;
   double _yuanbaoAccum = 0;
   int _lastPersistMillis = 0;
 
   Future<void>? _loadFuture;
   Future<void> _persistChain = Future<void>.value();
-
-  /// 双倍修为符是否生效中。
-  bool get doubleXpActive =>
-      DateTime.now().millisecondsSinceEpoch < doubleXpUntilMillis;
 
   /// 当前境界等级（复用修仙体系快照）。
   int get level => CultivationService.instance.snapshot.level;
@@ -372,6 +388,8 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _load() async {
     await CultivationService.instance.ensureInitialized();
+    // 掉落池预加载（不阻塞游戏启动；读不到库就暂停掉落）。
+    unawaited(ActressDropService.instance.ensureInitialized());
     try {
       final sp = await SharedPreferences.getInstance();
       _readFields(sp);
@@ -430,8 +448,14 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// 离线结算：按离开时长算修为与元宝（封顶 8 小时），
+  /// 离线结算：按离开时长算元宝与离线击杀掉落（封顶 8 小时），
   /// 60 秒以内不算（刚切走就回来不弹）。
+  /// 2026-11-29 燃料更换：离线修为结算退场；离线期间按自动
+  /// 战斗模拟击杀（每 [gameOfflineSecondsPerKill] 秒一只当前
+  /// 主怪），逐只走与在线同一套掉落（君王必爆绑定者、小怪
+  /// 0.5%），爆到的自动入库、回来时播报（[lastActressDrops]
+  /// 只留最近 6 位供播报卡，收藏账全量入账，修为随入库入账、
+  /// 突破弹窗照常触发）。
   Future<void> _settleOffline(int lastSeenMillis) async {
     if (lastSeenMillis <= 0) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -439,18 +463,44 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     if (elapsedSeconds < 60) return;
     final cap = gameOfflineCapHours * 3600;
     if (elapsedSeconds > cap) elapsedSeconds = cap;
-    final xp = (elapsedSeconds * cultivationXpPerSecond).floor();
     final bonus = elapsedSeconds ~/ 60 * gameIdleYuanbaoPerMinute;
-    if (xp > 0) {
-      await CultivationService.instance.addMeditationSeconds(
-        elapsedSeconds.toDouble(),
-      );
-    }
     if (bonus > 0) yuanbao += bonus;
+    var drops = 0;
+    final kills = elapsedSeconds ~/ gameOfflineSecondsPerKill;
+    if (kills > 0) {
+      totalKills += kills;
+      final monster = gameMonsters[
+          (mapChapterIndex + 1).clamp(0, gameMonsters.length - 1)];
+      final isKing = monster.kind == GameMonsterKind.antKing;
+      final collected = <ActressDropEntry>[];
+      for (var i = 0; i < kills; i++) {
+        ActressDropEntry? entry;
+        try {
+          entry = isKing
+              ? await ActressDropService.instance.rollOnBossBound()
+              : await ActressDropService.instance.rollOnKill();
+        } catch (_) {
+          break;
+        }
+        if (entry == null) {
+          // 君王路没绑定（爆完/池不可用）就停；小怪路先看池
+          // 在不在，不在也停（概率没中才继续滚）。
+          if (isKing || !ActressDropService.instance.poolLoaded) break;
+        } else {
+          collected.add(entry);
+        }
+      }
+      drops = collected.length;
+      if (collected.isNotEmpty) {
+        lastActressDrops = collected.length <= 6
+            ? collected
+            : collected.sublist(collected.length - 6);
+      }
+    }
     lastOfflineReward = OfflineReward(
       seconds: elapsedSeconds,
-      xp: xp,
       yuanbao: bonus,
+      drops: drops,
     );
     await _persist();
   }
@@ -511,21 +561,13 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 挂机 tick（App 活着时一直跑，切 tab、切影视区都不停）：
-  /// 每 5 秒按打坐速率涨修为、每分钟 +1 元宝；双倍符生效时
-  /// 额外修为先攒着，满 10 再一次落盘。
+  /// 每分钟 +1 元宝（零头先攒着，满 1 再落账）。挂机修为
+  /// （打坐速率）已随 2026-11-29 燃料更换退场——修为只来自
+  /// 战场击杀爆女优入库，tick 不再入账修为。
   Future<void> _tick() async {
     if (_ticking) return;
     _ticking = true;
     try {
-      await CultivationService.instance.addMeditationSeconds(5);
-      if (doubleXpActive) {
-        _doubleXpAccum += 5 * cultivationXpPerSecond;
-        if (_doubleXpAccum >= 10) {
-          final whole = _doubleXpAccum.floor();
-          _doubleXpAccum -= whole;
-          await CultivationService.instance.addGameXp(whole);
-        }
-      }
       _yuanbaoAccum += 5 / 60 * gameIdleYuanbaoPerMinute;
       if (_yuanbaoAccum >= 1) {
         final whole = _yuanbaoAccum.floor();
@@ -546,27 +588,26 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 把零头收益结掉（切后台前调）。
   Future<void> _flushAccum() async {
-    if (_doubleXpAccum >= 1) {
-      final whole = _doubleXpAccum.floor();
-      _doubleXpAccum = 0;
-      await CultivationService.instance.addGameXp(whole);
-    }
     if (_yuanbaoAccum >= 1) {
       yuanbao += _yuanbaoAccum.floor();
       _yuanbaoAccum = 0;
     }
   }
 
-  /// 击杀一只妖兽：修为 + 元宝，12% 几率掉一件装备
+  /// 击杀一只妖兽：元宝 + 12% 几率掉一件装备
   /// （重复掉落叠加件数，满 3 件同品质同部位自动合成高一档；
-  /// 七彩不直接掉）；双倍符时修为 ×2。
+  /// 七彩不直接掉）。击杀不再直接给修为（2026-11-29 燃料
+  /// 更换：修为只来自下面爆女优入库的入账）。
   Future<KillResult> killMonster(GameMonster monster) async {
     await ensureInitialized();
-    final mult = doubleXpActive ? 2 : 1;
-    final xp = monster.xpReward * mult;
-    await CultivationService.instance.addGameXp(xp);
     yuanbao += monster.yuanbaoReward;
     totalKills++;
+    // 爆女优男优：君王必爆绑定的那一位，小怪按 0.5% 掉。
+    await _rollActressDrop(
+      () => monster.kind == GameMonsterKind.antKing
+          ? ActressDropService.instance.rollOnBossBound()
+          : ActressDropService.instance.rollOnKill(),
+    );
     String? dropped;
     if (math.Random().nextDouble() < 0.12) {
       final pool = gameDropPoolForRealm(
@@ -580,11 +621,12 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     }
     await _persist();
     notifyListeners();
-    return KillResult(xp: xp, yuanbao: monster.yuanbaoReward, droppedEquipId: dropped);
+    return KillResult(yuanbao: monster.yuanbaoReward, droppedEquipId: dropped);
   }
 
-  /// 推图通关一章：必须按顺序打，战力与修为够了才行。
-  /// 成功返回通关奖励修为，失败返回 null。
+  /// 推图通关一章：必须按顺序打，战力与修为够了才行
+  /// （修为门槛保留——境界靠爆女优推进，见燃料更换）。
+  /// 成功返回通关奖励元宝，失败返回 null。
   Future<int?> completeChapter(int index) async {
     await ensureInitialized();
     if (index < 0 || index >= gameChapters.length) return null;
@@ -592,17 +634,18 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     final chapter = gameChapters[index];
     if (power < chapter.requiredPower) return null;
     if (totalXp < chapter.requiredRealmXp) return null;
-    final mult = doubleXpActive ? 2 : 1;
-    final xp = chapter.xpReward * mult;
-    await CultivationService.instance.addGameXp(xp);
     yuanbao += chapter.yuanbaoReward;
     mapChapterIndex = index;
     completedChapters.add(chapter.id);
     final equipId = chapter.equipRewardId;
     if (equipId != null) _addEquip(equipId);
+    // 推图通关必掉一位（队列下一位）。
+    await _rollActressDrop(
+      () => ActressDropService.instance.rollOnChapterClear(),
+    );
     await _persist();
     notifyListeners();
-    return xp;
+    return chapter.yuanbaoReward;
   }
 
   /// 完成一个养成任务（一次性）：仙法学习 / 法宝觉醒 /
@@ -616,8 +659,6 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (quest == null) return false;
     if (totalXp < quest.requiredRealmXp) return false;
-    final mult = doubleXpActive ? 2 : 1;
-    await CultivationService.instance.addGameXp(quest.xpReward * mult);
     yuanbao += quest.yuanbaoReward;
     completedTraining.add(questId);
     await _persist();
@@ -634,9 +675,6 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     if (floor < 1 || floor > floors.length) return null;
     final target = floors[floor - 1];
     if (power < target.requiredPower) return null;
-    final mult = doubleXpActive ? 2 : 1;
-    final xp = target.xpReward * mult;
-    await CultivationService.instance.addGameXp(xp);
     yuanbao += target.yuanbaoReward;
     towerFloor = floor;
     if (floor == gameTowerFloors.length) {
@@ -654,9 +692,13 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
         _addEquip(pick.id);
       }
     }
+    // 爬塔通关按精英率 10% 掉一位。
+    await _rollActressDrop(
+      () => ActressDropService.instance.rollOnKill(elite: true),
+    );
     await _persist();
     notifyListeners();
-    return KillResult(xp: xp, yuanbao: target.yuanbaoReward);
+    return KillResult(yuanbao: target.yuanbaoReward);
   }
 
   /// 乱星海狩猎：每天 3 次，每次 +20 元宝、30% 掉装备。
@@ -683,9 +725,13 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
         dropped = equip.id;
       }
     }
+    // 狩猎成功按普通率 0.5% 掉一位。
+    await _rollActressDrop(
+      () => ActressDropService.instance.rollOnKill(),
+    );
     await _persist();
     notifyListeners();
-    return KillResult(xp: 0, yuanbao: 20, droppedEquipId: dropped);
+    return KillResult(yuanbao: 20, droppedEquipId: dropped);
   }
 
   /// 今天还剩几次狩猎。
@@ -696,25 +742,6 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     }
     final count = sp.getInt(_huntCountKey) ?? 0;
     return math.max(0, gameHuntPerDay - count);
-  }
-
-  /// 掌天瓶：每天 1 次，+500 修为。
-  Future<bool> bottle() async {
-    await ensureInitialized();
-    final today = _todayString();
-    final sp = await SharedPreferences.getInstance();
-    if ((sp.getString(_bottleDateKey) ?? '') == today) return false;
-    await sp.setString(_bottleDateKey, today);
-    await CultivationService.instance.addGameXp(gameBottleXp);
-    await _persist();
-    notifyListeners();
-    return true;
-  }
-
-  /// 今天掌天瓶领过没有。
-  Future<bool> bottleClaimed() async {
-    final sp = await SharedPreferences.getInstance();
-    return (sp.getString(_bottleDateKey) ?? '') == _todayString();
   }
 
   /// 游戏节点进成人站：进站免费，不扣元宝。
@@ -835,8 +862,9 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  /// 元宝商城购买：聚气丹（+300 修为）、双倍修为符（双倍 1 小时）、
-  /// 法宝盲盒（随机一件装备）。元宝不够返回 null。
+  /// 元宝商城购买：法宝盲盒（随机一件装备）。元宝不够返回 null。
+  /// 聚气丹/双倍修为符已随 2026-11-29 燃料更换下架（修为只
+  /// 来自爆女优入库，不再有丹药/符箓入账口）。
   Future<String?> buyShop(String itemId) async {
     await ensureInitialized();
     GameShopItem? item;
@@ -847,11 +875,6 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     if (yuanbao < item.price) return null;
     yuanbao -= item.price;
     switch (itemId) {
-      case 'juqi_dan':
-        await CultivationService.instance.addGameXp(300);
-      case 'double_fu':
-        doubleXpUntilMillis =
-            DateTime.now().millisecondsSinceEpoch + 3600 * 1000;
       case 'fabao_box':
         // 法宝盲盒：随机一件非七彩装备（七彩不直接掉，只能合成
         // 或通关试炼塔 30 层得）；重复件数叠加，可合成。
@@ -1298,7 +1321,6 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
         _refineKey,
         [for (final e in refine.entries) '${e.key}=${e.value}'],
       );
-      await sp.setInt(_doubleXpUntilKey, doubleXpUntilMillis);
       await sp.setInt(_totalKillsKey, totalKills);
       await sp.setBool(_autoSynthesizeKey, autoSynthesizeEnabled);
       await sp.setBool(_autoRefineMaterialKey, autoRefineMaterialEnabled);
@@ -1349,12 +1371,11 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     lastAutoRecycleNames = <String>[];
     lastAutoRecycleYuanbao = 0;
     lastAutoSalvageNames = <String>[];
-    doubleXpUntilMillis = 0;
     totalKills = 0;
     lastOfflineReward = null;
+    lastActressDrops = <ActressDropEntry>[];
     _paidAdultFilmKeys.clear();
     _adultSpends.clear();
-    _doubleXpAccum = 0;
     _yuanbaoAccum = 0;
     try {
       final sp = await SharedPreferences.getInstance();

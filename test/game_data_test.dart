@@ -97,10 +97,10 @@ void main() {
         gameTrainingQuests.map((q) => q.id).toSet().length,
         5,
       );
-      expect(gameShopItems.length, 3);
+      expect(gameShopItems.length, 1);
       expect(
         gameShopItems.map((s) => s.id).toSet(),
-        {'juqi_dan', 'double_fu', 'fabao_box'},
+        {'fabao_box'},
       );
       for (final item in gameShopItems) {
         expect(item.price, greaterThan(0));
@@ -242,7 +242,9 @@ void main() {
       expect(gameIdleYuanbaoPerMinute, 1);
       expect(gameOfflineCapHours, 8);
       expect(gameHuntPerDay, 3);
-      expect(gameBottleXp, 500);
+      // 离线模拟击杀节奏：每 180 秒一只当前主怪（燃料更换后
+      // 离线也走掉落，掌天瓶常量已退场）。
+      expect(gameOfflineSecondsPerKill, 180);
     });
   });
 }

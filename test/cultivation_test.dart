@@ -307,7 +307,8 @@ void main() {
     });
 
     test('各境界新解锁的内容区', () {
-      expect(realmUnlockZones(1), ['漫画区']);
+      // 2026-11-29 起演员库改筑基解锁，筑基升境清单多报演员库。
+      expect(realmUnlockZones(1), ['漫画区', '演员库']);
       expect(realmUnlockZones(2), ['听书区']);
       expect(realmUnlockZones(3), ['影视区（第 2 档站）', '直播成人源']);
       expect(realmUnlockZones(4), ['影视全部分类', '称号', '影视区第 3 档站']);

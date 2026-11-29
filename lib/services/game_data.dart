@@ -1295,23 +1295,22 @@ class GameShopItem {
   });
 }
 
-/// 元宝商城：聚气丹（+300 修为）、双倍修为符（双倍 1 小时）、
-/// 法宝盲盒（随机一件装备）。
+/// 元宝商城：法宝盲盒（随机一件装备）。聚气丹（+300 修为）
+/// 与双倍修为符已随 2026-11-29 燃料更换下架——修为只来自
+/// 爆女优入库，商城不再卖修为。
 const gameShopItems = <GameShopItem>[
-  GameShopItem(id: 'juqi_dan', name: '聚气丹', price: 50, desc: '服下 +300 修为'),
-  GameShopItem(id: 'double_fu', name: '双倍修为符', price: 100, desc: '1 小时内修为双倍'),
   GameShopItem(id: 'fabao_box', name: '法宝盲盒', price: 200, desc: '随机开出一件装备'),
 ];
 
-/// 挂机收益：每秒修为（与打坐同一速率，见 [cultivationXpPerSecond]，
-/// 双倍符时 ×2）、每分钟元宝 1 个。
+/// 挂机收益：每分钟元宝 1 个（挂机修为已随燃料更换退场）。
 const gameIdleYuanbaoPerMinute = 1;
 
 /// 离线结算上限：8 小时（鸿蒙 NEXT 杀后台严，超过 8 小时只按 8 小时算）。
 const gameOfflineCapHours = 8;
 
+/// 离线模拟击杀节奏：每 180 秒算一次自动战斗击杀（当前主怪），
+/// 逐只走在线同一套掉落；8 小时封顶 = 最多 160 只。
+const gameOfflineSecondsPerKill = 180;
+
 /// 乱星海狩猎：每天 3 次，每次 +20 元宝、有几率掉装备。
 const gameHuntPerDay = 3;
-
-/// 掌天瓶：每天 1 次，+500 修为。
-const gameBottleXp = 500;

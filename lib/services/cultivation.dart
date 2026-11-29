@@ -569,21 +569,19 @@ const chapterXp = 150;
 /// 境界解锁门禁临时关闭开关（测试期间用，用户 2026-11-07 07:45 令：
 /// 境界解锁权限先关了，测试时所有站不管修为多少都显示）。
 ///
-/// - true（当前值）：门禁关闭，[adultTierUnlocked] 对全部合法档位
+/// - true：门禁关闭，[adultTierUnlocked] 对全部合法档位
 ///   （0～3 档）都返回 true，影视区（[visibleSiteIds] 经
 ///   `visibleVideoZoneSites`）与阅读区成人三分类
 ///   （`visibleFilmZoneSites`）的站全部可见；分档与解锁逻辑本身
 ///   没删，[adultTierForIndex]、[adultTierThresholds]、
 ///   [adultTierSiteIds]、[visibleSiteIds] 原样不动。
-/// - false：恢复正常，修为不到门槛的档位继续隐藏。
+/// - false（当前值）：正常门禁，修为不到门槛的档位隐藏。
+///   2026-11-29 19:47 用户钉死「有境界有突破」：分档锁保留，
+///   门槛由 popup 批按 18:19 令放低（不在本批动）。
 ///
-/// 恢复方法：只改这一处，把 true 改回 false，不用改任何页面与调用点。
-/// 首次安装建人物硬门槛、升境弹窗、修为统计、打坐、称号
-/// 都不走这个开关，一字不动。
-///
+/// 恢复方法：只改这一处初值，不用改任何页面与调用点。
 /// 注意：这里故意用顶层可写 bool 而不用 const，只为单测能验证
-/// 开/关两种状态（见 test/cultivation_gate_switch_test.dart）；
-/// 正式恢复仍只改这一处的初值。
+/// 开/关两种状态（见 test/cultivation_gate_switch_test.dart）。
 bool cultivationAdultTierGateDisabledForTesting = false;
 
 /// 解锁门槛（累计修为）：漫画 300（筑基）、听书 1000（结丹）、
@@ -592,6 +590,23 @@ const comicUnlockXp = 300;
 const audioUnlockXp = 1000;
 const videoZoneUnlockXp = 3000;
 const videoAllCategoriesUnlockXp = 8000;
+
+/// 演员库（女优库）页签门槛：筑基 300（2026-11-29 19:17 用户
+/// 令由元婴降到筑基；19:47「有境界有突破」再确认保留）。
+/// 这是演员库自己的门，与首页影视区门（videoZoneUnlockXp）
+/// 是两把锁，互不影响。修为自 2026-11-29 起改由爆女优收藏
+/// 驱动：爆到 3 人即筑基（见 actressCollectionXpPerPerson）。
+const actressLibraryUnlockXp = 300;
+
+/// 爆到一位演员入账的修为（2026-11-29 燃料更换：境界推进
+/// 改由 Boss 掉落收藏驱动——挂机打 Boss 爆女优/男优入库，
+/// 每入库 1 人 +100 修为；原修为门槛表折成收藏数门槛：
+/// 筑基 3 人、结丹 10 人、元婴 30 人、化神 80 人、炼虚
+/// 150 人、合体 300 人、大乘 600 人、渡劫 1000 人、真仙
+/// 2000 人、金仙 4000 人、太乙 8000 人、大罗 16000 人、
+/// 道祖 32000 人）。观看/阅读/收听时长与集章完结、游戏击杀
+/// 等旧燃料入账口已全部摘除（调用点删除，见各调用处）。
+const actressCollectionXpPerPerson = 100;
 
 /// 成人站档位解锁门槛（累计修为）：2026-11-29 用户令整体放低
 /// 一级——第 1 档初始境界（炼气，xp 0）即可见、第 2 档元婴 3000、
@@ -859,15 +874,16 @@ List<int> crossedRealmIndexes(int oldXp, int newXp) {
   return out;
 }
 
-/// 某境界新解锁的内容区（供升境弹窗列出）：筑基→漫画、结丹→听书、
-/// 元婴→影视区 + 直播成人源 + 第 2 档站、化神→影视全部分类 + 称号 +
-/// 第 3 档站、炼虚→第 4 档站（全部开完）；第 1 档站在初始境界
-/// （炼气）即开、无升境时刻，不在此列；其余境界无新区，返回空。
+/// 某境界新解锁的内容区（供升境弹窗列出）：筑基→漫画 + 演员库、
+/// 结丹→听书、元婴→影视区（第 2 档站）+ 直播成人源、化神→影视
+/// 全部分类 + 称号 + 第 3 档站、炼虚→第 4 档站（全部开完）；
+/// 第 1 档站在初始境界（炼气）即开、无升境时刻，不在此列；
+/// 其余境界无新区，返回空。
 /// （档位随 2026-11-29 放低一级：原元婴→第 1 档、化神→第 2 档、
-/// 炼虚→第 3 档、合体→第 4 档。）
+/// 炼虚→第 3 档、合体→第 4 档；演员库随游戏爆女优批并入筑基。）
 List<String> realmUnlockZones(int realmIndex) {
   return switch (cultivationRealms[realmIndex].name) {
-    '筑基期' => ['漫画区'],
+    '筑基期' => ['漫画区', '演员库'],
     '结丹期' => ['听书区'],
     '元婴期' => ['影视区（第 2 档站）', '直播成人源'],
     '化神期' => ['影视全部分类', '称号', '影视区第 3 档站'],
@@ -1196,6 +1212,18 @@ class CultivationSnapshot {
   /// 影视全部分类与称号是否已解锁（化神 8000）。
   bool get unlockedVideoAllCategories => totalXp >= videoAllCategoriesUnlockXp;
 
+  /// 演员库是否已解锁（筑基 300，演员库自己的门）。
+  bool get unlockedActressLibrary => totalXp >= actressLibraryUnlockXp;
+
+  /// 到演员库解锁还差多少修为；已解锁为 0。
+  int get xpToActressLibrary => totalXp >= actressLibraryUnlockXp
+      ? 0
+      : actressLibraryUnlockXp - totalXp;
+
+  /// 到演员库解锁约还差多少集短剧（1 集 +300 修为，向上取整）。
+  int get episodesToActressLibrary =>
+      (xpToActressLibrary + dramaEpisodeXp - 1) ~/ dramaEpisodeXp;
+
   /// 到影视区解锁还差多少修为；已解锁为 0。
   int get xpToVideoZone =>
       totalXp >= videoZoneUnlockXp ? 0 : videoZoneUnlockXp - totalXp;
@@ -1500,13 +1528,28 @@ class CultivationService {
     await _persist();
   }
 
-  /// 游戏直接加修为（击杀、推图、爬塔、商城丹药用）：
-  /// 修为直接加到完结奖励里并落盘；<= 0 不加。
+  /// 游戏直接加修为（旧燃料口：击杀、推图、爬塔、商城丹药用）。
+  /// 2026-11-29 燃料更换后调用点已全部摘除，本方法留档休眠；
+  /// 境界推进的唯一入账口是 [addActressCollected]。
   Future<void> addGameXp(int xp) async {
     if (xp <= 0) return;
     await _ensureLoaded();
     snapshotNotifier.value = snapshot.copyWith(
       bonusXp: snapshot.bonusXp + xp,
+    );
+    await _persist();
+  }
+
+  /// 爆到一位演员自动入库时入账修为（2026-11-29 新燃料口，
+  /// 境界推进的唯一来源）：每入库 1 人
+  /// +[actressCollectionXpPerPerson] 修为，走完结奖励通道
+  /// 落盘并通知（升境弹窗照常由快照变化触发）。掉落服务在
+  /// 一位新人真正记进收藏集时调一次——收藏永不重复，所以
+  /// 同一人绝不重复入账。
+  Future<void> addActressCollected() async {
+    await _ensureLoaded();
+    snapshotNotifier.value = snapshot.copyWith(
+      bonusXp: snapshot.bonusXp + actressCollectionXpPerPerson,
     );
     await _persist();
   }

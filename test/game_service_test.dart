@@ -24,13 +24,14 @@ void main() {
   });
 
   group('游戏服务', () {
-    test('击杀给修为和元宝、计杀数、落盘', () async {
+    test('击杀给元宝、计杀数、落盘；不再直接给修为（燃料更换）', () async {
       final monster = gameMonsters.first;
       final xpBefore = service.totalXp;
       final result = await service.killMonster(monster);
-      expect(result.xp, monster.xpReward);
       expect(result.yuanbao, monster.yuanbaoReward);
-      expect(service.totalXp, xpBefore + monster.xpReward);
+      // 击杀本身不涨修为：修为只来自爆女优入库（本测试环境
+      // 无女优库，掉落暂停，修为不动）。
+      expect(service.totalXp, xpBefore);
       expect(service.yuanbao, monster.yuanbaoReward);
       expect(service.totalKills, 1);
       final sp = await SharedPreferences.getInstance();
@@ -44,8 +45,8 @@ void main() {
       expect(await service.completeChapter(0), isNull);
       service.ownedEquip['jin_guang_jian'] = 1;
       expect(await service.equip('jin_guang_jian'), isTrue);
-      final xp = await service.completeChapter(0);
-      expect(xp, 100);
+      final yuanbao = await service.completeChapter(0);
+      expect(yuanbao, 10);
       expect(service.mapChapterIndex, 0);
       expect(service.yuanbao, 10);
       expect(service.ownsEquip('jin_guang_jian'), isTrue);
@@ -62,7 +63,7 @@ void main() {
         service.ownedEquip[id] = 1;
         expect(await service.equip(id), isTrue);
       }
-      expect(await service.completeChapter(1), 200);
+      expect(await service.completeChapter(1), 15);
     });
 
     test('爬塔按顺序打：第 1 层要配装，第 2 层跳层过不了', () async {
@@ -76,7 +77,7 @@ void main() {
       }
       final result = await service.challengeTower(1);
       expect(result, isNotNull);
-      expect(result!.xp, 80);
+      expect(result!.yuanbao, 2);
       expect(service.towerFloor, 1);
       expect(await service.challengeTower(1), isNull);
     });
@@ -93,16 +94,18 @@ void main() {
       expect(service.yuanbao, 0);
     });
 
-    test('商城：聚气丹扣 50 元宝加 300 修为，元宝不够/无此物买不了', () async {
+    test('商城：修为丹药/符箓已下架，法宝盲盒扣 200 元宝开装备', () async {
       expect(await service.buyShop('no_such_item'), isNull);
-      service.yuanbao = 10;
-      expect(await service.buyShop('juqi_dan'), isNull);
-      expect(service.yuanbao, 10);
       service.yuanbao = 100;
-      final xpBefore = service.totalXp;
-      expect(await service.buyShop('juqi_dan'), isNotNull);
-      expect(service.yuanbao, 50);
-      expect(service.totalXp, xpBefore + 300);
+      // 聚气丹/双倍修为符随 2026-11-29 燃料更换下架，有钱也买不了。
+      expect(await service.buyShop('juqi_dan'), isNull);
+      expect(await service.buyShop('double_fu'), isNull);
+      expect(service.yuanbao, 100);
+      // 法宝盲盒 200 元宝，钱不够买不了。
+      expect(await service.buyShop('fabao_box'), isNull);
+      service.yuanbao = 200;
+      expect(await service.buyShop('fabao_box'), isNotNull);
+      expect(service.yuanbao, 0);
     });
 
     test('装备：穿上加战力、脱下还原；强化每级 +12% 费用递增、满 5 级', () async {
@@ -247,16 +250,13 @@ void main() {
       expect(service.yuanbao, 50);
     });
 
-    test('狩猎每天 3 次、掌天瓶每天 1 次', () async {
+    test('狩猎每天 3 次', () async {
       expect(await service.huntsLeft(), 3);
       expect(await service.hunt(), isNotNull);
       expect(await service.hunt(), isNotNull);
       expect(await service.hunt(), isNotNull);
       expect(await service.hunt(), isNull);
       expect(await service.huntsLeft(), 0);
-      expect(await service.bottle(), isTrue);
-      expect(await service.bottle(), isFalse);
-      expect(await service.bottleClaimed(), isTrue);
     });
 
     test('resetForTest 清干净', () async {

@@ -2404,15 +2404,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
         unawaited(_persistProgress());
-        // 看完 1 集短剧 +300 修为（只记短剧；详情页的影视不走这条，
-        // 它的时长已在 _persistProgress 里按 video 记）。
-        if (widget.cultivationCategory == CultivationCategory.drama) {
-          unawaited(
-            CultivationService.instance
-                .addDramaEpisodeCompleted()
-                .catchError((Object _) {}),
-          );
-        }
+        // 修为记账已随 2026-11-29 燃料更换摘除：看完短剧不再
+        // 加修为，修为只来自游戏爆女优入库。
         // 定时停止（集数档/分钟档到期）：本集播完即停，不再自动进下一集。
         // 放在 `_paging` 分支之前：切集手势拖住时也不能把到期的定时带过去。
         if (_sleepTimer.episodeEnded()) {
@@ -2486,16 +2479,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final seconds =
         _watchTime.elapsedMicroseconds / Duration.microsecondsPerSecond;
     _watchTime.reset();
-    // 修为记账：真实观看时长 1 分钟 = 1 修为（服务里 ×1.8 后 0.5/秒）。
-    // _watchTime 每次结算后清零，只记新增时长，不重复记；记账失败
-    // （如读盘失败）不影响进度保存。
-    if (seconds > 0) {
-      unawaited(
-        CultivationService.instance
-            .addSeconds(widget.cultivationCategory, seconds)
-            .catchError((Object _) {}),
-      );
-    }
+    // 观看时长只记进历史进度；修为记账已随 2026-11-29 燃料
+    // 更换摘除（修为只来自游戏爆女优入库）。
     return _history.save(history, watchedSeconds: seconds);
   }
 

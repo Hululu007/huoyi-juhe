@@ -35,6 +35,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../services/actress_drop_service.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_db_manage_page.dart';
 import 'actress_db_source.dart';
@@ -64,10 +65,12 @@ import 'actress_site_bridge.dart';
 import 'actress_work_detail_page.dart';
 
 /// 本地源一级页签（2026-11-29 MissAV 合并批搬入后）：最新
-/// （作品流，二级条是 MissAV 分类框架）/ 排行榜 / 演员。
-/// 原「标签」页签按用户令撤除（独立标签入口整维删除；详
-/// 情页标签片与按标签下钻不动，与火蚁同口径）。
-const _localTabs = ['最新', '排行榜', '演员'];
+/// （作品流，二级条是 MissAV 分类框架）/ 排行榜 / 演员 /
+/// 收藏。原「标签」页签按用户令撤除（独立标签入口整维删除；
+/// 详情页标签片与按标签下钻不动，与火蚁同口径）。「收藏」
+/// 随游戏爆女优批加在末尾（下标 3）——只显游戏里爆到自动
+/// 入库的人，数据走 ActressDropService，不走本地库列表 op。
+const _localTabs = ['最新', '排行榜', '演员', '收藏'];
 
 /// 磁力三态徽标配色（照魔蚁口径）：网盘可播绿 / 离线中橙 /
 /// 未下载灰。
@@ -324,6 +327,8 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     // 取数）：默认分类是时间轴类、不靠映射，作品首屏不等它。
     unawaited(_loadMissavMapping());
     unawaited(_refreshFallbackFlag());
+    // 收藏页签数据预热（游戏爆演员的收藏集与掉落池）。
+    unawaited(ActressDropService.instance.ensureInitialized());
     final searchQuery = widget.initialSearchQuery?.trim() ?? '';
     if (searchQuery.isNotEmpty) {
       _searchController.text = searchQuery;
@@ -854,7 +859,16 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       _worksActress = null;
       _worksTag = null;
       _magnetCategory = null;
+      if (tab == 3) {
+        // 收藏页签不走库列表加载，清掉别的页签遗留的加载态。
+        _localLoading = false;
+        _localError = null;
+      }
     });
+    if (tab == 3) {
+      unawaited(ActressDropService.instance.ensureInitialized());
+      return;
+    }
     unawaited(_loadLocal(reset: true));
   }
 
@@ -872,6 +886,8 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
       _worksActress = null;
       _worksTag = null;
     });
+    // 收藏页签返回不走库列表加载（收藏体自己听服务刷新）。
+    if (_localTab == 3) return;
     unawaited(_loadLocal(reset: true));
   }
 
@@ -1768,7 +1784,131 @@ class _ActressLibraryNativePageState extends State<ActressLibraryNativePage> {
     );
   }
 
+  /// 收藏页签体：只显示游戏里爆到自动入库的人（没爆到的不
+  /// 出现在这里；全库浏览在「演员」页签、不受影响）。最新
+  /// 爆的在前；点卡走既有作品下钻。数据听 ActressDropService
+  /// 刷新，不走 _loadLocal。
+  Widget _collectionBody() {
+    final service = ActressDropService.instance;
+    return AnimatedBuilder(
+      animation: service,
+      builder: (context, _) {
+        final entries = service.collectedEntries;
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Row(
+                children: [
+                  const Text(
+                    '游戏爆到的演员',
+                    style: TextStyle(
+                      color: Neon.text,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    service.progressLabel,
+                    style: const TextStyle(
+                      color: Neon.textDim,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: entries.isEmpty
+                  ? _stateArea(
+                      message: service.poolLoaded
+                          ? '还没爆到演员——去游戏里打怪、推图、爬塔，爆到自动入库'
+                          : '女优库未导入，导入后打怪就能爆演员',
+                      retryLabel: '刷新',
+                      onRetry: () => unawaited(service.reloadPool()),
+                    )
+                  : GridView.builder(
+                      key: const ValueKey('native-actress-collection-grid'),
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
+                      itemCount: entries.length,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 10,
+                            childAspectRatio: 0.78,
+                          ),
+                      itemBuilder: (context, index) {
+                        final entry = entries[index];
+                        return InkWell(
+                          key: ValueKey(
+                            'native-collection-${entry.name}',
+                          ),
+                          onTap: () => _openWorks(actress: entry.name),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 10,
+                              horizontal: 6,
+                            ),
+                            decoration: actressNeonCardDecoration(
+                              radius: 10,
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 52,
+                                  height: 52,
+                                  child: ClipOval(
+                                    child: ActressAvatar(
+                                      name: entry.name,
+                                      avatarUrl:
+                                          ActressDropService
+                                              .collectedImageUrl(entry),
+                                      avatarFetcher: _avatarFetcher,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  entry.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Neon.text,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  entry.workCount >= 0
+                                      ? '作品 ${entry.workCount} 部'
+                                      : '已入库',
+                                  style: const TextStyle(
+                                    color: Neon.textDim,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _localBody() {
+    if (_localTab == 3 && !_inWorks && !_inMagnet) {
+      return _collectionBody();
+    }
     if (_localLoading && !_localLoaded) {
       return const Center(child: CircularProgressIndicator(color: Neon.pink));
     }

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import '../models/media_item.dart';
-import 'cultivation.dart';
 import 'library_store.dart';
 import 'media_history_store.dart';
 
@@ -52,22 +51,8 @@ class AudioHistory {
       }
     });
     _writes[store] = write;
-    unawaited(
-      write.then((_) async {
-        if (guard.canWriteReadTime &&
-            listenedSeconds.isFinite &&
-            listenedSeconds > 0) {
-          // 修为记账：真实收听时长 1 分钟 = 1 修为（服务里 ×1.8）。
-          // 记账失败不影响收听进度保存。
-          try {
-            await CultivationService.instance.addSeconds(
-              CultivationCategory.audio,
-              listenedSeconds,
-            );
-          } catch (_) {}
-        }
-      }),
-    );
+    // 收听时长只记进收听进度；修为记账已随 2026-11-29 燃料
+    // 更换摘除（修为只来自游戏爆女优入库），此处不再入账。
     return write.whenComplete(() {
       if (identical(_writes[store], write)) _writes[store] = null;
     });

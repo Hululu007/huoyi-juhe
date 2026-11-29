@@ -4,9 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/actress_drop_service.dart';
 import '../services/cultivation.dart';
 import '../services/game_data.dart';
 import '../services/game_sound.dart';
+import 'game_boss_figure.dart';
 import 'game_hero_portrait.dart';
 import 'game_monster_art.dart';
 
@@ -293,9 +295,15 @@ class _GameBattleStageState extends State<GameBattleStage>
   /// 当前场景尺寸（build 里记下，飘字与法宝落点用）。
   Size _arenaSize = Size.zero;
 
+  /// 掉落服务变化（池读到/绑定换人）时重画 Boss 人头与名牌。
+  void _onDropServiceChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    ActressDropService.instance.addListener(_onDropServiceChanged);
     _monsterHp = widget.monster.hp;
     _heroHp = widget.heroMaxHp;
     _minions = _makeMinions();
@@ -500,6 +508,7 @@ class _GameBattleStageState extends State<GameBattleStage>
 
   @override
   void dispose() {
+    ActressDropService.instance.removeListener(_onDropServiceChanged);
     _tickTimer?.cancel();
     _bannerTimer?.cancel();
     _toastTimer?.cancel();
@@ -1531,6 +1540,12 @@ class _GameBattleStageState extends State<GameBattleStage>
   /// 两条并排不重叠。
   Widget _buildBossHpBar() {
     final monster = widget.monster;
+    // Boss 名牌显绑定者的库内登记名（图是谁、名是谁、爆谁
+    // 三者一致）——只有君王带人头与绑定，普通章节怪不顶
+    // 绑定名；没有绑定时回落怪物本名。
+    final boundName = gameMonsterArtIsBoss(monster)
+        ? gameBossDisplayName(ActressDropService.instance.bossBinding)
+        : '';
     return Positioned(
       top: _topPad + 118,
       left: 12,
@@ -1553,7 +1568,7 @@ class _GameBattleStageState extends State<GameBattleStage>
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      '${monster.name} · BOSS',
+                      '${boundName.isNotEmpty ? boundName : monster.name} · BOSS',
                       maxLines: 1,
                       style: const TextStyle(
                         color: Colors.white,
@@ -1708,11 +1723,15 @@ class _GameBattleStageState extends State<GameBattleStage>
             Opacity(
               // 剑光劈中那一下怪闪一下（平时不受击闪，见上面注释）。
               opacity: _monsterFlash ? 0.55 : 1.0,
-              child: _FighterFigure(
-                width: width,
-                height: height,
-                child: GameMonsterArt(monster: monster, width: width),
-              ),
+              // 首领是人头怪身：怪身组底图 + 绑定者人头 + 图下
+              // 名牌（GameBossFigure）；普通怪照旧用怪物图。
+              child: isBoss
+                  ? GameBossFigure(width: width)
+                  : _FighterFigure(
+                      width: width,
+                      height: height,
+                      child: GameMonsterArt(monster: monster, width: width),
+                    ),
             ),
           ],
         ),

@@ -32,7 +32,7 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
 
   bool get _actressUnlocked =>
       widget.actressUnlocked ??
-      CultivationService.instance.snapshot.unlockedVideo;
+      CultivationService.instance.snapshot.unlockedActressLibrary;
 
   @override
   void initState() {

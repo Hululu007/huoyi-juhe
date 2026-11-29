@@ -5,11 +5,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/actress_drop_service.dart';
 import '../services/cultivation.dart';
 import '../services/game_backup.dart';
 import '../services/game_data.dart';
 import '../services/game_service.dart';
 import '../services/game_sound.dart';
+import '../widgets/game_actress_drop_toast.dart';
 import '../widgets/game_battle_stage.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/game_hero_portrait.dart';
@@ -67,11 +69,31 @@ class _GamePageState extends State<GamePage> {
   Timer? _killToastTimer;
   bool _offlineBannerDismissed = false;
 
+  /// 本波爆到的演员（播报卡数据，5 秒后自动收起）。
+  List<ActressDropEntry> _dropEntries = <ActressDropEntry>[];
+  Timer? _dropToastTimer;
+
   GameService get _game => GameService.instance;
+
+  /// 结算（击杀/推图/爬塔/狩猎）后服务把爆到的人放在
+  /// lastActressDrops 里并通知——统一在这里收口弹播报卡，
+  /// 各结算入口不用逐个接。
+  void _onGameChanged() {
+    if (!mounted) return;
+    final drops = _game.lastActressDrops;
+    if (drops.isEmpty) return;
+    _game.clearActressDrops();
+    setState(() => _dropEntries = List.of(drops));
+    _dropToastTimer?.cancel();
+    _dropToastTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _dropEntries = <ActressDropEntry>[]);
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _game.addListener(_onGameChanged);
     unawaited(_game.ensureInitialized());
     unawaited(GameSoundService.instance.ensureInitialized());
     if (widget.active) {
@@ -93,7 +115,9 @@ class _GamePageState extends State<GamePage> {
 
   @override
   void dispose() {
+    _game.removeListener(_onGameChanged);
     _killToastTimer?.cancel();
+    _dropToastTimer?.cancel();
     unawaited(GameSoundService.instance.stopBgm());
     super.dispose();
   }
@@ -132,11 +156,11 @@ class _GamePageState extends State<GamePage> {
         ? ''
         : '，掉落${gameEquipmentById(result.droppedEquipId!)?.name ?? ''}';
     _showKillToast(
-      '击杀 +${result.xp}修为 +${result.yuanbao}元宝$dropped',
+      '击杀 +${result.yuanbao}元宝$dropped',
     );
   }
 
-  /// 一只小怪被打死：按这只怪自己的表结算（修为 / 元宝 /
+  /// 一只小怪被打死：按这只怪自己的表结算（元宝 /
   /// 12% 掉装备，走原来 killMonster 那套）。
   Future<void> _onMinionKilled(GameMonster monster) async {
     final result = await _game.killMonster(monster);
@@ -144,7 +168,7 @@ class _GamePageState extends State<GamePage> {
         ? ''
         : '，掉落${gameEquipmentById(result.droppedEquipId!)?.name ?? ''}';
     _showKillToast(
-      '击杀${monster.name} +${result.xp}修为 +${result.yuanbao}元宝$dropped',
+      '击杀${monster.name} +${result.yuanbao}元宝$dropped',
     );
   }
 
@@ -153,6 +177,7 @@ class _GamePageState extends State<GamePage> {
     return AnimatedBuilder(
       animation: Listenable.merge([
         _game,
+        ActressDropService.instance,
         CultivationService.instance.snapshotNotifier,
         GameSoundService.instance.musicMutedNotifier,
         GameSoundService.instance.sfxMutedNotifier,
@@ -402,7 +427,8 @@ class _GamePageState extends State<GamePage> {
                           child: Text(
                             '离线${offline.seconds ~/ 3600}小时'
                             '${(offline.seconds % 3600) ~/ 60}分：'
-                            '+${offline.xp}修为 +${offline.yuanbao}元宝',
+                            '+${offline.yuanbao}元宝'
+                            '${offline.drops > 0 ? ' · 爆到 ${offline.drops} 位演员已入库' : ''}',
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 13,
@@ -443,6 +469,41 @@ class _GamePageState extends State<GamePage> {
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
                       ),
+                    ),
+                  ),
+                ),
+              ),
+            // 爆女优男优播报卡（自动入库、无按钮、计时收起）。
+            if (_dropEntries.isNotEmpty)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 214,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: GameActressDropToast(entries: _dropEntries),
+                ),
+              ),
+            // 女优库没导入时掉落暂停的小提示（不报错、不挡操作）。
+            if (_dropEntries.isEmpty &&
+                ActressDropService.instance.initialized &&
+                !ActressDropService.instance.poolLoaded)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 214,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      '女优库未导入 · 爆演员暂停',
+                      style: TextStyle(color: Colors.white70, fontSize: 11),
                     ),
                   ),
                 ),
@@ -1041,7 +1102,7 @@ class _FunctionsSheet extends StatelessWidget {
   }
 }
 
-/// 商城：聚气丹 / 双倍修为符 / 法宝盲盒（元宝买）。
+/// 商城：法宝盲盒（元宝买；修为丹药/符箓已随燃料更换下架）。
 class _ShopSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
@@ -1364,19 +1425,18 @@ class _TasksSheetState extends State<_TasksSheet> {
                     '第${i + 1}章 ${gameChapters[i].title} · ${gameChapters[i].dungeon}',
                 subtitle:
                     '${gameChapters[i].subtitle} '
-                    '奖励 +${gameChapters[i].xpReward}修为 '
-                    '+${gameChapters[i].yuanbaoReward}元宝',
+                    '奖励 +${gameChapters[i].yuanbaoReward}元宝 · 通关必爆一位演员',
                 action: _SheetButton(
                   label: i < nextChapter
                       ? '已通关'
                       : (i == nextChapter ? '挑战' : '未到'),
                   enabled: i == nextChapter,
                   onTap: () async {
-                    final xp = await game.completeChapter(i);
+                    final yuanbao = await game.completeChapter(i);
                     if (!context.mounted) return;
                     _snack(
                       context,
-                      xp == null ? '战力或修为不够' : '通关 +$xp修为',
+                      yuanbao == null ? '战力或修为不够' : '通关 +$yuanbao元宝',
                     );
                   },
                 ),
@@ -1387,7 +1447,7 @@ class _TasksSheetState extends State<_TasksSheet> {
               _SheetRow(
                 title: quest.title,
                 subtitle:
-                    '${quest.subtitle} 奖励 +${quest.xpReward}修为 '
+                    '${quest.subtitle} 奖励 '
                     '+${quest.yuanbaoReward}元宝',
                 action: _SheetButton(
                   label: game.completedTraining.contains(quest.id)
@@ -1479,8 +1539,7 @@ class _TowerSheet extends StatelessWidget {
                       '第${floor.floor}层 · ${gameMonsterById(floor.monsterId).name}',
                   subtitle:
                       '建议战力 ${floor.requiredPower} · '
-                      '奖励 +${floor.xpReward}修为 '
-                      '+${floor.yuanbaoReward}元宝',
+                      '奖励 +${floor.yuanbaoReward}元宝',
                   action: _SheetButton(
                     label: floor.floor <= game.towerFloor
                         ? '已过'
@@ -1496,7 +1555,7 @@ class _TowerSheet extends StatelessWidget {
                         context,
                         result == null
                             ? '战力不够'
-                            : '通关 +${result.xp}修为',
+                            : '通关 +${result.yuanbao}元宝',
                       );
                     },
                   ),
@@ -1821,7 +1880,7 @@ class _EquipmentSheet extends StatelessWidget {
   }
 }
 
-/// 领取：离线收益、掌天瓶、狩猎、双倍符状态。
+/// 领取：离线收益、狩猎（掌天瓶/双倍符已随燃料更换退场）。
 class _RewardsSheet extends StatefulWidget {
   @override
   State<_RewardsSheet> createState() => _RewardsSheetState();
@@ -1843,7 +1902,8 @@ class _RewardsSheetState extends State<_RewardsSheet> {
             if (offline != null)
               _SheetRow(
                 title:
-                    '离线收益：+${offline.xp}修为 +${offline.yuanbao}元宝',
+                    '离线收益：+${offline.yuanbao}元宝'
+                    '${offline.drops > 0 ? ' · 爆到 ${offline.drops} 位演员已入库' : ''}',
                 subtitle: '离开 ${offline.seconds ~/ 60} 分钟的挂机收益',
                 action: _SheetButton(
                   label: '知道了',
@@ -1851,28 +1911,6 @@ class _RewardsSheetState extends State<_RewardsSheet> {
                   onTap: () => game.clearOfflineReward(),
                 ),
               ),
-            FutureBuilder<bool>(
-              future: game.bottleClaimed(),
-              builder: (context, snapshot) {
-                final claimed = snapshot.data ?? false;
-                return _SheetRow(
-                  title: '掌天瓶 · 每天 1 次 +500 修为',
-                  subtitle: claimed ? '今天已经领过了' : '小绿瓶今天可以凝一滴了',
-                  action: _SheetButton(
-                    label: claimed ? '已领' : '领取',
-                    enabled: !claimed,
-                    onTap: () async {
-                      final ok = await game.bottle();
-                      if (!context.mounted) return;
-                      if (ok) {
-                        setState(() {});
-                        _snack(context, '掌天瓶 +500修为');
-                      }
-                    },
-                  ),
-                );
-              },
-            ),
             FutureBuilder<int>(
               future: game.huntsLeft(),
               builder: (context, snapshot) {
@@ -1896,19 +1934,6 @@ class _RewardsSheetState extends State<_RewardsSheet> {
                   ),
                 );
               },
-            ),
-            _SheetRow(
-              title: game.doubleXpActive ? '双倍修为符：生效中' : '双倍修为符：未生效',
-              subtitle: '商城 100 元宝买，双倍 1 小时',
-              action: _SheetButton(
-                label: '去商城',
-                gold: false,
-                onTap: () async {
-                  final result = await game.buyShop('double_fu');
-                  if (!context.mounted) return;
-                  _snack(context, result ?? '元宝不够');
-                },
-              ),
             ),
           ],
         );
@@ -2362,8 +2387,8 @@ class _AnnounceSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const notices = <(String, String)>[
-      ('离线收益', '切走、切后台、关掉重开，回来都按离开时长结算修为与元宝，封顶 8 小时。'),
-      ('境界解锁', '修为到 3000 解锁影视区，到 8000 解锁全部分类与称号；成人站按修为分 4 档。'),
+      ('离线收益', '切走、切后台、关掉重开，回来都按离开时长结算元宝与离线击杀掉落（爆到的演员自动入库），封顶 8 小时。'),
+      ('境界解锁', '修为靠爆女优推进：挂机打 Boss 爆女优/男优入库，每入库 1 人 +100 修为；爆到 3 人筑基、30 人元婴、80 人化神；影视区与成人站分档照境界解锁。'),
       ('成人站扣费', '游戏节点与影视区进站都免费；点一部片子进详情页扣 20 元宝，同一部一次进入只扣一次。元宝不够不能看，去打怪爬塔做任务赚。'),
       ('全自动', '找怪、寻路、战斗、技能全自动，不用手操作；点一下战场可以亲手补一剑。'),
       ('单机', '游戏不联网、不聊天，队友与地图里的人全是机器人。'),

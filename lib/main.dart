@@ -682,11 +682,12 @@ class _RootShellState extends State<RootShell>
   bool _levelUpDialogShowing = false;
 
   /// 底部导航「演员库」tab（2026-11-24 用户令：底部导航影视改成
-  /// 演员库）：修为到元婴期（unlockedVideo）才进女优库页，否则
-  /// 显示上锁页（与原来影视区同一道门禁，见 VideoPage._lockedBody
-  /// 同款写法）；门禁只看修为快照，不动修仙体系。
+  /// 演员库）：2026-11-29 用户令演员库门降到筑基期
+  /// （unlockedActressLibrary，演员库自己的门），未到筑基显示
+  /// 上锁页；首页影视区门（unlockedVideo，元婴）是另一把锁、
+  /// 本批不动。门禁只看修为快照，不动修仙体系。
   Widget _actressLibraryTab() {
-    if (!CultivationService.instance.snapshot.unlockedVideo) {
+    if (!CultivationService.instance.snapshot.unlockedActressLibrary) {
       return _actressLockedBody();
     }
     // 入口口径（2026-11-26 15:13 用户改令）：演员库入口用照合并页
@@ -700,7 +701,7 @@ class _RootShellState extends State<RootShell>
     );
   }
 
-  /// 未到元婴期时的演员库上锁页：不露源名与站名，只写还差多少修为。
+  /// 未到筑基期时的演员库上锁页：不露源名与站名，只写还差多少修为。
   Widget _actressLockedBody() {
     final snapshot = CultivationService.instance.snapshot;
     return Center(
@@ -712,7 +713,7 @@ class _RootShellState extends State<RootShell>
             const Icon(Icons.lock_outline, size: 48, color: moyiMutedOnDark),
             const SizedBox(height: 16),
             const Text(
-              '演员库需要元婴期',
+              '演员库需要筑基期',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
@@ -721,7 +722,7 @@ class _RootShellState extends State<RootShell>
             ),
             const SizedBox(height: 8),
             Text(
-              '还差 ${snapshot.xpToVideoZone} 修为（约 ${snapshot.episodesToVideoZone} 集短剧）解锁，修为到了自动显示演员库。',
+              '还差 ${snapshot.xpToActressLibrary} 修为（约 ${snapshot.episodesToActressLibrary} 集短剧）解锁，修为到了自动显示演员库。',
               textAlign: TextAlign.center,
               style: const TextStyle(color: moyiBodyOnDark),
             ),
@@ -779,7 +780,7 @@ class _RootShellState extends State<RootShell>
     // 短剧频道在推荐（视频流）与浅色页之间切换时，悬浮 dock 和系统导航栏
     // 要跟着换肤，所以停在壳层的 build 里监听。
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
-    // 修为变化时刷新导航栏：演员库入口到元婴期才由锁变正常。
+    // 修为变化时刷新导航栏：演员库入口到筑基期才由锁变正常。
     CultivationService.instance.snapshotNotifier.addListener(
       _onCultivationChanged,
     );
@@ -1203,7 +1204,7 @@ class _RootShellState extends State<RootShell>
     // bottomNavigationBar），编辑态也随之不生效。
     final editingNav = _editingNav && _index != 0;
     final actressUnlocked =
-        CultivationService.instance.snapshot.unlockedVideo;
+        CultivationService.instance.snapshot.unlockedActressLibrary;
     final navUnselectedColor = eink
         ? Colors.black
         : (glassDark ? Colors.white.withValues(alpha: 0.65) : palette.muted);
