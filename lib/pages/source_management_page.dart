@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../actress/actress_db_manage_page.dart';
 import '../services/cultivation.dart';
 import '../services/file_text_picker.dart';
+import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
 import '../services/site_library.dart';
@@ -147,6 +148,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   /// 资产，进页时先拉一份存状态，拉不到就是空名单）。
   List<SiteLibraryRosterEntry> _roster = const [];
 
+  /// 最近一次导入/装库失败的落盘记录（2026-11-29 失败可见
+  /// 化批）：进页读、页顶展示，重启后仍在——用户截图即可
+  /// 报障，不再依赖翻日志文件。
+  ImportFailureRecord? _lastFailure;
+
   @override
   void initState() {
     super.initState();
@@ -154,6 +160,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
       try {
         _roster = await SiteLibraryService.instance.roster();
       } catch (_) {}
+      _lastFailure = await ImportFailureStore.read();
       if (mounted) setState(() => _loading = false);
     });
     unawaited(_loadLiveChannelCount());
@@ -177,6 +184,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     try {
       _roster = await SiteLibraryService.instance.roster();
     } catch (_) {}
+    _lastFailure = await ImportFailureStore.read();
     if (mounted) setState(() {});
   }
 
@@ -809,6 +817,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
             ? const Center(child: CircularProgressIndicator())
             : ListView(
                 children: [
+                  if (_lastFailure != null) _failureCard(_lastFailure!),
                   _groupTitle('内置短剧'),
                   for (final entry in builtin)
                     _builtinTile(entry),
@@ -925,6 +934,60 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   ///
   /// 卡里再包一层透明 Material：ListTile 的墨水溅画在最近的 Material
   /// 祖先上，没有这层会被外面的 DecoratedBox 底色盖住（Flutter 断言）。
+  /// 最近一次失败卡（2026-11-29 失败可见化批）：范围 + 时间
+  /// + 中文原因，重启后仍显示；原因写入时已清洗，绝不含英
+  /// 文异常原文。用户确认无碍后可手动清除。
+  Widget _failureCard(ImportFailureRecord failure) {
+    final at = failure.at;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final when =
+        '${at.year}-${two(at.month)}-${two(at.day)} '
+        '${two(at.hour)}:${two(at.minute)}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Container(
+        key: const ValueKey('last-import-failure'),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: moyiDarkCardFill,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.redAccent.withValues(alpha: .55)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '上次${failure.scopeZh}失败（$when）',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('last-import-failure-clear'),
+                  onPressed: () async {
+                    await ImportFailureStore.clear();
+                    if (mounted) setState(() => _lastFailure = null);
+                  },
+                  child: const Text('清除', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            Text(
+              failure.reasonZh,
+              style: const TextStyle(color: moyiMutedOnDark, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _rowCard(Widget child) => Container(
     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
     decoration: BoxDecoration(

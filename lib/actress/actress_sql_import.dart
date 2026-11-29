@@ -5,8 +5,11 @@ import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 
 import '../services/import_debug_log.dart';
+import '../services/import_failure_record.dart';
+import '../services/import_memory_pragmas.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_generic_db.dart';
+import 'actress_library_version.dart';
 
 /// 女优库 .sql 导入（2026-11-25 用户令）：把女优库.db 改成 .sql 后，
 /// 从演员库设置里选 .sql / .sql.gz 文件导回手机，导完直接当主库用。
@@ -305,6 +308,9 @@ class ActressSqlImporter {
       // 不触碰文件头红线的本意（红线管的是成品库文件属性，
       // 不让成品库带着 OFF/WAL 跑）；journal_mode 本次不动。
       await executor.execute('PRAGMA synchronous=OFF');
+      // 导入临时连接内存纪律（2026-11-29 批）：页缓存钉
+      // 32MB、关内存映射——峰值账见 import_memory_pragmas。
+      await applyImportMemoryPragmas(executor.execute);
       var statements = 0;
       var bytesRead = 0;
       var lastReportedBytes = 0;
@@ -454,24 +460,31 @@ class ActressSqlImporter {
         // 关连接失败不拦换库（文件改名才是关键一步）。
       }
       closedDb = true;
+      // 换库（原子化，2026-11-29 批）：现库先改名成 .bak、临
+      // 时库再改名就位——全程改名不拷贝。旧实现整份拷贝现库
+      // （950MB 级）：慢、额外占盘，拷贝途中进程被杀还会留下
+      // 半份 .bak。进程若恰好在两步改名之间被杀，现库缺失但
+      // .bak 完好，ActressDbSource.status() 会先恢复再解析。
       final liveFile = File(dbPath);
-      final bakPath = '$dbPath.bak';
+      final bakFile = File('$dbPath.bak');
       final liveExists = await liveFile.exists();
-      if (liveExists) {
-        await liveFile.copy(bakPath);
-      }
       try {
+        if (liveExists) {
+          if (await bakFile.exists()) await bakFile.delete();
+          await liveFile.rename(bakFile.path);
+        }
         await tempFile.rename(dbPath);
       } catch (e) {
-        // 改名失败：现库还在就不用动；现库没了就从备份恢复。
+        // 换库失败：现库还在就不用动；现库没了就改名恢复。
         if (!await liveFile.exists() && liveExists) {
           try {
-            await File(bakPath).copy(dbPath);
+            await bakFile.rename(dbPath);
           } catch (_) {}
         }
         return ActressSqlImportResult(
           ok: false,
-          error: '换库失败：$e（已恢复原库）',
+          error:
+              '换库失败：${sanitizeImportFailureReason('$e')}（已恢复原库）',
           needsReload: true,
         );
       }
@@ -644,6 +657,36 @@ class ActressSqlImporter {
   static bool _isAvatarColumnName(String column) =>
       _avatarColumnNames.contains(normalizeDbFieldName(column));
 
+  /// 瘦身 staged 库结构校验：四张必备表在、关键列在（分类与
+  /// 标签已并进 videos 行内列）。缺什么报什么，不许含糊到
+  /// 校验段才失败。
+  Future<void> _validateSlimStaged(SqlImportExecutor executor) async {
+    const required = <String, List<String>>{
+      'videos': ['vod_id', 'title', 'pic_url', 'category', 'tags'],
+      'actresses': ['cate_id', 'name', 'avatar'],
+      'video_actress': ['vod_id', 'cate_id'],
+      'video_play_urls': ['vod_id', 'play_url'],
+    };
+    for (final entry in required.entries) {
+      final cols = await executor.query(
+        'PRAGMA table_info(${_ident(entry.key)})',
+      );
+      if (cols.isEmpty) {
+        throw StateError('瘦身库缺表：${entry.key}，不是瘦身库');
+      }
+      final names = {for (final col in cols) '${col['name'] ?? ''}'};
+      final missing = [
+        for (final col in entry.value)
+          if (!names.contains(col)) col,
+      ];
+      if (missing.isNotEmpty) {
+        throw StateError(
+          '瘦身库 ${entry.key} 缺列：${missing.join('、')}，不是瘦身库',
+        );
+      }
+    }
+  }
+
   /// 字段不一样的 .sql 归一化（2026-11-25 用户令：不管什么字段的
   /// .sql 导入，都要能显示列表/封面/头像/播放链接、能播）：
   /// 先判标准库（四表齐且关键列在）→ 快捷通道，返回 0；
@@ -655,6 +698,17 @@ class ActressSqlImporter {
     SqlImportExecutor executor, {
     required void Function(int rows) onNormalized,
   }) async {
+    // 瘦身库闸（2026-11-29 瘦身批）：回放出的 staged 库自带
+    // schema_meta format='actress_library_slim' 时，它本身
+    // 就是瘦身标准结构——直接认、跳过下面整套归一化，绝不
+    // 许被 _normalizeToStandard 改名重建成完整库结构（导入
+    // 后工作库必须仍是瘦身结构）。结构不齐（缺必备表/列）
+    // 在这里就报缺表缺列，不放行到校验段含糊失败。
+    final metaInfo = await readActressLibraryVersion(executor.query);
+    if (isSlimActressFormat(metaInfo.format)) {
+      await _validateSlimStaged(executor);
+      return 0;
+    }
     final tableRows = await executor.query(
       "SELECT name FROM sqlite_master WHERE type='table'",
     );

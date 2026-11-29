@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../services/app_log.dart';
 import '../services/import_debug_log.dart';
+import '../services/import_failure_record.dart';
+import '../services/import_memory_pragmas.dart';
 import '../services/sql_text_stream.dart';
 import '../services/site_library.dart';
 import '../services/source_registry.dart';
@@ -108,6 +111,14 @@ abstract class ImportForegroundBridge {
   Future<void> start(String text);
   Future<void> update(String text, double fraction);
   Future<void> stop({required bool success, required String text});
+
+  /// 确认原生前台服务确实在跑（2026-11-29 后台导入修复批）：
+  /// 缺省实现给没有原生承载的平台/假件用——无从确认、也无
+  /// 需确认，回 true。MethodChannel 实现查原生侧服务自报的
+  /// 在跑标记：start 调用「没抛错」只证明命令投递出去了，
+  /// 服务到底起没起来要靠这个回执区分，否则容器把启动拒了
+  /// 也无人知道、保活只剩名义。
+  Future<bool> confirmRunning() async => true;
 }
 
 /// MethodChannel 实现＋进度节流：进度通知更新至少间隔 2 秒
@@ -135,15 +146,36 @@ class MethodChannelImportForegroundBridge implements ImportForegroundBridge {
 
   DateTime? _lastUpdateAt;
   double _lastFraction = -1;
+  bool? _lastStartDelivered;
+
+  /// 最近一次 start 的原生投递回执：true＝原生侧确认已投递
+  /// 启动命令；false＝投递抛错（多半是被容器拒了）；null＝
+  /// 还没 start 过。投递成功不等于服务已起来，最终以
+  /// [confirmRunning] 的服务自报为准。
+  bool? get lastStartDelivered => _lastStartDelivered;
 
   @override
   Future<void> start(String text) async {
     _lastUpdateAt = null;
     _lastFraction = -1;
+    _lastStartDelivered = null;
     try {
-      await _invoke('start', {'text': text});
+      final result = await _invoke('start', {'text': text});
+      _lastStartDelivered = result == true;
     } catch (_) {
       // fail-soft：通道缺失（桌面/测试/容器不支持）不挡导入。
+      _lastStartDelivered = false;
+    }
+  }
+
+  @override
+  Future<bool> confirmRunning() async {
+    try {
+      final result = await _invoke('status', const {});
+      if (result is Map) return result['running'] == true;
+      return false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -170,8 +202,9 @@ class MethodChannelImportForegroundBridge implements ImportForegroundBridge {
   }
 }
 
-/// 无操作桥（测试/桌面缺省注入用）。
-class NoopImportForegroundBridge implements ImportForegroundBridge {
+/// 无操作桥（测试/桌面缺省注入用）。extends 而非 implements：
+/// 继承基类 confirmRunning 的缺省实现（无原生承载＝无需确认）。
+class NoopImportForegroundBridge extends ImportForegroundBridge {
   @override
   Future<void> start(String text) async {}
   @override
@@ -215,6 +248,28 @@ class ImportJobService {
   /// 「导入进行中」标记文件名（应用支持目录）。
   static const markerFileName = 'import_in_progress.json';
 
+  /// 「最近一次导入终局」落盘文件名（应用支持目录）：终局
+  /// 状态此前只在内存——进程被杀/被容器回收后重启，导成功
+  /// 过没有、失败原因是什么全丢。本文件在任务落终局时写、
+  /// 启动识别时读回，管理页进页即见上次结果（跨进程接续）。
+  static const lastResultFileName = 'import_job_last_result.json';
+
+  /// 最近一次任务的前台服务确认结果：true＝原生自报在跑；
+  /// false＝轮询确认不到（容器多半没让服务起来，切后台时导
+  /// 入可能被系统暂停）；null＝尚未确认过。确认细节同步写
+  /// AppLog（tag import_job），真机出问题时能定性、不靠猜。
+  bool? foregroundConfirmed;
+
+  Future<void>? _foregroundConfirming;
+
+  /// 前台服务确认的进行中句柄（测试等待用；生产只管发起）。
+  Future<void>? get foregroundConfirmation => _foregroundConfirming;
+
+  // 进度检查点节流（写进进行中标记，供中断恢复报百分比）。
+  DateTime? _lastCheckpointAt;
+  double _lastCheckpointFraction = -1;
+  String? _markerStartedAtIso;
+
   /// 未完成提示文案（中断识别后管理页显示）。
   static const interruptedHintZh =
       '上次导入没完成（可能被系统中断），现有数据库没变，可以重新导入';
@@ -232,12 +287,25 @@ class ImportJobService {
   }) async {
     if (isRunning) return false;
     _cancelled = false;
+    _lastCheckpointAt = null;
+    _lastCheckpointFraction = -1;
+    _markerStartedAtIso = DateTime.now().toIso8601String();
+    foregroundConfirmed = null;
+    // 新任务 supersede 旧终局记录：先清掉，免得本任务中途
+    // 进程被杀后重启把上次结果误当这次的。
+    unawaited(_clearLastResult());
     state.value = ImportJobState(
       phase: ImportJobPhase.running,
       sourceName: sourceName,
     );
     await _writeMarker(sourceName);
     unawaited(_foreground.start('正在导入数据库：$sourceName'));
+    // 前台服务起没起来异步确认（回执＋轮询服务自报）：结果
+    // 存 foregroundConfirmed 并写 AppLog，全程 fail-soft、
+    // 不挡导入（见 _confirmForeground）。
+    final confirming = _confirmForeground();
+    _foregroundConfirming = confirming;
+    unawaited(confirming);
     try {
       final outcome = await runner(
         (progress) {
@@ -247,6 +315,7 @@ class ImportJobService {
             progress: progress,
             sourceName: sourceName,
           );
+          _maybeCheckpoint(progress, sourceName);
           unawaited(
             _foreground.update(
               '${progress.phaseLabel}…已处理 ${progress.statements} 条',
@@ -257,7 +326,7 @@ class ImportJobService {
         () => _cancelled,
       );
       await _clearMarker();
-      state.value = ImportJobState(
+      final terminal = ImportJobState(
         phase: outcome.ok
             ? ImportJobPhase.succeeded
             : ImportJobPhase.failed,
@@ -267,6 +336,8 @@ class ImportJobService {
         detailError: outcome.detailError,
         sourceName: sourceName,
       );
+      state.value = terminal;
+      await _persistLastResult(terminal);
       unawaited(
         _foreground.stop(
           success: outcome.ok,
@@ -280,14 +351,52 @@ class ImportJobService {
         stack: stack,
       );
       await _clearMarker();
-      state.value = ImportJobState(
+      final terminal = ImportJobState(
         phase: ImportJobPhase.failed,
         error: '导入失败：${importFailureZh(e)}',
         sourceName: sourceName,
       );
+      state.value = terminal;
+      await _persistLastResult(terminal);
       unawaited(_foreground.stop(success: false, text: '数据库导入失败'));
     }
     return true;
+  }
+
+  /// 确认原生前台服务真的在跑：start 投递后轮询服务自报
+  /// （最多 6 次、每次间隔 250ms，服务冷启动留出时间）。
+  /// 确认到记 AppLog.i；确认不到记 AppLog.w——这条警告是真
+  /// 机定性的关键痕迹：它出现就说明保活没生效、切后台导入
+  /// 会被系统暂停，与导入逻辑本身无关。全程吞错不抛。
+  Future<void> _confirmForeground() async {
+    try {
+      for (var attempt = 0; attempt < 6; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+        if (await _foreground.confirmRunning()) {
+          foregroundConfirmed = true;
+          AppLog.i('import_job', '前台服务已确认在跑（第 ${attempt + 1} 次轮询）');
+          return;
+        }
+      }
+      foregroundConfirmed = false;
+      AppLog.w(
+        'import_job',
+        '前台服务未确认启动：导入切到后台时可能被系统暂停'
+        '（投递回执=${_deliveredText()}）',
+      );
+    } catch (_) {
+      // 确认失败不反噬导入：最坏情况是少一条定性痕迹。
+    }
+  }
+
+  String _deliveredText() {
+    final bridge = _foreground;
+    if (bridge is MethodChannelImportForegroundBridge) {
+      return '${bridge.lastStartDelivered}';
+    }
+    return 'n/a';
   }
 
   /// 用户取消：只置服务持有的取消标志，各导入器在执行间隙
@@ -297,46 +406,180 @@ class ImportJobService {
   }
 
   /// 关掉结果提示（成功/失败/中断提示保留到下一次发起或
-  /// 用户关掉为止）。
+  /// 用户关掉为止）。落盘的终局记录一并清掉，免得下次启动
+  /// 又把用户已关掉的结果恢复出来。
   void dismissResult() {
     final current = state.value;
     if (current.phase == ImportJobPhase.running) return;
     state.value = const ImportJobState();
+    unawaited(_clearLastResult());
   }
 
   /// 启动识别：标记残留且无任务在跑 → 上次导入未完成。清
   /// 残留 staging（只清临时文件口径，正式库一字不动），状态
-  /// 置 interrupted。重复调用只查一次。
+  /// 置 interrupted（标记里有进度检查点时一并带回，页面能
+  /// 报「上次停在约百分之几」）。无标记时改为读终局记录：
+  /// 上次导入的成功/失败结果跨进程恢复显示。重复调用只查
+  /// 一次。
   Future<void> ensureStartupChecked() async {
     if (_startupChecked) return;
     _startupChecked = true;
     if (isRunning) return;
     try {
       final marker = await _markerFile();
-      if (!await marker.exists()) return;
-      await _cleanupStaging();
-      try {
-        await marker.delete();
-      } catch (_) {}
-      state.value = const ImportJobState(
-        phase: ImportJobPhase.interrupted,
-        error: interruptedHintZh,
-      );
+      if (await marker.exists()) {
+        final checkpoint = await _readMarkerCheckpoint(marker);
+        await _cleanupStaging();
+        try {
+          await marker.delete();
+        } catch (_) {}
+        // 中断态优先于任何旧终局记录（那是更早一次的结果）。
+        await _clearLastResult();
+        state.value = ImportJobState(
+          phase: ImportJobPhase.interrupted,
+          error: interruptedHintZh,
+          progress: checkpoint?.progress,
+          sourceName: checkpoint?.sourceName,
+        );
+        return;
+      }
+      final restored = await _readLastResult();
+      if (restored != null) state.value = restored;
     } catch (_) {
       // 识别失败不挡启动：最坏情况是少一条提示。
     }
   }
 
-  Future<void> _writeMarker(String sourceName) async {
+  /// 读进行中标记里的进度检查点（字段缺失/文件损坏回 null，
+  /// 中断识别本身不依赖它）。
+  Future<({ImportJobProgress? progress, String? sourceName})?>
+  _readMarkerCheckpoint(File marker) async {
+    try {
+      final decoded = jsonDecode(await marker.readAsString());
+      if (decoded is! Map) return null;
+      final sourceName = decoded['sourceName']?.toString();
+      final fraction = decoded['fraction'];
+      if (fraction is! num) {
+        return (progress: null, sourceName: sourceName);
+      }
+      return (
+        progress: ImportJobProgress(
+          kind: decoded['kind']?.toString() ?? '',
+          phaseLabel: decoded['phaseLabel']?.toString() ?? '正在导入',
+          statements: (decoded['statements'] as num?)?.toInt() ?? 0,
+          fraction: fraction.toDouble().clamp(0, 1),
+        ),
+        sourceName: sourceName,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeMarker(
+    String sourceName, {
+    ImportJobProgress? progress,
+  }) async {
     try {
       final marker = await _markerFile();
       await marker.parent.create(recursive: true);
       await marker.writeAsString(
         jsonEncode({
           'sourceName': sourceName,
-          'startedAt': DateTime.now().toIso8601String(),
+          'startedAt': _markerStartedAtIso ?? DateTime.now().toIso8601String(),
+          if (progress != null) ...{
+            'kind': progress.kind,
+            'phaseLabel': progress.phaseLabel,
+            'statements': progress.statements,
+            'fraction': progress.fraction,
+            'updatedAt': DateTime.now().toIso8601String(),
+          },
         }),
       );
+    } catch (_) {}
+  }
+
+  /// 进度检查点节流：首报必写，其后进度推进 ≥5% 或间隔
+  /// ≥10 秒才写一次——标记文件是小 JSON，写频封顶后对导入
+  /// 主循环无感；进程被杀后重启，中断提示能报出停在哪。
+  void _maybeCheckpoint(ImportJobProgress progress, String sourceName) {
+    final now = DateTime.now();
+    final lastAt = _lastCheckpointAt;
+    final dueByFraction =
+        (progress.fraction - _lastCheckpointFraction).abs() >= 0.05;
+    final dueByTime =
+        lastAt == null || now.difference(lastAt) >= const Duration(seconds: 10);
+    if (!dueByFraction && !dueByTime) return;
+    _lastCheckpointAt = now;
+    _lastCheckpointFraction = progress.fraction;
+    unawaited(_writeMarker(sourceName, progress: progress));
+  }
+
+  Future<File> _lastResultFile() async {
+    final dir = await _supportDirectoryProvider();
+    return File('${dir.path}/$lastResultFileName');
+  }
+
+  /// 终局落盘：只落已中文化的结论字段（与 import_failure_
+  /// record 同口径——英文异常原文不落本文件，原文在定点日
+  /// 志里）。写失败静默吞掉，不反噬导入收尾。
+  Future<void> _persistLastResult(ImportJobState terminal) async {
+    try {
+      final file = await _lastResultFile();
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        jsonEncode({
+          'phase': terminal.phase.name,
+          'message': terminal.message,
+          'error': terminal.error == null
+              ? null
+              : sanitizeImportFailureReason(terminal.error!),
+          'detailMessage': terminal.detailMessage,
+          'detailError': terminal.detailError == null
+              ? null
+              : sanitizeImportFailureReason(terminal.detailError!),
+          'sourceName': terminal.sourceName,
+          'kindLabel': terminal.kindLabel,
+          'atMs': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  /// 读回终局记录：只认 succeeded/failed 两种终局，其余
+  /// （文件缺失/损坏/阶段不对）回 null。
+  Future<ImportJobState?> _readLastResult() async {
+    try {
+      final file = await _lastResultFile();
+      if (!await file.exists()) return null;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return null;
+      final phase = switch (decoded['phase']) {
+        'succeeded' => ImportJobPhase.succeeded,
+        'failed' => ImportJobPhase.failed,
+        _ => null,
+      };
+      if (phase == null) return null;
+      String? text(String key) => decoded[key]?.toString();
+
+      return ImportJobState(
+        phase: phase,
+        message: text('message'),
+        error: text('error'),
+        detailMessage: text('detailMessage'),
+        detailError: text('detailError'),
+        sourceName: text('sourceName'),
+        kindLabel: text('kindLabel'),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _clearLastResult() async {
+    try {
+      final file = await _lastResultFile();
+      if (await file.exists()) await file.delete();
     } catch (_) {}
   }
 
@@ -584,6 +827,9 @@ class UnifiedImportDispatch {
       await SqfliteActressDatabase.instance.close();
     } catch (_) {}
     final db = await openDatabase(importedPath, singleInstance: false);
+    // 本连接只为这次磁力合并而开（用完即关）：按导入临时连
+    // 接的内存纪律走（缓存 32MB＋关映射）。
+    await applyImportMemoryPragmas(db.execute);
     if (!existed) {
       for (final ddl in _emptyTargetDdl) {
         await db.execute(ddl);

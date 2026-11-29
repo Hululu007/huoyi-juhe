@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
+import '../services/import_failure_record.dart';
 import '../services/public_folder.dart';
 import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_source.dart';
@@ -135,7 +137,7 @@ Future<ActressDbValidation> validateActressDbFile(String dbPath) async {
   } catch (e) {
     return ActressDbValidation(
       ok: false,
-      error: '这个数据库打不开：${e.toString().split('\n').first}',
+      error: '这个数据库打不开：${sanitizeImportFailureReason('$e')}',
     );
   } finally {
     try {
@@ -236,6 +238,7 @@ class ActressDbImportService {
       final name = entity.uri.pathSegments.last;
       final lower = name.toLowerCase();
       if (!lower.endsWith('.db') &&
+          !lower.endsWith('.db.gz') &&
           !lower.endsWith('.sql') &&
           !lower.endsWith('.sql.gz')) {
         continue;
@@ -259,13 +262,53 @@ class ActressDbImportService {
     bool Function()? isCancelled,
     String? sourceName,
   }) async {
+    final outcome = await _importLocalFile(
+      localPath: localPath,
+      closeDatabase: closeDatabase,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+      sourceName: sourceName,
+    );
+    _recordOutcome(outcome);
+    return outcome;
+  }
+
+  /// 导入结果落「最近一次失败」记录（2026-11-29 失败可见化
+  /// 批）：成功清掉导入范围的旧失败；失败（用户主动取消除
+  /// 外）把中文原因存住，管理页进页直接展示，用户截图即可
+  /// 报障、不再依赖翻日志文件。
+  void _recordOutcome(ActressDbImportOutcome outcome) {
+    if (outcome.ok) {
+      unawaited(
+        ImportFailureStore.clearIfScope(ImportFailureStore.scopeImport),
+      );
+      return;
+    }
+    final error = outcome.error;
+    if (error == null || error.contains('已取消')) return;
+    unawaited(
+      ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeImport,
+        reasonZh: error,
+      ),
+    );
+  }
+
+  Future<ActressDbImportOutcome> _importLocalFile({
+    required String localPath,
+    required Future<void> Function() closeDatabase,
+    void Function(ActressSqlImportProgress)? onProgress,
+    bool Function()? isCancelled,
+    String? sourceName,
+  }) async {
     final lower = localPath.toLowerCase();
     final isSql = lower.endsWith('.sql') || lower.endsWith('.sql.gz');
+    final isDbGz = lower.endsWith('.db.gz');
     final isDb = lower.endsWith('.db');
-    if (!isSql && !isDb) {
+    if (!isSql && !isDb && !isDbGz) {
       return const ActressDbImportOutcome(
         ok: false,
-        error: '只认 .db、.sql 或 .sql.gz 文件',
+        error: '只认 .db、.db.gz、.sql 或 .sql.gz 文件',
       );
     }
     final file = File(localPath);
@@ -290,12 +333,75 @@ class ActressDbImportService {
       isCancelled: isCancelled,
       sourceName: sourceName,
     );
+    if (isDbGz) {
+      return _importDbGz(
+        gzPath: localPath,
+        importedPath: importedPath,
+        closeDatabase: closeDatabase,
+        sourceName: sourceName,
+      );
+    }
     return _importDb(
       pickedPath: localPath,
       importedPath: importedPath,
       closeDatabase: closeDatabase,
       sourceName: sourceName,
     );
+  }
+
+  /// .db.gz 路（2026-11-29 瘦身批新增）：流式解压到 imported
+  /// 槽同目录的中转 .db（整文件不进内存），再走与 .db 完全
+  /// 相同的一条链（结构校验→拷入→换库→激活）。解压失败/
+  /// 解出来不是数据库，都在换库之前停下、原库不动，中转
+  /// 文件用完即删。完整库与瘦身库的 .db.gz 同走此路（新增
+  /// 路径，原 .db/.sql/.sql.gz 三形态行为不变）。
+  Future<ActressDbImportOutcome> _importDbGz({
+    required String gzPath,
+    required String importedPath,
+    required Future<void> Function() closeDatabase,
+    String? sourceName,
+  }) async {
+    final stagingPath = '$importedPath.dbgunzip';
+    final staging = File(stagingPath);
+    try {
+      await staging.parent.create(recursive: true);
+      if (staging.existsSync()) await staging.delete();
+      final sink = staging.openWrite();
+      try {
+        await sink.addStream(
+          File(gzPath).openRead().transform(gzip.decoder),
+        );
+      } finally {
+        await sink.close();
+      }
+      if (!staging.existsSync() || staging.lengthSync() == 0) {
+        return const ActressDbImportOutcome(
+          ok: false,
+          error: '解压 .db.gz 失败：解出来的文件为空',
+        );
+      }
+    } catch (e) {
+      try {
+        if (staging.existsSync()) await staging.delete();
+      } catch (_) {}
+      return ActressDbImportOutcome(
+        ok: false,
+        error:
+            '解压 .db.gz 失败：${sanitizeImportFailureReason('$e')}',
+      );
+    }
+    try {
+      return await _importDb(
+        pickedPath: stagingPath,
+        importedPath: importedPath,
+        closeDatabase: closeDatabase,
+        sourceName: sourceName,
+      );
+    } finally {
+      try {
+        if (staging.existsSync()) await staging.delete();
+      } catch (_) {}
+    }
   }
 
   Future<ActressDbImportOutcome> _importSql({
@@ -374,6 +480,14 @@ class ActressDbImportService {
   Future<ActressDbImportOutcome> importExternalFile({
     required Future<void> Function() closeDatabase,
   }) async {
+    final outcome = await _importExternalFile(closeDatabase: closeDatabase);
+    _recordOutcome(outcome);
+    return outcome;
+  }
+
+  Future<ActressDbImportOutcome> _importExternalFile({
+    required Future<void> Function() closeDatabase,
+  }) async {
     final externalPath = await _source.externalDbPath();
     if (externalPath.isEmpty) {
       return const ActressDbImportOutcome(
@@ -403,9 +517,9 @@ class ActressDbImportService {
   }
 
   /// .db 先验后换：结构校验（只读开选中文件）→ 拷中转 → 旧
-  /// imported 留 .bak → 中转改名就位 → 回读版本字段落激活
-  /// 记录（留痕）。任一步失败 imported 原样不动（改名失败且
-  /// 原文件已挪走时从 .bak 恢复）。
+  /// imported 改名留 .bak → 中转改名就位 → 回读版本字段落
+  /// 激活记录（留痕）。任一步失败 imported 原样不动（改名
+  /// 失败且原文件已挪走时从 .bak 改名恢复）。
   Future<ActressDbImportOutcome> _importDb({
     required String pickedPath,
     required String importedPath,
@@ -439,25 +553,30 @@ class ActressDbImportService {
       } catch (_) {}
       return ActressDbImportOutcome(
         ok: false,
-        error: '复制数据库失败（可能是存储空间不足）：${e.toString().split('\n').first}',
+        error: '复制数据库失败：${sanitizeImportFailureReason('$e')}',
       );
     }
-    // 换库：先关主库连接（读库层随后按新文件重开），旧 imported
-    // 拷成 .bak 再让中转改名就位；.bak 与 .sql 导入同口径保留，
-    // 出问题时管理页可凭它人工恢复。
+    // 换库（原子化，2026-11-29 批）：先关主库连接（读库层随
+    // 后按新文件重开），旧 imported 改名成 .bak 再让中转改名
+    // 就位——不再整份拷贝旧库、更没有旧实现「删 live 再改名」
+    // 之间那段 live 缺失的窗口（进程恰在那段被杀，旧库与新
+    // 库一起丢）。进程若在两步改名之间被杀，live 缺失但
+    // .bak 完好，ActressDbSource.status() 会先恢复再解析。
     try {
       await closeDatabase();
     } catch (_) {}
     final hadLive = live.existsSync();
     try {
-      if (hadLive) await live.copy(bak.path);
-      if (live.existsSync()) await live.delete();
+      if (hadLive) {
+        if (bak.existsSync()) await bak.delete();
+        await live.rename(bak.path);
+      }
       await staging.rename(importedPath);
     } catch (e) {
-      // 改名失败：原文件还在就不动；已被删就从 .bak 恢复。
+      // 换库失败：原文件还在就不动；已被挪走就改名恢复。
       if (!live.existsSync() && hadLive && bak.existsSync()) {
         try {
-          await bak.copy(importedPath);
+          await bak.rename(importedPath);
         } catch (_) {}
       }
       try {
@@ -465,7 +584,7 @@ class ActressDbImportService {
       } catch (_) {}
       return ActressDbImportOutcome(
         ok: false,
-        error: '换库失败：${e.toString().split('\n').first}（已恢复原导入库）',
+        error: '换库失败：${sanitizeImportFailureReason('$e')}（已恢复原导入库）',
         needsReload: true,
       );
     }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../services/import_debug_log.dart';
+import '../services/import_failure_record.dart';
 import '../services/site_library.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
@@ -90,6 +91,11 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   final _works = <ActressDbSlot, int?>{};
   var _loading = true;
 
+  /// 最近一次导入/装库失败的落盘记录（2026-11-29 失败可见
+  /// 化批）：进页/刷新时读，进页就展示，重启后仍在——用户
+  /// 截图即可报障，不再依赖翻日志文件。
+  ImportFailureRecord? _lastFailure;
+
   // 本页自有动作（外置导入激活/删除/授权）的结果行；统一口
   // 的结果行由导入服务持有（见 _message/_error 合并读法）。
   String? _localMessage;
@@ -152,6 +158,9 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   }
 
   Future<void> _refresh() async {
+    final failure = await ImportFailureStore.read();
+    if (!mounted) return;
+    setState(() => _lastFailure = failure);
     final status = await _source.status();
     if (!mounted) return;
     setState(() {
@@ -391,6 +400,10 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             _importSection(),
+            if (_lastFailure != null) ...[
+              const SizedBox(height: 10),
+              _failureCard(_lastFailure!),
+            ],
             if (_message != null) ...[
               const SizedBox(height: 10),
               Text(
@@ -464,6 +477,57 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
             _magnetMergedStatus(),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 最近一次失败卡（2026-11-29 失败可见化批）：范围 + 时间
+  /// + 中文原因，重启后仍显示；用户确认无碍后可手动清除。
+  /// 原因在写入时已清洗，绝不含英文异常原文。
+  Widget _failureCard(ImportFailureRecord failure) {
+    final at = failure.at;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final when =
+        '${at.year}-${two(at.month)}-${two(at.day)} '
+        '${two(at.hour)}:${two(at.minute)}';
+    return Container(
+      key: const ValueKey('last-import-failure'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Neon.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Neon.pink.withValues(alpha: .55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '上次${failure.scopeZh}失败（$when）',
+                  style: const TextStyle(
+                    color: Neon.text,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const ValueKey('last-import-failure-clear'),
+                onPressed: () async {
+                  await ImportFailureStore.clear();
+                  if (mounted) setState(() => _lastFailure = null);
+                },
+                child: const Text('清除', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          Text(
+            failure.reasonZh,
+            style: const TextStyle(color: Neon.textDim, fontSize: 12),
+          ),
+        ],
       ),
     );
   }
@@ -548,10 +612,18 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
           ],
           if (_job.phase == ImportJobPhase.interrupted) ...[
             const SizedBox(height: 8),
-            const Text(
-              ImportJobService.interruptedHintZh,
-              key: ValueKey('unified-import-interrupted'),
-              style: TextStyle(color: Neon.pink, fontSize: 13),
+            Text(
+              // 中断时若有进度检查点（2026-11-29 后台导入修
+              // 复批：检查点随进行中标记落盘），把停在哪报出
+              // 来，用户不用猜上次导到哪了。
+              _job.progress == null
+                  ? ImportJobService.interruptedHintZh
+                  : '${ImportJobService.interruptedHintZh}'
+                        '（上次停在约 '
+                        '${(_job.progress!.fraction * 100).round()}%，'
+                        '已处理 ${_job.progress!.statements} 条）',
+              key: const ValueKey('unified-import-interrupted'),
+              style: const TextStyle(color: Neon.pink, fontSize: 13),
             ),
           ],
           if (_job.running) ...[

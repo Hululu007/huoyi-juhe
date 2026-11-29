@@ -264,6 +264,17 @@ void main() {
       // 首页先走在线“最新上架”，在线剧在。
       expect(find.text('在线最新剧'), findsOneWidget);
       expect(repository.catalogCategories, contains('new'));
+      // 2026-11-29 启动链改序（作品首屏先行、对齐火蚁）：分类胶囊
+      // 在作品之后才补齐，pumpPage 的「在线剧出现」不再蕴含胶囊
+      // 已到——点按前显式等胶囊出现（断言口径不变）。
+      await tester.runAsync(() async {
+        for (var i = 0; i < 60; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          if (find.text('排行榜 · 449329').evaluate().isNotEmpty) return;
+          await Future.delayed(const Duration(milliseconds: 500));
+        }
+      });
+      expect(find.text('排行榜 · 449329'), findsOneWidget);
 
       // 点排行榜：不调在线 catalog，网格里也没有在线冒名那条。
       // 2026-11-26 口径变更（无库时内置 who's JSON 顶上）：本用例

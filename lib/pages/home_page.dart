@@ -54,6 +54,7 @@ import 'search_page.dart';
 import 'home_provider.dart';
 import 'home_tab_switch.dart';
 import 'video_page.dart';
+import 'source_management_page.dart';
 
 /// 书城首页：以书为主的书架。
 ///
@@ -220,6 +221,29 @@ class _HomePageState extends ConsumerState<HomePage> {
         dramaSiteById(id).name;
   }
 
+  /// 切站弹窗右上角导入钮（2026-11-29 批，照火蚁站点列表右
+  /// 上角导入入口）：去既有「站源管理」页走既有导入流（不另
+  /// 造导入器），返回后重开对应弹窗，三区计数即时刷新。
+  Future<void> _importSitesThenReopenFilmList() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const SourceManagementPage(),
+      ),
+    );
+    if (!mounted) return;
+    await _openFilmSiteList();
+  }
+
+  Future<void> _importSitesThenReopenDramaList() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const SourceManagementPage(),
+      ),
+    );
+    if (!mounted) return;
+    await _openSiteList();
+  }
+
   /// 影视站切换：点头像弹居中弹窗，站点四列网格，点一项即切换并持久化
   /// （与影视区共用同一把选择，两边互相记得）。
   Future<void> _openFilmSiteList() async {
@@ -239,6 +263,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           SiteGridZone.builtin,
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
+      onImport: _importSitesThenReopenFilmList,
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
       thumbCache: SiteThumbCache.instance,
       thumbFetcher: fetchSiteHomeCover,
@@ -754,6 +779,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       initialZone: zoneFor(_dramaSiteId),
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
+      onImport: _importSitesThenReopenDramaList,
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
       thumbCache: SiteThumbCache.instance,
       thumbFetcher: fetchSiteHomeCover,

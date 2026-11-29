@@ -40,6 +40,7 @@ import 'actress_crosssite_probe.dart'
         planCrossSiteRows;
 import 'actress_javdb_api.dart';
 import 'actress_javdb_image.dart';
+import 'actress_line_cache.dart';
 import 'javdb_detail_sections.dart';
 import 'actress_still_capture.dart';
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
@@ -147,6 +148,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.probeFetch,
     this.playerFactory,
     this.playUrlPrep,
+    this.lineCache,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -179,6 +181,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.probeFetch,
     this.playerFactory,
     this.playUrlPrep,
+    this.lineCache,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -215,6 +218,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.probeFetch,
     this.playerFactory,
     this.playUrlPrep,
+    this.lineCache,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -256,6 +260,10 @@ class ActressWorkDetailPage extends StatefulWidget {
   final FeedProbeFetch? probeFetch;
   final NativePlayer Function()? playerFactory;
   final ActressPlayUrlPrep? playUrlPrep;
+
+  /// 搜线线路缓存（测试注入内存后端；生产缺省走
+  /// SharedPreferences 本体，见 actress_line_cache.dart）。
+  final ActressLineCache? lineCache;
 
   /// 磁力点按 → 115 离线提交的判定单元（测试注入假件；生产
   /// 缺省走引擎的登录判据 + 离线客户端，见 _prodMagnetSubmitter）。
@@ -371,6 +379,31 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   String? _playingLineId;
   String? _playingUrl;
 
+  /// 当前起播线路的原始目标（代理加工前的 url + 请求头）：
+  /// 线路缓存落存时按它记账，见 _handlePlaybackStarted。
+  ActressPlayTarget? _playingTarget;
+
+  /// 本页真出画过的线路 id 集：缓存线播死删缓存的判定用
+  /// ——真播成功过的来源中途报错不误删（与火蚁同口径）。
+  final _startedLineIds = <String>{};
+
+  /// 生产线路缓存本体（widget 未注入时用；独立小存储，
+  /// 不写合并库本体）。
+  late final ActressLineCache _defaultLineCache = ActressLineCache();
+
+  ActressLineCache get _lineCache => widget.lineCache ?? _defaultLineCache;
+
+  /// 线路池里缓存线的 id 前缀：缓存线以「cache:」+ 原搜线
+  /// 线路 id 入池，与原线并存（原线照常后台搜、播成后覆
+  /// 盖缓存），优先级由 _playBest 的分层裁决。
+  static const _cacheLinePrefix = 'cache:';
+
+  /// 可入缓存的线路 id（搜线三摊：Dart 直连源 / py 桥 /
+  /// JavDB 跨站页签线）。数据库线路（local-*）、网盘池与
+  /// 磁力网盘线（115 直链是会话链）不入缓存。
+  static bool _isSearchLineId(String id) =>
+      id.startsWith('dart-') || id.startsWith('py-') || id.startsWith('xsite-');
+
   /// 从整页播放器退回详情页时的续播位置：只在全屏往返的
   /// 恢复起播时带上，新线路起播（_startPlayback）一律清零。
   Duration? _resumePosition;
@@ -449,6 +482,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         _date = (item['date'] ?? '').toString();
         _typeName = (item['typeName'] ?? '').toString();
         _synopsis = (item['content'] ?? '').toString().trim();
+        // 剧照播种（2026-11-29 瘦身批）：桥 detail 回的库内
+        // stills 先落位（瘦身库存 videos.stills，现网数据为
+        // 空、字段先通；完整库不回此键时行为不变），在线/
+        // JavDB/截帧补全随后照旧往 _stills 里加。
+        final localStills = [
+          for (final row in (item['stills'] as List? ?? const []))
+            if (row.toString().isNotEmpty) row.toString(),
+        ];
+        if (localStills.isNotEmpty) {
+          _stills
+            ..clear()
+            ..addAll(localStills);
+        }
         _tags = [
           for (final row in (item['tags'] as List? ?? const []))
             row.toString(),
@@ -615,6 +661,44 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         unawaited(_runLineSearch(line));
       }
     }
+    // 线路缓存入池（2026-11-29 对齐火蚁）：上次搜线真播成
+    // 功过的线路开页即备好地址进池，点播放时不必再等搜线
+    // ——缓存只在播放键背后摆线，线路行照旧不上屏（隐藏
+    // 令不动）。优先级数据库线路＞缓存＞搜线由 _playBest
+    // 分层裁决，不靠入池顺序。
+    unawaited(_loadCachedLines());
+  }
+
+  /// 读本作品的缓存线路并入池：插在数据库线路之后、搜线
+  /// 之前（池内顺序同时是播中自动换线的尝试顺序）。缓存
+  /// 读不到/为空静默跳过，绝不挡开页与竞速。
+  Future<void> _loadCachedLines() async {
+    if (_code.isEmpty) return;
+    final List<CachedActressLine> cached;
+    try {
+      cached = await _lineCache.linesFor(_code);
+    } catch (_) {
+      return; // 缓存本体已吞错，这里只兜注入假件的异常。
+    }
+    if (!mounted || cached.isEmpty) return;
+    setState(() {
+      var insertAt = 0;
+      for (var i = 0; i < _lines.length; i++) {
+        if (_lines[i].id.startsWith('local-')) insertAt = i + 1;
+      }
+      for (final line in cached) {
+        final id = '$_cacheLinePrefix${line.sourceId}';
+        if (_lines.any((row) => row.id == id)) continue;
+        _lines.insert(
+          insertAt++,
+          _Line(
+            id: id,
+            label: line.sourceLabel,
+            target: ActressPlayTarget(line.url, line.headers),
+          ),
+        );
+      }
+    });
   }
 
   Future<void> _runLineSearch(_Line line) async {
@@ -878,6 +962,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       }
       if (_date.isEmpty && movie.releaseDate.isNotEmpty) {
         _date = movie.releaseDate;
+      }
+      // 简介联网补全（2026-11-29 瘦身批）：本地库没简介
+      //（瘦身库根本不存简介）时用 JavDB 详情补全的简介填
+      // 空位——这正是瘦身定版「详情数据不落库、联网现取」
+      // 的落点；本地已有的不覆盖，取不到保持空、页面按既
+      // 有口径不显示简介区。
+      if (_synopsis.isEmpty && extra.synopsis.isNotEmpty) {
+        _synopsis = extra.synopsis;
       }
       // duration 字段单位是分钟（jar 路线实证），照原值显示。
       if (_duration.isEmpty && movie.durationMinutes > 0) {
@@ -1477,30 +1569,67 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       _playBusy = true;
       _playError = null;
     });
+    // 优先级分层（2026-11-29 线路缓存接进后钉死，与双边同
+    // 令一致）：数据库线路（local-*）第一、缓存线路
+    // （cache:*）第二、搜线第三。低层线路先验活只能候选
+    // 暂存，高层线路全部落定（验活过或全灭）才轮得到它；
+    // 高层有验活者立即胜出。总闸到点时已有候选就用候选，
+    // 不把已验活的线路白白丢掉。
+    int tierOf(_Line line) => line.id.startsWith('local-')
+        ? 0
+        : line.id.startsWith(_cacheLinePrefix)
+        ? 1
+        : 2;
+    final remaining = <int, int>{};
+    for (final line in _lines) {
+      remaining[tierOf(line)] = (remaining[tierOf(line)] ?? 0) + 1;
+    }
     final completer = Completer<(_Line, ActressPlayTarget)?>();
-    var remaining = _lines.length;
-    if (remaining == 0) completer.complete(null);
+    (_Line, ActressPlayTarget)? held;
+    void maybeComplete() {
+      if (completer.isCompleted) return;
+      final candidate = held;
+      if (candidate != null) {
+        final heldTier = tierOf(candidate.$1);
+        var higherSettled = true;
+        for (var t = 0; t < heldTier; t++) {
+          if ((remaining[t] ?? 0) > 0) {
+            higherSettled = false;
+            break;
+          }
+        }
+        if (higherSettled) {
+          completer.complete(candidate);
+          return;
+        }
+      }
+      if (remaining.values.every((count) => count == 0)) {
+        completer.complete(held);
+      }
+    }
+
+    if (_lines.isEmpty) completer.complete(null);
     for (final line in _lines) {
       unawaited(() async {
         try {
           final target = await line.resolve();
           if (target != null && await _verify(target)) {
             line.verified = true;
-            if (!completer.isCompleted) completer.complete((line, target));
+            if (held == null || tierOf(line) < tierOf(held!.$1)) {
+              held = (line, target);
+            }
           }
         } catch (_) {
           // 单线失败不拖垮竞速，其余线继续。
         } finally {
-          remaining--;
-          if (remaining == 0 && !completer.isCompleted) {
-            completer.complete(null);
-          }
+          remaining[tierOf(line)] = (remaining[tierOf(line)] ?? 1) - 1;
+          maybeComplete();
         }
       }());
     }
     final winner = await completer.future.timeout(
       widget.raceGate,
-      onTimeout: () => null,
+      onTimeout: () => held,
     );
     if (!mounted) return;
     if (winner != null) {
@@ -1587,6 +1716,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     _autoTried
       ..clear()
       ..add(line.id);
+    _playingTarget = target;
     setState(() {
       _playingLineId = line.id;
       _playingUrl = url;
@@ -1598,15 +1728,69 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     });
   }
 
+  /// 真出画回调（内嵌播放器 playing＋进度>0 才报）：搜线
+  /// 线路（含缓存线本身）此刻才落缓存——只是搜到/验活/递
+  /// 给播放器都不算数（与火蚁保存时机同口径）。数据库线
+  /// 路、网盘池、磁力网盘线不入缓存：库线在场缓存不抢先
+  /// 是优先级的事，把库线存进缓存则是无用且易陈旧。
+  /// 缓存线真播成 = 刷新它的成功时间（同源覆盖同一份）。
+  void _handlePlaybackStarted() {
+    final lineId = _playingLineId;
+    final target = _playingTarget;
+    if (lineId == null || target == null || _code.isEmpty) return;
+    _startedLineIds.add(lineId);
+    final sourceId = lineId.startsWith(_cacheLinePrefix)
+        ? lineId.substring(_cacheLinePrefix.length)
+        : lineId;
+    if (!_isSearchLineId(sourceId)) return;
+    final label =
+        _lines.where((row) => row.id == lineId).firstOrNull?.label ?? '';
+    unawaited(
+      _lineCache.recordSuccess(
+        _code,
+        CachedActressLine(
+          sourceId: sourceId,
+          sourceLabel: label,
+          url: target.url,
+          headers: target.headers,
+          savedAtMs: 0,
+          lastSuccessAtMs: 0,
+        ),
+      ),
+    );
+  }
+
   /// 页内播放器报错：自动换下一条还没试过的线路（先验活
   /// 再换），全试完就把错误留在播放器区，不死循环。
   void _onInlinePlaybackError(String message) {
     if (!mounted) return;
     final current = _playingLineId;
-    if (current != null) _autoTried.add(current);
+    if (current != null) {
+      _autoTried.add(current);
+      // 缓存线播死（本页从没真出画过就报错）：删掉该家缓
+      // 存，下面既有自动换线会落到搜线重新搜；本页已真播
+      // 成功过的缓存来源中途报错不误删（与火蚁同口径）。
+      if (current.startsWith(_cacheLinePrefix) &&
+          !_startedLineIds.contains(current) &&
+          _code.isNotEmpty) {
+        unawaited(
+          _lineCache.removeLine(
+            _code,
+            current.substring(_cacheLinePrefix.length),
+          ),
+        );
+      }
+    }
     _Line? next;
     for (final line in _lines) {
       if (_autoTried.contains(line.id)) continue;
+      // 已探空/已失败的线路没有可播地址，挑中它只会让换线
+      // 空转收场（网盘池未登入时恒为空线）：跳过，落到后面
+      // 真能搜的线路上——缓存线播死回落重搜靠这一步成立。
+      if (line.status == _LineStatus.empty ||
+          line.status == _LineStatus.failed) {
+        continue;
+      }
       if (line.target != null || line.resolver != null) {
         next = line;
         break;
@@ -1892,6 +2076,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               title: _code.isNotEmpty ? _code : _title,
               playerFactory: widget.playerFactory,
               onPlaybackError: _onInlinePlaybackError,
+              onPlaybackStarted: _handlePlaybackStarted,
               onFullscreen: (position) =>
                   unawaited(_openFullscreenPlayer(position)),
               startPosition: _resumePosition,

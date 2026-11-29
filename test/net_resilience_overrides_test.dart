@@ -134,4 +134,58 @@ void main() {
     }
     expect(outcome, isNot('200:override-ok'));
   });
+
+  test('覆写委托回 helper 的原事故形状下构造仍终止（守卫建法）', () async {
+    await NetResiliencePreferences.instance.load();
+    // 原事故的覆写形状：createHttpClient 委托 createResilientHttpClient。
+    // helper 旧写法经工厂构造时与这种覆写互相递归；守卫建法
+    // （runWithHttpOverrides + 空覆写）在 zone 内建裸客户端，
+    // helper 的终止性不再依赖覆写怎么写。
+    HttpOverrides.global = _DelegatingHttpOverrides();
+    addTearDown(() => HttpOverrides.global = ResilientHttpOverrides());
+
+    final viaHelper = createResilientHttpClient();
+    viaHelper.close(force: true);
+
+    // 经工厂构造同样终止：委托一层就落到守卫建出的裸客户端。
+    final viaFactory = HttpClient();
+    viaFactory.close(force: true);
+
+    final pkg = http.Client();
+    pkg.close();
+  });
+
+  test('createResilientHttpClient 给出的客户端真走容灾工厂取到内容', () async {
+    await NetResiliencePreferences.instance.load();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      request.response
+        ..statusCode = 200
+        ..write('override-ok')
+        ..close();
+    });
+    ResilientConnectionFactory.debugSystemLookup = (host) async =>
+        throw const SocketException('系统解析失败（模拟）');
+    DohResolver.debugQuery = (host) async => [InternetAddress('127.0.0.1')];
+
+    final client = createResilientHttpClient();
+    client.findProxy = (_) => 'DIRECT';
+    addTearDown(() => client.close(force: true));
+    final request = await client.getUrl(
+      Uri.parse('http://blocked.example:${server.port}/'),
+    );
+    final response = await request.close();
+    final body = await response.transform(utf8.decoder).join();
+    expect(response.statusCode, 200);
+    expect(body, 'override-ok');
+  });
+}
+
+/// 原事故形状的覆写：`createHttpClient` 委托 [createResilientHttpClient]。
+/// 配合 helper 的守卫建法验证互相委托不再递归。
+class _DelegatingHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      createResilientHttpClient(context: context);
 }

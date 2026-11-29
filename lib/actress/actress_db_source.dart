@@ -393,10 +393,21 @@ class ActressDbSource {
       ActressDbSlot.external,
       await _externalPath(),
     );
-    final importedInfo = _infoOf(
-      ActressDbSlot.imported,
-      await _importedPath(),
-    );
+    // 换库窗口恢复（2026-11-29 批）：导入换库是「旧库改名
+    // .bak → 新库改名就位」两步，进程恰好在两步之间被杀时
+    // imported 缺失但 .bak 完好——先把 .bak 改名恢复再解析
+    // 状态，别让一次闪退把已导入库永久弄丢。本方法本就有
+    // 存量补记这类落盘副作用，恢复放这里与之同格。
+    final importedPath = await _importedPath();
+    if (importedPath.isNotEmpty && !File(importedPath).existsSync()) {
+      final bak = File('$importedPath.bak');
+      if (bak.existsSync()) {
+        try {
+          await bak.rename(importedPath);
+        } catch (_) {}
+      }
+    }
+    final importedInfo = _infoOf(ActressDbSlot.imported, importedPath);
     var activation = await loadActivation();
     if (activation == null && importedInfo.exists) {
       activation = ActressDbActivation(

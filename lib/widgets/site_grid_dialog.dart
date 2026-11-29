@@ -121,6 +121,13 @@ Future<String?> showSiteGridDialog({
   SiteGridZone initialZone = SiteGridZone.builtin,
   Future<bool> Function(SiteGridEntry entry)? onDeleteSite,
 
+  /// 非空时弹窗标题行右上角显示导入图标钮（2026-11-29 用户
+  /// 令，照火蚁站点列表右上角导入入口）：点钮先关弹窗、再调
+  /// 此回调（调用方打开既有「站源管理」页走既有导入流，返
+  /// 回后重开弹窗刷新三区计数）。不另造第二套导入器。不传
+  /// 则无钮（行为不变）。
+  Future<void> Function()? onImport,
+
   /// 导入区空时的提示：默认指去「站源管理」导入。影视/午夜切换器
   /// 的统一表自 2026-11-24 起含用户导入站（见 `videoZoneSiteEntries`），
   /// 导入一个视频站就会出现在这里，两个调用点不再覆盖短提示。
@@ -150,6 +157,7 @@ Future<String?> showSiteGridDialog({
         selectedId: selectedId,
         initialZone: initialZone,
         onDeleteSite: onDeleteSite,
+        onImport: onImport,
         emptyImportHint: emptyImportHint,
         maxHeight: screenHeight * 0.6,
         thumbCache: thumbCache,
@@ -169,6 +177,7 @@ class SiteGridDialog extends StatefulWidget {
     this.selectedId,
     this.initialZone = SiteGridZone.builtin,
     this.onDeleteSite,
+    this.onImport,
     this.emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
     this.maxHeight = 500,
     this.thumbCache,
@@ -182,6 +191,9 @@ class SiteGridDialog extends StatefulWidget {
   final String? selectedId;
   final SiteGridZone initialZone;
   final Future<bool> Function(SiteGridEntry entry)? onDeleteSite;
+
+  /// 标题行右上角导入钮回调（见 [showSiteGridDialog] 同名参数）。
+  final Future<void> Function()? onImport;
   final String emptyImportHint;
   final double maxHeight;
 
@@ -386,9 +398,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
-                  Text(
+                  const Text(
                     '切换站点',
                     style: TextStyle(
                       fontSize: 16,
@@ -396,7 +408,27 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                       color: Colors.white,
                     ),
                   ),
-                  Spacer(),
+                  const Spacer(),
+                  // 右上角导入入口（2026-11-29 用户令，照火蚁
+                  // 站点列表右上角）：先关弹窗再走调用方的导入
+                  // 回调（既有站源管理导入流），导完由调用方重
+                  // 开弹窗刷新计数。与 2026-11-27「弹窗不放插
+                  // 件市场/管理区段」的旧令不冲突——这是去既有
+                  // 导入流的跳转钮，不是把市场搬进弹窗。
+                  if (widget.onImport != null)
+                    IconButton(
+                      key: const ValueKey('site-grid-import'),
+                      tooltip: '导入站点（站源管理）',
+                      icon: const Icon(
+                        Icons.library_add_outlined,
+                        color: moyiCyan,
+                      ),
+                      onPressed: () {
+                        final handler = widget.onImport!;
+                        Navigator.of(context).pop();
+                        unawaited(handler());
+                      },
+                    ),
                 ],
               ),
               const SizedBox(height: 12),

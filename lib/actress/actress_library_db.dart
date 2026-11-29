@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import '../services/import_debug_log.dart';
 import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_source.dart';
+import 'actress_library_version.dart';
 import 'actress_magnet_library.dart' show ActressMagnetAutoRegistration;
 import 'actress_models.dart' show actressNameKey, normalizeAvCode;
 import 'actress_mytv_bind.dart';
@@ -65,6 +66,19 @@ class ActressLibraryDbFallback {
   String? _openStamp;
   Future<ActressLibRawQuery?>? _opening;
   Set<String>? _tables;
+
+  /// 当前打开的库是不是瘦身结构（2026-11-29 瘦身批）：开库
+  /// 时按 schema_meta format（缺失时按结构特征）探一次，
+  /// _reset 时清。瘦身口径与完整库的差异：videos 没有
+  /// m3u8_url/vod_play_url/vod_pubdate/type_name/vod_content
+  /// 列，分类在 videos.category、标签在 videos.tags 行内
+  /// 文本（'|' 分隔）、剧照在 videos.stills；四张主表
+  /// WITHOUT ROWID，排序/取序不许用 rowid。
+  bool _isSlim = false;
+
+  /// 瘦身标签计数缓存（一遍扫 videos.tags 在 Dart 侧聚合，
+  /// 见 _slimTagCounts）：挂在本次开库上，_reset 时清。
+  Map<String, int>? _slimTagCountsCache;
 
   /// 硬线排除名单：该类型名明确指向未成年题材，查询层整体不
   /// 返回（魔蚁侧同口径：1 个类型名、3,115 部）。
@@ -156,7 +170,29 @@ class ActressLibraryDbFallback {
     _opening = null;
     _openStamp = null;
     _tables = null;
+    _isSlim = false;
+    _slimTagCountsCache = null;
     _columnCache.clear();
+  }
+
+  /// 瘦身结构探针：schema_meta format 优先；读不到标记时按
+  /// 结构特征兜底（videos 有 category+tags 列且无
+  /// video_category 表）。探不动按非瘦身（完整库口径）。
+  Future<bool> _detectSlim(
+    ActressLibRawQuery query,
+    Set<String> tables,
+  ) async {
+    try {
+      if (tables.contains('schema_meta')) {
+        final info = await readActressLibraryVersion(query);
+        if (info.format.isNotEmpty) return isSlimActressFormat(info.format);
+      }
+      if (tables.contains('video_category')) return false;
+      final cols = await _columnSet(query, 'videos');
+      return cols.contains('category') && cols.contains('tags');
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Set<String>> _tableSet(ActressLibRawQuery query) async {
@@ -182,6 +218,7 @@ class ActressLibraryDbFallback {
       if (!tables.contains('videos')) {
         return {'ok': false, 'error': '本地女优库结构不完整（缺 videos 表）'};
       }
+      _isSlim = await _detectSlim(query, tables);
       final op = (params['op'] ?? '').toString();
       switch (op) {
         case 'list':
@@ -235,16 +272,63 @@ class ActressLibraryDbFallback {
     return limit < 1 ? 1 : (limit > 50 ? 50 : limit);
   }
 
-  String get _exclusionSql =>
-      '(v.type_name IS NULL OR v.type_name NOT IN '
-      '(${List.filled(excludedTypeNames.length, '?').join(',')}))';
+  /// 硬线排除谓词。完整库按 type_name 排；瘦身库没有
+  /// type_name 列（被排除的那批作品在母库里的主分类是
+  /// 「有码」这种大类，按分类排会误伤整类）——瘦身格式
+  /// 本身没有可用的排除尺，谓词置空（此事已在批次报告里
+  /// 单列为数据格式代价，待主会话裁决，不在本层假装排了）。
+  String get _exclusionSql => _isSlim
+      ? '1=1'
+      : '(v.type_name IS NULL OR v.type_name NOT IN '
+            '(${List.filled(excludedTypeNames.length, '?').join(',')}))';
 
-  List<Object?> get _exclusionArgs => [...excludedTypeNames];
+  List<Object?> get _exclusionArgs =>
+      _isSlim ? const [] : [...excludedTypeNames];
 
-  static const String _itemColumns =
-      'v.vod_id AS vodId, v.title AS title, v.pic_url AS pic, '
-      'v.m3u8_url AS play, v.vod_play_url AS playAlt, '
-      'v.vod_pubdate AS date, v.type_name AS typeName';
+  /// 列表「最新」排序：完整库按发行日期；瘦身库没有日期
+  /// 列，按主键倒序（导入序即新旧序的近似，口径如实）。
+  String get _latestOrder =>
+      _isSlim ? 'v.vod_id DESC' : 'v.vod_pubdate DESC, v.vod_id DESC';
+
+  /// 播放地址取序：完整库 video_play_urls 是 rowid 表按
+  /// rowid（写入序）；瘦身库 WITHOUT ROWID 无 rowid，按
+  /// (vod_id, play_url) 主键序里的 play_url 序取。
+  String get _playUrlOrder => _isSlim ? 'play_url' : 'rowid';
+
+  String get _itemColumns => _isSlim
+      ? 'v.vod_id AS vodId, v.title AS title, v.pic_url AS pic, '
+            "'' AS play, '' AS playAlt, '' AS date, "
+            'v.category AS typeName, v.category AS category, '
+            'v.stills AS stills, v.tags AS tagsText'
+      : 'v.vod_id AS vodId, v.title AS title, v.pic_url AS pic, '
+            'v.m3u8_url AS play, v.vod_play_url AS playAlt, '
+            'v.vod_pubdate AS date, v.type_name AS typeName';
+
+  /// '|' 分隔文本拆列表（瘦身 tags/stills 的行内存法）：
+  /// 去空白段、去重、保序。
+  static List<String> _splitPipe(Object? raw) {
+    final text = raw?.toString() ?? '';
+    if (text.isEmpty) return const [];
+    final out = <String>[];
+    for (final part in text.split('|')) {
+      final value = part.trim();
+      if (value.isNotEmpty && !out.contains(value)) out.add(value);
+    }
+    return out;
+  }
+
+  /// 瘦身标签命中谓词（videos.tags 是 '|' 分隔文本）：整段
+  /// 相等或处于首/中/尾段，四种形态拼 OR，标签名按 LIKE
+  /// 转义。返回 (sql, args)，sql 里的别名固定 v。
+  (String, List<Object?>) _tagsTextPredicate(String tag) {
+    final escaped = _escapeLike(tag);
+    return (
+      "(v.tags = ? OR v.tags LIKE ? ESCAPE '\\' "
+          "OR v.tags LIKE ? ESCAPE '\\' "
+          "OR v.tags LIKE ? ESCAPE '\\')",
+      [tag, '$escaped|%', '%|$escaped', '%|$escaped|%'],
+    );
+  }
 
   Map<String, dynamic> _itemRow(Map<String, Object?> row) {
     final vodId = row['vodId']?.toString() ?? '';
@@ -257,6 +341,11 @@ class ActressLibraryDbFallback {
       'code': vodId,
       'date': row['date']?.toString() ?? '',
       'typeName': row['typeName']?.toString() ?? '',
+      // 瘦身行才带的键（完整库行没有这些键，协议不变）：
+      if (row.containsKey('category'))
+        'category': row['category']?.toString() ?? '',
+      if (row.containsKey('stills')) 'stills': _splitPipe(row['stills']),
+      if (row.containsKey('tagsText')) 'tags': _splitPipe(row['tagsText']),
     };
   }
 
@@ -294,7 +383,7 @@ class ActressLibraryDbFallback {
         if ((items[i]['play'] as String).isNotEmpty) continue;
         final urls = await query(
           'SELECT play_url FROM video_play_urls WHERE vod_id = ? '
-          'ORDER BY rowid LIMIT 1',
+          'ORDER BY $_playUrlOrder LIMIT 1',
           [items[i]['vodId']],
         );
         if (urls.isNotEmpty) {
@@ -348,7 +437,7 @@ class ActressLibraryDbFallback {
       tables,
       where: where,
       whereArgs: args,
-      orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+      orderBy: _latestOrder,
       limit: limit,
       offset: (page - 1) * limit,
     );
@@ -375,7 +464,7 @@ class ActressLibraryDbFallback {
       // 番号精确 > 番号前缀 > 其余包含（接口说明口径）。
       orderBy: 'CASE WHEN v.vod_id = ? THEN 0 '
           "WHEN v.vod_id LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, "
-          'v.vod_pubdate DESC, v.vod_id DESC',
+          '${_isSlim ? 'v.vod_id DESC' : 'v.vod_pubdate DESC, v.vod_id DESC'}',
       orderArgs: [code, '${_escapeLike(code)}%'],
       limit: limit,
       offset: (page - 1) * limit,
@@ -480,6 +569,31 @@ class ActressLibraryDbFallback {
           existing['avatar'] = row['avatar']?.toString() ?? '';
         }
       }
+      if (_isSlim && merged.isNotEmpty) {
+        // 瘦身没有 index_categories 计数：按人名从关联表现算
+        // 补进合并结果（同键不同拼写相加，与 _actresses 同
+        // 口径）。
+        final countRows = await query(
+          'SELECT a.name AS name, COUNT(*) AS c FROM video_actress va '
+          'JOIN actresses a ON a.cate_id = va.cate_id '
+          'GROUP BY a.name',
+        );
+        final countsByKey = <String, int>{};
+        for (final row in countRows) {
+          final key = actressNameKey(row['name']?.toString() ?? '');
+          if (key.isEmpty) continue;
+          countsByKey[key] =
+              (countsByKey[key] ?? 0) +
+              ((row['c'] as num?)?.toInt() ?? 0);
+        }
+        for (final entry in merged) {
+          entry['count'] =
+              countsByKey[actressNameKey(
+                entry['name']?.toString() ?? '',
+              )] ??
+              0;
+        }
+      }
       actressesHasMore =
           merged.length > actressLimit || rows.length >= want;
       actresses = merged.take(actressLimit).toList();
@@ -517,7 +631,7 @@ class ActressLibraryDbFallback {
           tables,
           where: '$_exclusionSql AND v.vod_id IN ($marks)',
           whereArgs: [..._exclusionArgs, ...candidates],
-          orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+          orderBy: _latestOrder,
           limit: want,
           offset: 0,
         ),
@@ -555,7 +669,7 @@ class ActressLibraryDbFallback {
             '%${_escapeLike(raw)}%',
             ...found,
           ],
-          orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+          orderBy: _latestOrder,
           limit: want,
           offset: 0,
         ),
@@ -593,13 +707,27 @@ class ActressLibraryDbFallback {
             'JOIN actresses a ON a.cate_id = va.cate_id '
             'WHERE a.name = ? OR a.cate_id = ?)',
         whereArgs: [..._exclusionArgs, actress, actress],
-        orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+        orderBy: _latestOrder,
         limit: limit,
         offset: (page - 1) * limit,
       );
       return {'ok': true, 'items': items};
     }
     if (tag.isNotEmpty) {
+      if (_isSlim) {
+        // 瘦身：标签在 videos.tags 行内文本里，按段命中。
+        final (predicate, predicateArgs) = _tagsTextPredicate(tag);
+        final items = await _videoRows(
+          query,
+          tables,
+          where: '$_exclusionSql AND $predicate',
+          whereArgs: [..._exclusionArgs, ...predicateArgs],
+          orderBy: _latestOrder,
+          limit: limit,
+          offset: (page - 1) * limit,
+        );
+        return {'ok': true, 'items': items};
+      }
       if (!tables.contains('video_tag')) {
         return {'ok': false, 'error': '本地库无标签关联数据'};
       }
@@ -609,7 +737,7 @@ class ActressLibraryDbFallback {
         where: '$_exclusionSql AND v.vod_id IN '
             '(SELECT vod_id FROM video_tag WHERE tag_name = ?)',
         whereArgs: [..._exclusionArgs, tag],
-        orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+        orderBy: _latestOrder,
         limit: limit,
         offset: (page - 1) * limit,
       );
@@ -629,6 +757,71 @@ class ActressLibraryDbFallback {
     final page = _page(params);
     final limit = _limit(params);
     final q = (params['q'] ?? '').toString().trim();
+    if (_isSlim) {
+      // 瘦身：没有 index_categories 计数表，计数从
+      // video_actress 按人名现算（同名多 cate_id 行相加，
+      // 与原生名单汇总的归并口径一致）；同名合并、头像取
+      // 首个非空、按计数倒序在 Dart 侧做（3.2 万行小表）。
+      final where = q.isEmpty ? '' : "WHERE a.name LIKE ? ESCAPE '\\'";
+      final rows = await query(
+        'SELECT a.name AS name, a.avatar AS avatar FROM actresses a '
+        '$where ORDER BY a.name ASC',
+        [if (q.isNotEmpty) '%${_escapeLike(q)}%'],
+      );
+      final countRows = await query(
+        'SELECT a.name AS name, COUNT(*) AS c FROM video_actress va '
+        'JOIN actresses a ON a.cate_id = va.cate_id '
+        'GROUP BY a.name',
+      );
+      final counts = <String, int>{
+        for (final row in countRows)
+          row['name']?.toString() ?? '': (row['c'] as num?)?.toInt() ?? 0,
+      };
+      final merged = <Map<String, dynamic>>[];
+      final byKey = <String, Map<String, dynamic>>{};
+      final countedNames = <String, Set<String>>{};
+      for (final row in rows) {
+        final name = row['name']?.toString() ?? '';
+        final key = actressNameKey(name);
+        if (key.isEmpty) continue;
+        final existing = byKey[key];
+        if (existing == null) {
+          final entry = <String, dynamic>{
+            'name': name,
+            'avatar': row['avatar']?.toString() ?? '',
+            'count': counts[name] ?? 0,
+          };
+          byKey[key] = entry;
+          countedNames[key] = {name};
+          merged.add(entry);
+          continue;
+        }
+        // 同键不同拼写的名字：计数相加（同一拼写只加一次，
+        // counts 已按精确名聚合过）。
+        if (countedNames[key]!.add(name)) {
+          existing['count'] =
+              ((existing['count'] as num?)?.toInt() ?? 0) +
+              (counts[name] ?? 0);
+        }
+        if ((existing['avatar'] ?? '').toString().isEmpty) {
+          existing['avatar'] = row['avatar']?.toString() ?? '';
+        }
+      }
+      merged.sort((a, b) {
+        final byCount = ((b['count'] as num?)?.toInt() ?? 0).compareTo(
+          (a['count'] as num?)?.toInt() ?? 0,
+        );
+        return byCount != 0
+            ? byCount
+            : (a['name'] as String).compareTo(b['name'] as String);
+      });
+      final start = (page - 1) * limit;
+      if (start >= merged.length) {
+        return {'ok': true, 'actresses': const []};
+      }
+      final end = (start + limit).clamp(0, merged.length);
+      return {'ok': true, 'actresses': merged.sublist(start, end)};
+    }
     // 计数一律走 index_categories 索引表，不现算全表聚合。
     final hasCounts = tables.contains('index_categories');
     final countExpr = hasCounts
@@ -663,12 +856,49 @@ class ActressLibraryDbFallback {
     };
   }
 
+  /// 瘦身标签计数：一遍扫 videos.tags（'|' 分隔文本）在
+  /// Dart 侧聚合（数据批实测单条 LIKE 计数 292ms，逐标签
+  /// 扫不可行；一遍聚合后缓存到本次开库）。
+  Future<Map<String, int>> _slimTagCounts(
+    ActressLibRawQuery query,
+  ) async {
+    final cached = _slimTagCountsCache;
+    if (cached != null) return cached;
+    final rows = await query(
+      "SELECT tags FROM videos WHERE tags IS NOT NULL AND tags <> ''",
+    );
+    final counts = <String, int>{};
+    for (final row in rows) {
+      for (final tag in _splitPipe(row['tags'])) {
+        counts[tag] = (counts[tag] ?? 0) + 1;
+      }
+    }
+    return _slimTagCountsCache = counts;
+  }
+
   Future<Map<String, dynamic>> _tags(
     ActressLibRawQuery query,
     Set<String> tables,
   ) async {
     final excluded = excludedTypeNames;
     final placeholders = List.filled(excluded.length, '?').join(',');
+    if (_isSlim) {
+      final counts = await _slimTagCounts(query);
+      final entries = [
+        for (final entry in counts.entries)
+          if (!excluded.contains(entry.key)) entry,
+      ]..sort((a, b) {
+        final byCount = b.value.compareTo(a.value);
+        return byCount != 0 ? byCount : a.key.compareTo(b.key);
+      });
+      return {
+        'ok': true,
+        'tags': [
+          for (final entry in entries.take(120))
+            {'name': entry.key, 'count': entry.value},
+        ],
+      };
+    }
     if (tables.contains('index_categories')) {
       final rows = await query(
         'SELECT category_name AS name, video_count AS cnt '
@@ -767,6 +997,11 @@ class ActressLibraryDbFallback {
       );
       args.add(category);
     }
+    if (membership != null && _isSlim) {
+      // 瘦身：分类在 videos.category 行内列上。
+      terms.add('(v.category = ? AND $membership)');
+      args.add(category);
+    }
     if (hasReg) {
       terms.add(
         'v.vod_id IN (SELECT mlw.vod_id FROM magnet_library_works mlw '
@@ -822,7 +1057,30 @@ class ActressLibraryDbFallback {
       // 空登记：落到下面的现算，不回空列表。
     }
     final hasMagnet = await _magnetUrlScopeSql(query, tables);
-    if (hasMagnet == null || !tables.contains('video_category')) {
+    if (hasMagnet == null) {
+      return {'ok': true, 'categories': const []};
+    }
+    if (_isSlim) {
+      // 瘦身现算：分类读 videos.category。
+      final rows = await query(
+        'SELECT v.category AS name, COUNT(DISTINCT v.vod_id) AS c '
+        'FROM videos v '
+        "WHERE TRIM(COALESCE(v.category, '')) <> '' AND $hasMagnet "
+        'GROUP BY v.category ORDER BY v.category',
+      );
+      return {
+        'ok': true,
+        'categories': [
+          for (final row in rows)
+            if ((row['name']?.toString() ?? '').isNotEmpty)
+              {
+                'name': row['name'].toString(),
+                'count': (row['c'] as num?)?.toInt() ?? 0,
+              },
+        ],
+      };
+    }
+    if (!tables.contains('video_category')) {
       return {'ok': true, 'categories': const []};
     }
     final rows = await query(
@@ -886,7 +1144,7 @@ class ActressLibraryDbFallback {
       tables,
       where: where,
       whereArgs: args,
-      orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+      orderBy: _latestOrder,
       limit: limit,
       offset: (page - 1) * limit,
     );
@@ -928,7 +1186,7 @@ class ActressLibraryDbFallback {
       final rows = await query(
         'SELECT vod_id, play_url FROM video_play_urls '
         'WHERE vod_id IN ($marks) AND $magnetWhere '
-        'ORDER BY rowid',
+        'ORDER BY $_playUrlOrder',
         batch,
       );
       for (final row in rows) {
@@ -970,7 +1228,7 @@ class ActressLibraryDbFallback {
     if (tables.contains('video_play_urls')) {
       final urls = await query(
         'SELECT play_url FROM video_play_urls WHERE vod_id = ? '
-        'ORDER BY rowid LIMIT 8',
+        'ORDER BY $_playUrlOrder LIMIT 8',
         [vodId],
       );
       for (final row in urls) {
@@ -1060,6 +1318,12 @@ class ActressLibraryDbFallback {
           if ((row['name']?.toString() ?? '').isNotEmpty)
             row['name'].toString(),
       ];
+    } else if (_isSlim) {
+      // 瘦身：标签已随 _itemColumns 的 tagsText 拆进 item。
+      final rawTags = item['tags'];
+      if (rawTags is List) {
+        tags = [for (final tag in rawTags) tag.toString()];
+      }
     }
 
     var related = <Map<String, dynamic>>[];
@@ -1072,7 +1336,7 @@ class ActressLibraryDbFallback {
             'JOIN actresses a ON a.cate_id = va.cate_id '
             'WHERE a.name = ?)',
         whereArgs: [..._exclusionArgs, vodId, actresses.first],
-        orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+        orderBy: _latestOrder,
         limit: 12,
         offset: 0,
       );
@@ -1081,9 +1345,12 @@ class ActressLibraryDbFallback {
       related = await _videoRows(
         query,
         tables,
-        where: '$_exclusionSql AND v.vod_id <> ? AND v.type_name = ?',
+        // 瘦身库的 typeName 就是 videos.category 行内列。
+        where: _isSlim
+            ? '$_exclusionSql AND v.vod_id <> ? AND v.category = ?'
+            : '$_exclusionSql AND v.vod_id <> ? AND v.type_name = ?',
         whereArgs: [..._exclusionArgs, vodId, item['typeName']],
-        orderBy: 'v.vod_pubdate DESC, v.vod_id DESC',
+        orderBy: _latestOrder,
         limit: 12,
         offset: 0,
       );

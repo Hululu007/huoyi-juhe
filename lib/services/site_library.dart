@@ -10,6 +10,8 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_log.dart';
 import 'import_debug_log.dart';
+import 'import_failure_record.dart';
+import 'import_memory_pragmas.dart';
 import 'live_sources.dart';
 import 'public_folder.dart';
 import 'site_library_bundle.dart';
@@ -438,6 +440,10 @@ class SiteLibraryImporter {
     try {
       executor = await _executorFactory(tempPath);
       await executor.execute('PRAGMA foreign_keys=OFF');
+      await executor.execute('PRAGMA synchronous=OFF');
+      // 导入临时连接内存纪律（缓存 32MB＋关映射，见
+      // import_memory_pragmas.dart 的账本）。
+      await applyImportMemoryPragmas(executor.execute);
       var statements = 0;
       var bytesRead = 0;
       var lastReportedBytes = 0;
@@ -534,24 +540,30 @@ class SiteLibraryImporter {
       await executor.close();
       executor = null;
 
-      // 换库：备份现库为 .bak → 临时库改名顶替。
+      // 换库（原子化，2026-11-29 批）：现库先改名成 .bak、临
+      // 时库再改名就位——全程改名不拷贝（旧实现整份拷贝现库：
+      // 慢、占盘，拷贝途中被杀还会留下半份 .bak）。进程若恰
+      // 好在两步之间被杀，现库缺失但 .bak 完好，服务层
+      // load() 开头会先把 .bak 改名恢复。
       final liveFile = File(dbPath);
-      final bakPath = '$dbPath.bak';
+      final bakFile = File('$dbPath.bak');
       final liveExists = await liveFile.exists();
-      if (liveExists) {
-        await liveFile.copy(bakPath);
-      }
       try {
+        if (liveExists) {
+          if (await bakFile.exists()) await bakFile.delete();
+          await liveFile.rename(bakFile.path);
+        }
         await tempFile.rename(dbPath);
       } catch (e) {
         if (!await liveFile.exists() && liveExists) {
           try {
-            await File(bakPath).copy(dbPath);
+            await bakFile.rename(dbPath);
           } catch (_) {}
         }
         return SiteLibraryImportOutcome(
           ok: false,
-          error: '换库失败：$e（已恢复原库）',
+          error:
+              '换库失败：${sanitizeImportFailureReason('$e')}（已恢复原库）',
         );
       }
       return SiteLibraryImportOutcome(
@@ -851,6 +863,18 @@ class SiteLibraryService {
     final dir = await _libraryDir();
     final dbFile = File('${dir.path}/site_library.db');
     if (!await dbFile.exists()) {
+      // 换库两步改名之间进程被杀的恢复（2026-11-29 批）：正
+      // 式库缺失但 .bak 完好 → 改名恢复旧库，别让一次闪退
+      // 把站点库永久弄丢。
+      final bakFile = File('${dir.path}/site_library.db.bak');
+      if (await bakFile.exists()) {
+        try {
+          await bakFile.rename(dbFile.path);
+          AppLog.w('site-library', '站点库正式文件缺失，已从 .bak 恢复');
+        } catch (_) {}
+      }
+    }
+    if (!await dbFile.exists()) {
       _resetState();
       LiveSources.sqlSources = [];
       return;
@@ -1093,6 +1117,16 @@ class SiteLibraryService {
   /// 有自己导入的站点库、但还没有打包戳时，也装载一次覆盖
   /// （内容同源 639 站，无损）。全程 fail-soft：任何失败只当
   /// 没装上，绝不抛、不挡启动。
+  ///
+  /// 自愈口径（2026-11-29 站点全失修复批，用户真机报切站三
+  /// 区全 0 定案后加）：
+  /// - 戳命中的快路必须验 load() 后真读出站点（imported 且
+  ///   站数 >0）才算装成；读不出（库损坏/半成品/被旧坏版本
+  ///   写坏）一律穿落重装——旧实现「戳对＋文件在就 return」，
+  ///   坏库配好戳是永久全 0 陷阱。
+  /// - 戳只在「导入 ok 且导入自报站数与 load 后实读站数对平
+  ///   且 >0」后才落；验数不过与导入失败同样不写戳、下次启
+  ///   动重试，并把中文原因存进失败记录供管理页展示。
   Future<void> ensureBundledSiteLibraryLoaded() async {
     try {
       final data = await _assetBytesLoader(bundledSiteLibraryAssetPath);
@@ -1108,27 +1142,61 @@ class SiteLibraryService {
       final dbFile = File('${dir.path}/site_library.db');
       if (stamp == assetSha && await dbFile.exists()) {
         await load();
-        if (_imported) _bundledLoad = true;
-        return;
+        if (_imported && _stations.isNotEmpty) {
+          _bundledLoad = true;
+          return;
+        }
+        // 戳在、文件在、却读不出站点：不信任戳，穿落重装。
+        AppLog.w(
+          'site-library',
+          '打包站点库戳在但读不出站点（imported=$_imported，'
+          '站数=${_stations.length}），自愈重装',
+        );
+        unawaited(
+          ImportDebugLog.record(
+            stage: '打包站点库首启装载',
+            error: '戳命中但 load 后无站点，自愈重装',
+          ),
+        );
       }
       await dir.create(recursive: true);
       final tmp = File('${dir.path}/bundled_site_library.sql.gz');
       await tmp.writeAsBytes(bytes, flush: true);
       try {
         final outcome = await importLocalFile(localPath: tmp.path);
-        if (outcome.ok) {
+        final declared = outcome.stationCount;
+        final verified =
+            outcome.ok &&
+            declared > 0 &&
+            _imported &&
+            _stations.length == declared;
+        if (verified) {
           _bundledLoad = true;
           await prefs.setString(_bundledAssetStampKey, assetSha);
+          unawaited(
+            ImportFailureStore.clearIfScope(
+              ImportFailureStore.scopeBundledLoad,
+            ),
+          );
         } else {
           // 装载没成不写戳：下次启动照常重试（幂等）。失败原因
           // 必须留痕（20261129 加固：此前全程无声，真机出问题
-          // 只能靠猜）——应用日志一条 + 定点日志一条。
-          final reason = outcome.error ?? '未知原因';
+          // 只能靠猜）——应用日志一条 + 定点日志一条 + 失败记
+          // 录一条（管理页可见，用户截图即可报障）。
+          final reason = outcome.ok
+              ? '装载验数不过：导入报 $declared 站、实读 ${_stations.length} 站'
+              : (outcome.error ?? '未知原因');
           AppLog.w('site-library', '打包站点库导入未成功，下次启动重试：$reason');
           unawaited(
             ImportDebugLog.record(
               stage: '打包站点库首启装载',
               error: reason,
+            ),
+          );
+          unawaited(
+            ImportFailureStore.record(
+              scopeZh: ImportFailureStore.scopeBundledLoad,
+              reasonZh: reason,
             ),
           );
         }
@@ -1151,6 +1219,12 @@ class SiteLibraryService {
           stage: '打包站点库首启装载',
           error: error,
           stack: stack,
+        ),
+      );
+      unawaited(
+        ImportFailureStore.record(
+          scopeZh: ImportFailureStore.scopeBundledLoad,
+          reasonZh: '$error',
         ),
       );
     }
@@ -1192,6 +1266,7 @@ class SiteLibraryService {
           _stamp = null;
           await load(force: true);
         }
+        _recordImportOutcome(bundleOutcome);
         return bundleOutcome;
       }
       // 粗扫误报：不是合并文件，落回单段路。
@@ -1206,7 +1281,31 @@ class SiteLibraryService {
       _stamp = null;
       await load(force: true);
     }
+    _recordImportOutcome(outcome);
     return outcome;
+  }
+
+  /// 导入结果落「最近一次失败」记录（2026-11-29 失败可见化
+  /// 批）：成功清掉导入范围的旧失败；失败（用户主动取消除
+  /// 外）把中文原因存住，管理页进页直接展示——用户截图即
+  /// 可报障，不再依赖翻日志文件。打包首启装载走本方法时先
+  /// 记导入范围，ensure 随后会以「内置站点装载」范围覆盖，
+  /// 界面最终显示的是更具体的那条。
+  void _recordImportOutcome(SiteLibraryImportOutcome outcome) {
+    if (outcome.ok) {
+      unawaited(
+        ImportFailureStore.clearIfScope(ImportFailureStore.scopeImport),
+      );
+      return;
+    }
+    final error = outcome.error;
+    if (error == null || error.contains('已取消')) return;
+    unawaited(
+      ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeImport,
+        reasonZh: error,
+      ),
+    );
   }
 
   /// 删除站点库：删库文件与落盘代码目录，回名单态。

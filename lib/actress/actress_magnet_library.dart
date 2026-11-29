@@ -886,10 +886,21 @@ class ActressMagnetLibraryStore {
     Database db, {
     String sourceName = '',
   }) async {
-    for (final table in ['videos', 'video_category', 'video_play_urls']) {
+    for (final table in ['videos', 'video_play_urls']) {
       if (!await _tableExists(db, table)) {
         return const MagnetAutoRegisterOutcome(changed: false);
       }
+    }
+    // 分类来源两形态：完整库读 video_category.main_category；
+    // 瘦身库（2026-11-29 瘦身批）没有 video_category 表，分
+    // 类并进 videos.category 行内列——触发门与切片来源随之
+    // 切换，登记口径（切片=全部主分类、成员只认带磁力线路
+    // 的作品）一字不变。两样都没有才按结构不全跳过。
+    final hasCategoryTable = await _tableExists(db, 'video_category');
+    final slimCategories =
+        !hasCategoryTable && await _columnExists(db, 'videos', 'category');
+    if (!hasCategoryTable && !slimCategories) {
+      return const MagnetAutoRegisterOutcome(changed: false);
     }
     if (await _magnetUrlCount(db) == 0) {
       return const MagnetAutoRegisterOutcome(changed: false);
@@ -899,11 +910,17 @@ class ActressMagnetLibraryStore {
     final existing = {
       for (final row in existingRows) row['name'].toString(),
     };
-    final categoryRows = await db.rawQuery(
-      'SELECT main_category FROM video_category '
-      "WHERE TRIM(COALESCE(main_category, '')) <> '' "
-      'GROUP BY main_category ORDER BY main_category',
-    );
+    final categoryRows = slimCategories
+        ? await db.rawQuery(
+            'SELECT category AS main_category FROM videos '
+            "WHERE TRIM(COALESCE(category, '')) <> '' "
+            'GROUP BY category ORDER BY category',
+          )
+        : await db.rawQuery(
+            'SELECT main_category FROM video_category '
+            "WHERE TRIM(COALESCE(main_category, '')) <> '' "
+            'GROUP BY main_category ORDER BY main_category',
+          );
     final namedSlices = [
       for (final row in categoryRows) row['main_category'].toString(),
     ];
@@ -915,13 +932,19 @@ class ActressMagnetLibraryStore {
         'WHERE u.vod_id = v.vod_id AND '
         "(LOWER(TRIM(u.play_url)) LIKE 'magnet:%'"
         "${hasPlayFrom ? " OR LOWER(TRIM(COALESCE(u.play_from, ''))) = 'magnet'" : ''}))";
-    final uncategorizedRows = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM videos v '
-      'LEFT JOIN video_category c ON c.vod_id = v.vod_id '
-      "WHERE (c.vod_id IS NULL "
-      "OR TRIM(COALESCE(c.main_category, '')) = '') "
-      'AND $magnetWork',
-    );
+    final uncategorizedRows = slimCategories
+        ? await db.rawQuery(
+            'SELECT COUNT(*) AS c FROM videos v '
+            "WHERE TRIM(COALESCE(v.category, '')) = '' "
+            'AND $magnetWork',
+          )
+        : await db.rawQuery(
+            'SELECT COUNT(*) AS c FROM videos v '
+            'LEFT JOIN video_category c ON c.vod_id = v.vod_id '
+            "WHERE (c.vod_id IS NULL "
+            "OR TRIM(COALESCE(c.main_category, '')) = '') "
+            'AND $magnetWork',
+          );
     final hasUncategorized =
         ((uncategorizedRows.first['c'] as num?)?.toInt() ?? 0) > 0;
     // 兜底片名按来源文件名取并剥常见后缀（magnetLibraryName
@@ -976,26 +999,47 @@ class ActressMagnetLibraryStore {
         });
         final isFallback = createFallback && slice == fallbackName;
         if (!isFallback) {
-          await txn.execute(
-            'INSERT OR IGNORE INTO magnet_library_works '
-            '(library_id, vod_id, was_existing) '
-            'SELECT ?, v.vod_id, 1 FROM videos v '
-            'JOIN video_category c ON c.vod_id = v.vod_id '
-            'WHERE c.main_category = ? AND $magnetWork',
-            [libraryId, slice],
-          );
+          if (slimCategories) {
+            await txn.execute(
+              'INSERT OR IGNORE INTO magnet_library_works '
+              '(library_id, vod_id, was_existing) '
+              'SELECT ?, v.vod_id, 1 FROM videos v '
+              'WHERE v.category = ? AND $magnetWork',
+              [libraryId, slice],
+            );
+          } else {
+            await txn.execute(
+              'INSERT OR IGNORE INTO magnet_library_works '
+              '(library_id, vod_id, was_existing) '
+              'SELECT ?, v.vod_id, 1 FROM videos v '
+              'JOIN video_category c ON c.vod_id = v.vod_id '
+              'WHERE c.main_category = ? AND $magnetWork',
+              [libraryId, slice],
+            );
+          }
         }
         if (isFallback || slice == foldInto) {
-          await txn.execute(
-            'INSERT OR IGNORE INTO magnet_library_works '
-            '(library_id, vod_id, was_existing) '
-            'SELECT ?, v.vod_id, 1 FROM videos v '
-            'LEFT JOIN video_category c ON c.vod_id = v.vod_id '
-            "WHERE (c.vod_id IS NULL "
-            "OR TRIM(COALESCE(c.main_category, '')) = '') "
-            'AND $magnetWork',
-            [libraryId],
-          );
+          if (slimCategories) {
+            await txn.execute(
+              'INSERT OR IGNORE INTO magnet_library_works '
+              '(library_id, vod_id, was_existing) '
+              'SELECT ?, v.vod_id, 1 FROM videos v '
+              "WHERE TRIM(COALESCE(v.category, '')) = '' "
+              'AND $magnetWork',
+              [libraryId],
+            );
+          } else {
+            await txn.execute(
+              'INSERT OR IGNORE INTO magnet_library_works '
+              '(library_id, vod_id, was_existing) '
+              'SELECT ?, v.vod_id, 1 FROM videos v '
+              'LEFT JOIN video_category c ON c.vod_id = v.vod_id '
+              "WHERE (c.vod_id IS NULL "
+              "OR TRIM(COALESCE(c.main_category, '')) = '') "
+              'AND $magnetWork',
+              [libraryId],
+            );
+          }
         }
         // 线路登记只记磁力线路（两道尺，与计数口径一致）：
         // 普通线路不是磁力库带来的，不进登记。
@@ -1022,15 +1066,27 @@ class ActressMagnetLibraryStore {
             [libraryId, libraryId],
           );
         }
-        await txn.execute(
-          'INSERT OR IGNORE INTO magnet_library_categories '
-          '(library_id, vod_id, main_category, was_existing) '
-          'SELECT ?, c.vod_id, c.main_category, 1 '
-          'FROM video_category c '
-          'JOIN magnet_library_works w '
-          'ON w.library_id = ? AND w.vod_id = c.vod_id',
-          [libraryId, libraryId],
-        );
+        if (slimCategories) {
+          await txn.execute(
+            'INSERT OR IGNORE INTO magnet_library_categories '
+            '(library_id, vod_id, main_category, was_existing) '
+            'SELECT ?, v.vod_id, v.category, 1 '
+            'FROM videos v '
+            'JOIN magnet_library_works w '
+            'ON w.library_id = ? AND w.vod_id = v.vod_id',
+            [libraryId, libraryId],
+          );
+        } else {
+          await txn.execute(
+            'INSERT OR IGNORE INTO magnet_library_categories '
+            '(library_id, vod_id, main_category, was_existing) '
+            'SELECT ?, c.vod_id, c.main_category, 1 '
+            'FROM video_category c '
+            'JOIN magnet_library_works w '
+            'ON w.library_id = ? AND w.vod_id = c.vod_id',
+            [libraryId, libraryId],
+          );
+        }
         final works = await _countWhere(
           txn,
           'magnet_library_works',

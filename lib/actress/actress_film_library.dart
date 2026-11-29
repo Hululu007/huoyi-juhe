@@ -81,6 +81,31 @@ bool filmIsStrictVideosSchema(GenericDbSchema schema) {
   return tables.contains('video_actress') && tables.contains('video_category');
 }
 
+/// 瘦身结构判定（2026-11-29 瘦身批）：作品表是 videos +
+/// video_actress 关联表在，videos 带 category/tags 行内列，
+/// 且没有 video_category 表。它是严格结构的一个子形态：
+/// 影视库按严格路走（[FilmLibraryService.isStrict] 对它也
+/// 为 true），查询内部按瘦身字段分流（分类读
+/// videos.category、标签读 videos.tags 文本、播放地址走
+/// video_play_urls 两步补、排序不用 vod_pubdate）。
+bool filmIsSlimVideosSchema(GenericDbSchema schema) {
+  // 不依赖通用探针的作品表选择（瘦身 videos 没有内嵌播放
+  // 列，探针未必把它选作作品表）：直接按表名 + 列名判。
+  GenericDbTableMapping? videos;
+  for (final t in schema.tables) {
+    if (t.table == 'videos') {
+      videos = t;
+      break;
+    }
+  }
+  if (videos == null) return false;
+  final tables = {for (final t in schema.tables) t.table};
+  if (!tables.contains('video_actress')) return false;
+  if (tables.contains('video_category')) return false;
+  return videos.allColumns.contains('category') &&
+      videos.allColumns.contains('tags');
+}
+
 /// 影视库统一条目：严格路径 SQL 行与通用路径 [GenericDbWork] 都
 /// 转成它，列表/详情/修复共用。
 class FilmLibraryEntry {
@@ -215,8 +240,16 @@ class FilmLibraryService implements FilmDbFallbackProvider {
 
   bool get isOpen => _readDb != null;
 
-  /// 严格结构（女优库 videos 表）时为 true。
-  bool get isStrict => _schema != null && filmIsStrictVideosSchema(_schema!);
+  /// 严格结构（女优库 videos 表）时为 true；瘦身结构是它的
+  /// 子形态、同样为 true（查询内部再按 [isSlim] 分流）。
+  bool get isStrict =>
+      _schema != null &&
+      (filmIsStrictVideosSchema(_schema!) ||
+          filmIsSlimVideosSchema(_schema!));
+
+  /// 瘦身结构（format='actress_library_slim' 的字段形态）。
+  bool get isSlim =>
+      _schema != null && filmIsSlimVideosSchema(_schema!);
 
   GenericDbSchema? get schema => _schema;
 
@@ -270,7 +303,8 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     _readDb = db;
     final schema = await probeGenericDbSchema(db);
     _schema = schema;
-    final strict = filmIsStrictVideosSchema(schema);
+    final strict =
+        filmIsStrictVideosSchema(schema) || filmIsSlimVideosSchema(schema);
     GenericDbReader? generic;
     if (!strict) {
       generic = await database.genericReader();
@@ -316,12 +350,24 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     if (isStrict) {
       final db = _readDb;
       if (db != null) {
-        final rows = await db.rawQuery(
-          'SELECT m3u8_url FROM videos WHERE m3u8_url IS NOT NULL '
-          'AND m3u8_url <> \'\' LIMIT 200',
-        );
-        for (final row in rows) {
-          add(row['m3u8_url']?.toString() ?? '');
+        if (isSlim) {
+          // 瘦身：地址都在 video_play_urls，取前 200 条 http
+          // 地址算众数域名（磁力地址不参与）。
+          final rows = await db.rawQuery(
+            'SELECT play_url FROM video_play_urls '
+            "WHERE play_url LIKE 'http%' LIMIT 200",
+          );
+          for (final row in rows) {
+            add(row['play_url']?.toString() ?? '');
+          }
+        } else {
+          final rows = await db.rawQuery(
+            'SELECT m3u8_url FROM videos WHERE m3u8_url IS NOT NULL '
+            'AND m3u8_url <> \'\' LIMIT 200',
+          );
+          for (final row in rows) {
+            add(row['m3u8_url']?.toString() ?? '');
+          }
         }
       }
     } else {
@@ -343,6 +389,18 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     final db = _readDb;
     if (db == null) return [];
     if (isStrict) {
+      if (isSlim) {
+        // 瘦身：分类读 videos.category 行内列。
+        final rows = await db.rawQuery(
+          'SELECT category AS main_category, COUNT(*) AS c FROM videos '
+          'WHERE category IS NOT NULL AND category <> \'\' '
+          'GROUP BY category ORDER BY c DESC',
+        );
+        return [
+          for (final row in rows)
+            (row['main_category'].toString(), (row['c'] as num).toInt()),
+        ];
+      }
       final rows = await db.rawQuery(
         'SELECT main_category, COUNT(*) AS c FROM video_category '
         'WHERE main_category IS NOT NULL AND main_category <> \'\' '
@@ -371,6 +429,15 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   Future<List<String>> sites() async {
     final db = _readDb;
     if (db == null || !isStrict) return [];
+    if (isSlim) {
+      // 瘦身：站点维度在 video_play_urls.play_from。
+      final rows = await db.rawQuery(
+        'SELECT DISTINCT play_from AS vod_play_from FROM video_play_urls '
+        'WHERE play_from IS NOT NULL AND play_from <> \'\' '
+        'ORDER BY play_from',
+      );
+      return [for (final row in rows) row['vod_play_from'].toString()];
+    }
     final rows = await db.rawQuery(
       'SELECT DISTINCT vod_play_from FROM videos '
       'WHERE vod_play_from IS NOT NULL AND vod_play_from <> \'\' '
@@ -398,6 +465,33 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     final db = _readDb;
     if (db == null) return [];
     if (isStrict) {
+      if (isSlim) {
+        // 瘦身：没有 type_name 维度，文件夹就是分类本身
+        //（videos.category）；标签走 tags 文本谓词。
+        final where = <String>[
+          "v.category IS NOT NULL AND TRIM(v.category) <> ''",
+        ];
+        final args = <Object?>[];
+        if (videoTag.isNotEmpty) {
+          final (predicate, predicateArgs) = _slimTagPredicate(videoTag);
+          where.add(predicate);
+          args.addAll(predicateArgs);
+        }
+        if (category.isNotEmpty) {
+          where.add('v.category = ?');
+          args.add(category);
+        }
+        final rows = await db.rawQuery(
+          'SELECT v.category AS name, COUNT(*) AS c FROM videos v '
+          'WHERE ${where.join(' AND ')} '
+          'GROUP BY v.category ORDER BY c DESC',
+          args,
+        );
+        return [
+          for (final row in rows)
+            (row['name'].toString(), (row['c'] as num).toInt()),
+        ];
+      }
       if (videoTag.isNotEmpty && !await _hasVideoTagTable(db)) return [];
       final where = <String>[
         "v.type_name IS NOT NULL AND TRIM(v.type_name) <> ''",
@@ -459,6 +553,55 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     if (isStrict) {
       final db = _readDb;
       if (db == null) return covers;
+      if (isSlim) {
+        // 瘦身：文件夹=分类（videos.category），首条取最小
+        // vod_id，与 typeFolders 瘦身口径一致。
+        final where = <String>[
+          "v.category IS NOT NULL AND TRIM(v.category) <> ''",
+        ];
+        final args = <Object?>[];
+        if (videoTag.isNotEmpty) {
+          final (predicate, predicateArgs) = _slimTagPredicate(videoTag);
+          where.add(predicate);
+          args.addAll(predicateArgs);
+        }
+        if (category.isNotEmpty) {
+          where.add('v.category = ?');
+          args.add(category);
+        }
+        final firstRows = await db.rawQuery(
+          'SELECT v.category AS name, MIN(v.vod_id) AS first_id '
+          'FROM videos v '
+          'WHERE ${where.join(' AND ')} GROUP BY v.category',
+          args,
+        );
+        final firstByType = <String, String>{
+          for (final row in firstRows)
+            row['name'].toString(): row['first_id'].toString(),
+        };
+        final wanted = <String>[
+          for (final name in typeNames)
+            if (firstByType[name] != null) firstByType[name]!,
+        ];
+        if (wanted.isEmpty) {
+          return {for (final name in typeNames) name: ''};
+        }
+        final placeholders = List.filled(wanted.length, '?').join(',');
+        final coverRows = await db.rawQuery(
+          'SELECT vod_id, pic_url FROM videos '
+          'WHERE vod_id IN ($placeholders)',
+          wanted,
+        );
+        final coverById = <String, String>{
+          for (final row in coverRows)
+            row['vod_id'].toString(): (row['pic_url']?.toString() ?? ''),
+        };
+        for (final name in typeNames) {
+          final firstId = firstByType[name];
+          covers[name] = firstId == null ? '' : (coverById[firstId] ?? '');
+        }
+        return covers;
+      }
       if (videoTag.isNotEmpty && !await _hasVideoTagTable(db)) {
         return {for (final name in typeNames) name: ''};
       }
@@ -548,6 +691,114 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return reader.tagFacet();
   }
 
+  /// 瘦身行列集：与严格结构同一套键名（缺的列以空字面量
+  /// 占位），让 _strictRowToEntry/_strictRowsWithActresses
+  /// 一条装配路走到底；分类与类型都取 videos.category。
+  static const String _slimRowColumns =
+      'v.vod_id, v.title, v.pic_url, '
+      "'' AS m3u8_url, '' AS vod_play_url, '' AS vod_play_from, "
+      "'' AS vod_pubdate, '' AS vod_remarks, v.category AS type_name, "
+      "'' AS vod_content, v.category AS main_category";
+
+  /// 瘦身标签命中谓词（videos.tags 是 '|' 分隔文本，按段
+  /// 命中；别名固定 v）。与数据层/桥层同一口径。
+  (String, List<Object?>) _slimTagPredicate(String tag) {
+    final escaped = tag
+        .replaceAll('\\', '\\\\')
+        .replaceAll('%', '\\%')
+        .replaceAll('_', '\\_');
+    return (
+      "(v.tags = ? OR v.tags LIKE ? ESCAPE '\\' "
+          "OR v.tags LIKE ? ESCAPE '\\' "
+          "OR v.tags LIKE ? ESCAPE '\\')",
+      [tag, '$escaped|%', '%|$escaped', '%|$escaped|%'],
+    );
+  }
+
+  /// 瘦身作品筛选条件（listFilms/countFilms 共用）：分类与
+  /// 类型名都读 videos.category、站点读 video_play_urls 的
+  /// play_from、标签走 tags 文本谓词、女优与关键词同严格路。
+  ({String sql, List<Object?> args}) _slimFilmWhere({
+    String category = '',
+    String site = '',
+    String actress = '',
+    String typeName = '',
+    String videoTag = '',
+    String query = '',
+  }) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (category.isNotEmpty) {
+      where.add('v.category = ?');
+      args.add(category);
+    }
+    if (site.isNotEmpty) {
+      where.add(
+        'EXISTS (SELECT 1 FROM video_play_urls u '
+        'WHERE u.vod_id = v.vod_id AND u.play_from = ?)',
+      );
+      args.add(site);
+    }
+    if (actress.isNotEmpty) {
+      where.add(
+        'v.vod_id IN (SELECT vod_id FROM video_actress '
+        'WHERE cate_id = ?)',
+      );
+      args.add(actress);
+    }
+    if (typeName.isNotEmpty) {
+      where.add('v.category = ?');
+      args.add(typeName);
+    }
+    if (videoTag.isNotEmpty) {
+      final (predicate, predicateArgs) = _slimTagPredicate(videoTag);
+      where.add(predicate);
+      args.addAll(predicateArgs);
+    }
+    final q = query.trim();
+    if (q.isNotEmpty) {
+      final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
+      where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
+      args.addAll([like, like]);
+    }
+    return (sql: where.join(' AND '), args: args);
+  }
+
+  /// 瘦身行播放地址两步补：按本批 vod_id 批量取
+  /// video_play_urls 首条（主键序），回填 m3u8_url /
+  /// vod_play_from 键（行是只读映射，复制后回填）。
+  Future<List<Map<String, Object?>>> _slimRowsWithPlay(
+    List<Map<String, Object?>> rows,
+  ) async {
+    final db = _readDb;
+    if (db == null || rows.isEmpty) return rows;
+    final ids = [for (final row in rows) row['vod_id']?.toString() ?? ''];
+    final inList = List.filled(ids.length, '?').join(',');
+    final urlRows = await db.rawQuery(
+      'SELECT vod_id, play_url, play_from FROM video_play_urls '
+      'WHERE vod_id IN ($inList) ORDER BY play_url',
+      ids,
+    );
+    final firstById = <String, Map<String, Object?>>{};
+    for (final row in urlRows) {
+      firstById.putIfAbsent(row['vod_id'].toString(), () => row);
+    }
+    return [
+      for (final row in rows)
+        {
+          ...row,
+          'm3u8_url':
+              firstById[row['vod_id']?.toString() ?? '']?['play_url']
+                  ?.toString() ??
+              '',
+          'vod_play_from':
+              firstById[row['vod_id']?.toString() ?? '']?['play_from']
+                  ?.toString() ??
+              '',
+        },
+    ];
+  }
+
   Future<bool> _hasVideoTagTable(Database db) async {
     final cached = _hasVideoTagTableCache;
     if (cached != null) return cached;
@@ -581,6 +832,23 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     final db = _readDb;
     if (db == null) return [];
     if (isStrict) {
+      if (isSlim) {
+        final slimWhere = _slimFilmWhere(
+          category: category,
+          site: site,
+          actress: actress,
+          typeName: typeName,
+          videoTag: videoTag,
+          query: query,
+        );
+        final slimRows = await db.rawQuery(
+          'SELECT $_slimRowColumns FROM videos v '
+          '${slimWhere.sql.isEmpty ? '' : 'WHERE ${slimWhere.sql}'} '
+          'ORDER BY v.vod_id LIMIT ? OFFSET ?',
+          [...slimWhere.args, limit, offset],
+        );
+        return _strictRowsWithActresses(await _slimRowsWithPlay(slimRows));
+      }
       final where = <String>[];
       final args = <Object?>[];
       if (category.isNotEmpty) {
@@ -676,6 +944,22 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     final db = _readDb;
     if (db == null) return 0;
     if (isStrict) {
+      if (isSlim) {
+        final slimWhere = _slimFilmWhere(
+          category: category,
+          site: site,
+          actress: actress,
+          typeName: typeName,
+          videoTag: videoTag,
+          query: query,
+        );
+        final slimRows = await db.rawQuery(
+          'SELECT COUNT(*) AS c FROM videos v '
+          '${slimWhere.sql.isEmpty ? '' : 'WHERE ${slimWhere.sql}'}',
+          slimWhere.args,
+        );
+        return (slimRows.first['c'] as num?)?.toInt() ?? 0;
+      }
       final where = <String>[];
       final args = <Object?>[];
       if (category.isNotEmpty) {
@@ -770,8 +1054,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final cleanVideoCategory = videoCategory.trim();
       if (cleanVideoCategory.isNotEmpty) {
         where.add(
-          'v.vod_id IN (SELECT vod_id FROM video_category '
-          'WHERE main_category = ?)',
+          isSlim
+              ? 'v.category = ?'
+              : 'v.vod_id IN (SELECT vod_id FROM video_category '
+                    'WHERE main_category = ?)',
         );
         args.add(cleanVideoCategory);
       }
@@ -780,6 +1066,18 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
         where.add('(v.title LIKE ? OR v.vod_id LIKE ?)');
         args.addAll([like, like]);
+      }
+      if (isSlim) {
+        // 瘦身：没有发行日期列，「最新在前」按主键倒序近似
+        //（导入序即新旧序）；行列与播放地址走瘦身两步补。
+        final slimRows = await db.rawQuery(
+          'SELECT $_slimRowColumns FROM videos v '
+          '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} '
+          'ORDER BY v.vod_id DESC LIMIT ? OFFSET ?',
+          [...args, limit, offset],
+        );
+        final withPlay = await _slimRowsWithPlay(slimRows);
+        return [for (final row in withPlay) _strictRowToEntry(row)];
       }
       final rows = await db.rawQuery(
         'SELECT v.vod_id, v.title, v.pic_url, v.m3u8_url, v.vod_play_url, '
@@ -816,8 +1114,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final cleanVideoCategory = videoCategory.trim();
       if (cleanVideoCategory.isNotEmpty) {
         where.add(
-          'v.vod_id IN (SELECT vod_id FROM video_category '
-          'WHERE main_category = ?)',
+          isSlim
+              ? 'v.category = ?'
+              : 'v.vod_id IN (SELECT vod_id FROM video_category '
+                    'WHERE main_category = ?)',
         );
         args.add(cleanVideoCategory);
       }
@@ -1090,6 +1390,14 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     final db = _readDb;
     if (db == null || vodIds.isEmpty) return const [];
     final inList = List.filled(vodIds.length, '?').join(',');
+    if (isSlim) {
+      final slimRows = await db.rawQuery(
+        'SELECT $_slimRowColumns FROM videos v '
+        'WHERE v.vod_id IN ($inList)',
+        vodIds,
+      );
+      return _strictRowsWithActresses(await _slimRowsWithPlay(slimRows));
+    }
     final rows = await db.rawQuery(
       'SELECT v.vod_id, v.title, v.pic_url, v.m3u8_url, v.vod_play_url, '
       'v.vod_play_from, v.vod_pubdate, v.vod_remarks, v.type_name, '

@@ -265,7 +265,13 @@ class DohResolver {
     DohProvider provider,
     Uri uri,
   ) async {
-    final client = HttpClient();
+    // 裸客户端用系统 DNS 引导、绝不能经全局覆写：覆写给出的客户端
+    // 挂着容灾连接工厂，DoH 查询会自引用（火蚁 dns_resolver 同款
+    // 守卫：runWithHttpOverrides + 空覆写建裸客户端）。
+    final client = HttpOverrides.runWithHttpOverrides<HttpClient>(
+      () => HttpClient(),
+      _PassthroughHttpOverrides(),
+    );
     // DoH 查询的意义就是绕开本地解析与代理：强制直连引导 IP，
     // 不读系统/环境代理（代理在时它自己会解析，DoH 也无从兜底）。
     if (!debugAllowProxy) {
@@ -523,19 +529,30 @@ Future<Socket> connectSocketWithTimeout(
 /// 建带容灾连接工厂的 [HttpClient]。DoH 开关关着时返回原生客户端
 /// （不挂工厂＝真关）。
 ///
-/// 注意：本函数经 `HttpClient()` 工厂构造客户端，工厂会先分发到当前
-/// 全局 [HttpOverrides]。全局覆写已安装时（见 [ResilientHttpOverrides]），
-/// 工厂进的是覆写的 `super` 实现、不会再绕回本函数，所以这里安全；
-/// 但覆写自己的 `createHttpClient` 绝不能调本函数或工厂——那会让
+/// 裸客户端的构造必须与全局覆写绝缘：经
+/// [HttpOverrides.runWithHttpOverrides] 在空覆写的 zone 里调工厂建
+/// （火蚁 network_client_builder / doh_fallback_client 同款守卫）。
+/// 旧写法直接调 `HttpClient()` 工厂——工厂会分发到当前全局覆写，
+/// 当时只因覆写的 `createHttpClient` 走 `super` 才没绕回来；安全性
+/// 系在覆写的实现细节上：一旦覆写改为委托本函数（最自然的重构），
 /// 工厂与覆写互相递归、构造必爆 StackOverflowError（20261129 真机
-/// 首页/短剧整页灰的根因：覆写装上后任何 HttpClient 构造都死）。
+/// 首页/短剧整页灰的根因正是覆写委托工厂的同型绕圈）。守卫建法让
+/// 本函数的终止性不再依赖覆写怎么写。
 HttpClient createResilientHttpClient({SecurityContext? context}) {
-  final client = HttpClient(context: context);
+  final client = HttpOverrides.runWithHttpOverrides<HttpClient>(
+    () => HttpClient(context: context),
+    _PassthroughHttpOverrides(),
+  );
   if (NetResiliencePreferences.instance.dohEnabled.value) {
     client.connectionFactory = ResilientConnectionFactory.connect;
   }
   return client;
 }
+
+/// 空覆写：`createHttpClient` 沿用基类实现（直接创建真实客户端），
+/// 供网络层内部建裸客户端时在 zone 内临时替换全局覆写、避免递归
+/// （火蚁各网络文件各带一份同名小类，此处同例）。
+class _PassthroughHttpOverrides extends HttpOverrides {}
 
 /// 全局 HttpOverrides：让全应用所有 `HttpClient()`（含 package:http
 /// 的 IOClient、CachedNetworkImage 的缓存管理器）在 DoH 开着时都走

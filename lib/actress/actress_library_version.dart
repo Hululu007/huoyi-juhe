@@ -21,6 +21,43 @@ import 'actress_database.dart' show applyActressDbReadPragmas;
 /// 仅作记录字段的取值说明，不作判定）。
 const actressLibraryMetaFormat = 'actress_library';
 
+/// 瘦身库 schema_meta 的 format 标识值（2026-11-29 瘦身批：
+/// 只留头像/封面/剧照/分类/标签/标题/播放链接的瘦表结构，
+/// 与完整库 [actressLibraryMetaFormat] 并行、互不顶替）。
+/// 与完整库不同：这个值**参与判定**——导入与读库层靠它（或
+/// 等价的结构特征）切换到瘦身口径，见 [isSlimLibraryDb]。
+const actressLibrarySlimMetaFormat = 'actress_library_slim';
+
+/// 一个 format 值是不是瘦身库。
+bool isSlimActressFormat(String format) =>
+    format == actressLibrarySlimMetaFormat;
+
+/// 已打开的库是不是瘦身结构：先认 schema_meta 的 format 标
+/// 记；标记缺失时按结构特征兜底（videos 有 category 与 tags
+/// 两列、且没有 video_category 表——完整库恰好相反）。
+/// 只读探测，任何异常按非瘦身处理（回落完整库口径，旧行为
+/// 不变）。
+Future<bool> isSlimLibraryDb(Database db) async {
+  try {
+    final info = await readActressLibraryVersion(
+      (sql) => db.rawQuery(sql),
+    );
+    if (info.format.isNotEmpty) return isSlimActressFormat(info.format);
+    final cols = await db.rawQuery('PRAGMA table_info(videos)');
+    final names = {for (final row in cols) '${row['name'] ?? ''}'};
+    if (!names.contains('category') || !names.contains('tags')) {
+      return false;
+    }
+    final tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' "
+      "AND name='video_category'",
+    );
+    return tables.isEmpty;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 从一个库里读到的版本信息（读不到的字段为空字符串）。
 /// 纯留痕数据：随激活记录落盘备查，不参与任何判定。
 class ActressLibraryVersionInfo {

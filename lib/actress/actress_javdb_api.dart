@@ -277,6 +277,7 @@ class JavdbMovieExtra {
     this.scoreCount = 0,
     this.poster = '',
     this.originTitle = '',
+    this.synopsis = '',
     this.tags = const [],
     this.relativeMovies = const [],
     this.actorMovies = const [],
@@ -303,6 +304,13 @@ class JavdbMovieExtra {
   /// 原标题（origin_title）：与页面标题不同时，详情页大标
   /// 题旁出「翻译」切换；接口没给/相同就是空/同值，不显示。
   final String originTitle;
+
+  /// 简介（2026-11-29 瘦身批）：v4 详情里的简介字段——字段
+  /// 名在本批无法联网实证，按候选键序（summary / plot /
+  /// content / description）取第一个非空真值；接口没给就
+  /// 是空，详情页简介区照旧不出（瘦身库不存简介，全靠这
+  /// 条联网补全，取不到不编造）。
+  final String synopsis;
 
   /// 相关分类名（tags[].name）：详情页标签行用。
   final List<String> tags;
@@ -959,6 +967,10 @@ class JavdbApiClient {
       return out;
     }
 
+    var synopsis = _javdbStr(map['summary']);
+    if (synopsis.isEmpty) synopsis = _javdbStr(map['plot']);
+    if (synopsis.isEmpty) synopsis = _javdbStr(map['content']);
+    if (synopsis.isEmpty) synopsis = _javdbStr(map['description']);
     return JavdbMovieExtra(
       actors: actors,
       stills: _javdbPreviewUrls(map['preview_images']),
@@ -967,6 +979,7 @@ class JavdbApiClient {
       scoreCount: scoreCount,
       poster: poster,
       originTitle: _javdbStr(map['origin_title']),
+      synopsis: synopsis.trim(),
       tags: tags,
       relativeMovies: moviesOf('relative_movies'),
       actorMovies: moviesOf('actor_movies'),

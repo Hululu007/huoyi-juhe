@@ -230,12 +230,20 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 手动刷新（下拉刷新、顶栏刷新钮）才清会话缓存、重查全部；
     // 平常进库走缓存（见 [NvkuEntryCache]），第二次进不再全量重查。
     if (refresh) NvkuEntryCache.clear();
+    // 作品首屏先行（2026-11-29 对齐火蚁成法）：此前首屏作品串行排在
+    // 收藏、影视库开库、分类取数之后——分类首入要走蜘蛛取分类（真机
+    // 上慢），作品请求迟迟发不出，这段时间列表停在空态，看着像没
+    // 加载，非要点分类胶囊（直接调 _loadWorks）才出。作品取数（站点
+    // 目录＋本地兜底）不依赖那三步：默认分类恒为 new（分类到达后只在
+    // 选中分类失效时回落 new）、收藏只是星标补强、影视库是文件夹/
+    // 库名/标签的另一路。进页面先发作品，其余随后补齐，不挡列表。
+    // 切库/导入完成回首页走的也是本方法（refresh），同理。
+    await _loadWorks(reset: true);
     await _loadFavorites();
-    // 文件夹先于作品加载：文件夹在首页最顶，作品随后；库打不开时
-    // 这里直接回空，不挡后面的作品加载。
+    // 影视库随后开（文件夹/库名标题/标签要用）；库打不开时这里直接
+    // 回空，不挡已出的作品列表。
     await _loadFilmLibrary();
     await _loadCategories();
-    await _loadWorks(reset: true);
   }
 
   void _onFolderScroll() {

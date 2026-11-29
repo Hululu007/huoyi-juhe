@@ -33,11 +33,17 @@ class ImportForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 在跑自报（2026-11-29 后台导入修复批）：Dart 侧的
+        // start 调用没抛错只证明命令投递出去了，服务到底起
+        // 没起来靠这个标记区分——插件 status 方法读它回执
+        // 给 Dart，确认不到即保活没生效、能定性不靠猜。
+        runningSinceMs = System.currentTimeMillis()
         createNotificationChannel()
         acquireWakeLock()
     }
 
     override fun onDestroy() {
+        runningSinceMs = 0L
         releaseWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -190,5 +196,10 @@ class ImportForegroundService : Service() {
 
         @Volatile
         private var currentText: String = "正在导入数据库…"
+
+        /** 服务在跑自报：onCreate 置为启动时刻、onDestroy
+         *  清零。插件 status 方法据此向 Dart 回执。 */
+        @Volatile
+        var runningSinceMs: Long = 0L
     }
 }

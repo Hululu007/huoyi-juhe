@@ -31,21 +31,45 @@ class ImportForegroundPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        // status 不走下面的 fail-soft 总吞：它就是给 Dart 查
+        // 服务在不在跑的回执通道（2026-11-29 后台导入修复
+        // 批）。服务从未起过时 runningSinceMs=0，如实回。
+        if (call.method == "status") {
+            val since = ImportForegroundService.runningSinceMs
+            result.success(
+                mapOf(
+                    "running" to (since > 0L),
+                    "sinceMs" to since
+                )
+            )
+            return
+        }
+        // start 单独回执投递结果：投递抛异常（多半被容器拒）
+        // 回 false，让 Dart 侧能把「没起来」记进日志定性；
+        // 仍不回 error，导入本身不受影响。
+        if (call.method == "start") {
+            var delivered = false
+            try {
+                val intent = Intent(context, ImportForegroundService::class.java).apply {
+                    putExtra(
+                        ImportForegroundService.EXTRA_TEXT,
+                        call.argument<String>("text") ?: "正在导入数据库…"
+                    )
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.startService(intent)
+                }
+                delivered = true
+            } catch (_: Throwable) {
+                delivered = false
+            }
+            result.success(delivered)
+            return
+        }
         try {
             when (call.method) {
-                "start" -> {
-                    val intent = Intent(context, ImportForegroundService::class.java).apply {
-                        putExtra(
-                            ImportForegroundService.EXTRA_TEXT,
-                            call.argument<String>("text") ?: "正在导入数据库…"
-                        )
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        ContextCompat.startForegroundService(context, intent)
-                    } else {
-                        context.startService(intent)
-                    }
-                }
                 "update" -> {
                     val intent = Intent(context, ImportForegroundService::class.java).apply {
                         action = ImportForegroundService.ACTION_UPDATE

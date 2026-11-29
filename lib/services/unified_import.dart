@@ -92,6 +92,43 @@ class UnifiedImportSniffer {
   /// video_play_urls 样本窗口：标记后这么多字节内找地址形态。
   static const _sampleWindowBytes = 600;
 
+  /// 库 format 标记嗅探（2026-11-29 瘦身批）：流式扫全文件
+  /// （.gz 流式解压、二进制 .db 按 latin1 字节扫），找
+  /// schema_meta 的 format 值，命中回
+  /// `actress_library_slim` / `actress_library`，扫不到回
+  /// null。瘦身标记是完整标记的超集（后者是前者的子串），
+  /// 判定优先级恒为瘦身在前：扫到瘦身标记即可定案提前回；
+  /// 只扫到完整标记必须扫完才定（防尾部才出现瘦身标记时
+  /// 误判）。本方法只负责「认格式」，不改变 [sniff] 的分发
+  /// 判定（分发仍走 actressDb/actressSql 两路，格式分流在
+  /// 导入器与读库层按 schema_meta 做）。
+  static Future<String?> sniffLibraryFormat(String path) async {
+    final file = File(path);
+    if (!await file.exists() || await file.length() == 0) return null;
+    try {
+      Stream<List<int>> stream = file.openRead();
+      if (path.toLowerCase().endsWith('.gz')) {
+        stream = stream.transform(gzip.decoder);
+      }
+      const slimPattern = 'actress_library_slim';
+      const fullPattern = 'actress_library';
+      const tailKeep = 32;
+      var tail = '';
+      var fullSeen = false;
+      await for (final chunk in stream) {
+        final data = tail + latin1.decode(chunk);
+        if (data.contains(slimPattern)) return slimPattern;
+        if (!fullSeen && data.contains(fullPattern)) fullSeen = true;
+        tail = data.length <= tailKeep
+            ? data
+            : data.substring(data.length - tailKeep);
+      }
+      return fullSeen ? fullPattern : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<UnifiedImportKind> sniff(String path) async {
     final file = File(path);
     if (!await file.exists() || await file.length() == 0) {
@@ -111,6 +148,31 @@ class UnifiedImportSniffer {
       }
     } catch (_) {
       return UnifiedImportKind.unknown;
+    }
+    // 1b. .db.gz（压缩的 SQLite 库文件）：解压流开头就是
+    //     SQLite 魔数 → 女优库 .db。必须排在流式文本扫之
+    //     前：数据库第一页里存着 CREATE TABLE 语句文本、
+    //     数据页里有 format 标记原文，按文本扫会把 .db.gz
+    //     误判成 .sql.gz 送进 SQL 回放路（2026-11-29 瘦身
+    //     批查实并修；完整库 .db.gz 此前同病、同样受益）。
+    //     只读解压流的头一小段，不整文件解压。
+    if (path.toLowerCase().endsWith('.gz')) {
+      try {
+        final buffer = <int>[];
+        await for (final chunk in file.openRead().transform(
+          gzip.decoder,
+        )) {
+          buffer.addAll(chunk);
+          if (buffer.length >= _sqliteMagic.length) break;
+        }
+        if (buffer.length >= _sqliteMagic.length &&
+            String.fromCharCodes(buffer.take(_sqliteMagic.length)) ==
+                _sqliteMagic) {
+          return UnifiedImportKind.actressDb;
+        }
+      } catch (_) {
+        // 解压流读不动：留给下面的文本扫按认不出处理。
+      }
     }
     // 2–5. 流式扫描（.gz 流式解压，解压失败按认不出）。
     try {

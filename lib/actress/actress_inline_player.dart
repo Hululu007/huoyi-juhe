@@ -30,6 +30,7 @@ class ActressInlinePlayer extends StatefulWidget {
     this.title = '',
     this.playerFactory,
     this.onPlaybackError,
+    this.onPlaybackStarted,
     this.onFullscreen,
     this.startPosition,
     this.loadTimeout = const Duration(seconds: 30),
@@ -50,6 +51,11 @@ class ActressInlinePlayer extends StatefulWidget {
   /// 播放出错（原生报错/起播超时）时回调外层（外层可自动
   /// 换下一条已验活线路）；参数是给用户看的原因。
   final void Function(String message)? onPlaybackError;
+
+  /// 真出画信号：播放中且进度已过零时回调一次（每次起播
+  /// 只报一次）。只是把地址递给播放器、还没真播起来不报
+  /// ——线路缓存的保存时机钉在它上面（搜到没播成不存）。
+  final void Function()? onPlaybackStarted;
 
   /// 全屏：点按时本控件先销毁自有播放器，再把当前播放
   /// 进度交给外层推整页播放器。为空则不显示全屏按钮。
@@ -72,6 +78,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   final _subs = <StreamSubscription<dynamic>>[];
   int? _textureId;
   var _firstFrame = false;
+  var _startedNotified = false;
   var _playing = false;
   var _buffering = true;
   var _position = Duration.zero;
@@ -240,6 +247,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     setState(() {
       _textureId = null;
       _firstFrame = false;
+      _startedNotified = false;
       _playing = false;
       _buffering = true;
       _position = startAt;
@@ -265,6 +273,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       player.playingStream.listen((playing) {
         if (mounted && stamp == _stamp) {
           setState(() => _playing = playing);
+          _maybeNotifyStarted();
           if (playing) {
             _scheduleHide();
           } else {
@@ -283,7 +292,10 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     );
     _subs.add(
       player.positionStream.listen((position) {
-        if (mounted && stamp == _stamp) setState(() => _position = position);
+        if (mounted && stamp == _stamp) {
+          setState(() => _position = position);
+          _maybeNotifyStarted();
+        }
       }),
     );
     _subs.add(
@@ -320,6 +332,16 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       if (!mounted || stamp != _stamp) return;
       _fail('起播失败：${_shortError(error)}', stamp);
     }
+  }
+
+  /// 真出画判定（与火蚁 onPlaybackStarted 同语义）：正在
+  /// 播放且进度已过零、且不在错误态，才算这条线路真播起
+  /// 来了；每次起播（每个 _stamp）只报一次。
+  void _maybeNotifyStarted() {
+    if (_startedNotified || !_playing || _error != null) return;
+    if (_position <= Duration.zero) return;
+    _startedNotified = true;
+    widget.onPlaybackStarted?.call();
   }
 
   void _fail(String message, int stamp) {

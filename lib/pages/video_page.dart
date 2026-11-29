@@ -514,7 +514,10 @@ class _VideoPageState extends State<VideoPage> {
       withCloudDriveSites(SourceRegistry.instance.custom),
       xp,
     );
-    if (entries.isEmpty || !mounted) return;
+    // 站全空时也开弹窗（2026-11-29 批）：弹窗右上角有导入入
+    // 口，全 0 状态下用户正需要它去导入/等自愈后的站回来；
+    // 旧实现 entries 为空直接 return，弹窗根本打不开。
+    if (!mounted) return;
     final initialZone = await _resolveInitialZone(entries);
     if (!mounted) return;
     final picked = await showSiteGridDialog(
@@ -524,6 +527,7 @@ class _VideoPageState extends State<VideoPage> {
       initialZone: initialZone,
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
+      onImport: _importSitesThenReopenVideoSwitcher,
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
       thumbCache: SiteThumbCache.instance,
       thumbFetcher: fetchSiteHomeCover,
@@ -545,6 +549,19 @@ class _VideoPageState extends State<VideoPage> {
       });
       _resolveVideoZoneCategory(picked);
     }
+  }
+
+  /// 切站弹窗右上角导入钮（2026-11-29 批，照火蚁站点列表右
+  /// 上角导入入口）：去既有「站源管理」页走既有导入流（不另
+  /// 造导入器），返回后重开弹窗，三区计数即时刷新。
+  Future<void> _importSitesThenReopenVideoSwitcher() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const SourceManagementPage(),
+      ),
+    );
+    if (!mounted) return;
+    await _openVideoZoneSiteSwitcher();
   }
 
   /// 弹窗里删/藏了当前午夜站：当前站不在可见表里就回落到首站（或空）。

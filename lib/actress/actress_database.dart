@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'actress_db_source.dart';
 import 'actress_generic_db.dart';
+import 'actress_library_version.dart';
 import 'actress_models.dart';
 import 'actress_mytv_bind.dart';
 
@@ -485,6 +486,16 @@ class SqfliteActressDatabase implements ActressDatabase {
   @override
   bool get isVideoLibrary => _videoLibraryMode;
 
+  /// 瘦身库模式（2026-11-29 瘦身批）：视频库模式的子形态——
+  /// 当前库是瘦身结构（format='actress_library_slim'）时为
+  /// true，名单/作品/分类/标签改读瘦身字段（分类
+  /// videos.category、标签 videos.tags 行内文本、无 rowid
+  /// 依赖）。由 _openDbAt 在视频库判定后探，close() 时清。
+  bool _slimLibraryMode = false;
+
+  /// 当前库是不是瘦身结构（页面/影视库判定用）。
+  bool get isSlimLibrary => _slimLibraryMode;
+
   /// 正在进行的开库 Future：并发调用共用同一份结果，不轮询自旋
   /// （旧的 10ms 自旋在开库挂起时越转越久，还会留 pending Timer）。
   Future<Database>? _openFuture;
@@ -572,6 +583,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     final isVideoDb =
         !isActressDb && await _looksLikeVideoLibraryDb(filePath);
     _videoLibraryMode = isVideoDb;
+    _slimLibraryMode = false;
     // 2026-11-28 database_closed 自查：必须独立连接——默认单例
     // 按路径返回缓存实例，与探库/本类其它实例共用同一句柄时，
     // 任一方 close 都会把页面正在用的活连接关掉。
@@ -590,6 +602,11 @@ class SqfliteActressDatabase implements ActressDatabase {
       await db.close();
       rethrow;
     }
+    // 瘦身探针（视频库形态之内再分）：schema_meta 的 format
+    // 标记优先、结构特征兜底（见 isSlimLibraryDb）。
+    if (isVideoDb) {
+      _slimLibraryMode = await isSlimLibraryDb(db);
+    }
     return db;
   }
 
@@ -601,6 +618,28 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// 作品劈成两半。所以按 rowid 找到这个人 → 取同名 → 返回**所有**
   /// 同名 cate_id，作品按这批 cate_id 一起取，才不漏。
   Future<List<String>> _videoCateIdsOf(Database db, int personRowId) async {
+    if (_slimLibraryMode) {
+      // 瘦身：人物 id 是汇总合成序号（无 rowid），先经汇总
+      // 序号反查人名，再按名取全部 cate_id。
+      final summary = await _summaryFor(db);
+      String? name;
+      for (final person in summary) {
+        if (person.firstRowid == personRowId) {
+          name = person.name;
+          break;
+        }
+      }
+      if (name == null) return const [];
+      final rows = await db.rawQuery(
+        'SELECT cate_id FROM actresses WHERE name = ?',
+        [name],
+      );
+      return [
+        for (final row in rows)
+          if ((row['cate_id']?.toString() ?? '').isNotEmpty)
+            row['cate_id'].toString(),
+      ];
+    }
     final rows = await db.rawQuery(
       'SELECT cate_id FROM actresses WHERE name = '
       '(SELECT name FROM actresses WHERE rowid = ?)',
@@ -679,6 +718,9 @@ class SqfliteActressDatabase implements ActressDatabase {
   ) async {
     final cateIds = await _videoCateIdsOf(db, personId);
     if (cateIds.isNotEmpty) return cateIds;
+    // 瘦身：回退路按 video_actress.rowid 反查，瘦身表无
+    // rowid，不许落进去（汇总路已是唯一正路）。
+    if (_slimLibraryMode) return const [];
     final name = await _cateIdOfVideoActressRow(db, personId);
     if (name == null) return const [];
     return [name];
@@ -719,6 +761,51 @@ class SqfliteActressDatabase implements ActressDatabase {
 
   Future<List<_PersonSummary>> _buildPersonSummary(Database db) async {
     final hasSex = await _hasActressSexColumn(db);
+    if (_slimLibraryMode) {
+      // 瘦身：actresses 是 WITHOUT ROWID 表，没有 rowid 可当
+      // 人物 id——改按 cate_id 定序枚举、同名归并时首见顺序
+      // 发合成序号当 id（personById/worksForPerson 都经汇总
+      // 的 name 反查 cate_id，序号本身不落库、不跨库比较）。
+      // sex 列在 slim2 修订里已回填，有列才读（同完整库）。
+      final perCate = await db.rawQuery(
+        'SELECT cate_id AS cate_id, COUNT(*) AS n '
+        'FROM video_actress GROUP BY cate_id',
+      );
+      final works = <String, int>{
+        for (final row in perCate)
+          row['cate_id'].toString(): (row['n'] as num?)?.toInt() ?? 0,
+      };
+      final people = await db.rawQuery(
+        'SELECT name AS name, cate_id AS cate_id, '
+        "COALESCE(NULLIF(avatar,''),'') AS avatar, "
+        "${hasSex ? "COALESCE(NULLIF(sex,''),'')" : "''"} AS sex "
+        'FROM actresses ORDER BY cate_id',
+      );
+      final byName = <String, _RollupAcc>{};
+      var seq = 0;
+      for (final row in people) {
+        final name = row['name']?.toString() ?? '';
+        final cateId = row['cate_id']?.toString() ?? '';
+        if (name.isEmpty || cateId.isEmpty) continue;
+        final acc = byName.putIfAbsent(name, () => _RollupAcc(++seq));
+        acc.avatar = preferLoadableAvatar(
+          acc.avatar,
+          row['avatar']?.toString() ?? '',
+        );
+        if ((row['sex']?.toString() ?? '') == 'male') acc.sex = 'male';
+        acc.works += works[cateId] ?? 0;
+      }
+      return [
+        for (final entry in byName.entries)
+          _PersonSummary(
+            firstRowid: entry.value.firstRowid,
+            name: entry.key,
+            avatar: entry.value.avatar,
+            works: entry.value.works,
+            sex: entry.value.sex,
+          ),
+      ];
+    }
     final perCate = await db.rawQuery(
       'SELECT cate_id AS cate_id, COUNT(*) AS n '
       'FROM video_actress GROUP BY cate_id',
@@ -765,6 +852,12 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// 第一次按最近更新排序时跑一遍，合并进内存汇总后不再重跑。
   Future<void> _ensureSummaryDates(Database db) async {
     if (_personSummaryDatesLoaded) return;
+    if (_slimLibraryMode) {
+      // 瘦身库没有发行日期列：日期维度不存在，直接标已加载
+      // （lastDate 恒空，最近更新排序自然回落到名字序）。
+      _personSummaryDatesLoaded = true;
+      return;
+    }
     final rows = await _summaryFor(db);
     final perCate = await db.rawQuery(
       'SELECT va.cate_id AS cate_id, MAX(v.vod_pubdate) AS d '
@@ -864,6 +957,43 @@ class SqfliteActressDatabase implements ActressDatabase {
       n++;
     }
     return n;
+  }
+
+  /// 瘦身标签命中谓词（videos.tags 是 '|' 分隔文本）：整段
+  /// 相等或处于首/中/尾段。alias 是 videos 表的别名。返回
+  /// (sql, args)。与桥兜底层的同名口径一致。
+  (String, List<Object?>) _slimTagsTextPredicate(String tag, String alias) {
+    final escaped = tag
+        .replaceAll('\\', '\\\\')
+        .replaceAll('%', '\\%')
+        .replaceAll('_', '\\_');
+    return (
+      "($alias.tags = ? OR $alias.tags LIKE ? ESCAPE '\\' "
+          "OR $alias.tags LIKE ? ESCAPE '\\' "
+          "OR $alias.tags LIKE ? ESCAPE '\\')",
+      [tag, '$escaped|%', '%|$escaped', '%|$escaped|%'],
+    );
+  }
+
+  /// 瘦身筛人：按作品侧条件（谓词里的 videos 别名固定 v2）
+  /// 求命中的人名集（人名与内存汇总的 name 同口径，精确名）。
+  Future<Set<String>> _slimPersonNamesWhere(
+    Database db,
+    String videoPredicate,
+    List<Object?> predicateArgs,
+  ) async {
+    final rows = await db.rawQuery(
+      'SELECT DISTINCT a.name AS name FROM video_actress va2 '
+      'JOIN videos v2 ON v2.vod_id = va2.vod_id '
+      'JOIN actresses a ON a.cate_id = va2.cate_id '
+      'WHERE $videoPredicate',
+      predicateArgs,
+    );
+    return {
+      for (final row in rows)
+        if ((row['name']?.toString() ?? '').isNotEmpty)
+          row['name'].toString(),
+    };
   }
 
   /// 当前打开库的文件指纹（大小 + 修改时间毫秒）：开库时记一次，
@@ -1160,6 +1290,25 @@ class SqfliteActressDatabase implements ActressDatabase {
           'works_count': (rows.first['c'] as num?)?.toInt() ?? 0,
         });
       }
+      if (_slimLibraryMode) {
+        // 瘦身：人物 id 是名单汇总的合成序号（actresses 无
+        // rowid），直接在汇总里按序号命中回人。
+        final summary = await _summaryFor(db);
+        for (final person in summary) {
+          if (person.firstRowid == localId) {
+            return ActressPerson(
+              localId: person.firstRowid,
+              displayName: person.name,
+              sex: person.sex,
+              avatarUrl: person.avatar,
+              worksCount: person.works,
+              rosterWorks: person.works,
+              exactWorks: person.works,
+            );
+          }
+        }
+        return null;
+      }
       // 2026-11-23：sex 列存在时一起取出来（详情页头显性别靠它；
       // 没这列时 videoLibraryPersonFromRow 按未知处理，不默认女）。
       final hasSex = await _hasActressSexColumn(db);
@@ -1285,8 +1434,14 @@ class SqfliteActressDatabase implements ActressDatabase {
     if (_videoLibraryMode) {
       // 2026-11-24 标签筛选：没有 video_tag 表的库筛不出带标签的
       // 作品，选了标签直接回空（不抛错、不暗地里回未过滤的列表）。
+      // 瘦身库例外：标签在 videos.tags 行内文本里，走下面的
+      // 瘦身分支按段命中筛。
       final useVideoTag = videoTag.isNotEmpty;
-      if (useVideoTag && !await _hasVideoTagTable(db)) return const [];
+      if (useVideoTag &&
+          !_slimLibraryMode &&
+          !await _hasVideoTagTable(db)) {
+        return const [];
+      }
       // 2026-11-22 用户令（男优与女优分开）：合并版库 actresses 带
       // sex 列（男优 257 位，按 who's 番号绑定作品），男优筛选按列
       // 过滤；老库没有 sex 列时保持改前行为（male 无结果）。
@@ -1391,6 +1546,50 @@ class SqfliteActressDatabase implements ActressDatabase {
         );
       }
 
+      if (_slimLibraryMode) {
+        // 瘦身带筛选：分类与册别（tag 值就是分类名）都读
+        // videos.category、作品标签读 videos.tags 行内文本。
+        // 先按作品侧条件求出命中的人名集，再回内存汇总按名
+        // 过滤切页（sex/query/排序与默认视图同一份口径）；
+        // 下面的现算 SQL 依赖 video_category/video_tag/
+        // rowid，瘦身库一样都没有，不许落进去。
+        var filtered = await _summaryFor(db);
+        if (category.isNotEmpty || tag.isNotEmpty) {
+          final wanted = category.isNotEmpty ? category : tag;
+          final names = await _slimPersonNamesWhere(
+            db,
+            'v2.category = ?',
+            [wanted],
+          );
+          filtered = [
+            for (final person in filtered)
+              if (names.contains(person.name)) person,
+          ];
+        }
+        if (useVideoTag) {
+          final (predicate, predicateArgs) = _slimTagsTextPredicate(
+            videoTag,
+            'v2',
+          );
+          final names = await _slimPersonNamesWhere(
+            db,
+            predicate,
+            predicateArgs,
+          );
+          filtered = [
+            for (final person in filtered)
+              if (names.contains(person.name)) person,
+          ];
+        }
+        return _summaryPage(
+          filtered,
+          sex: sex,
+          sort: sort,
+          query: query,
+          offset: offset,
+          limit: limit,
+        );
+      }
 
       // 带筛选（分类/册别/作品标签）时现算同一套归并：EXISTS 半
       // 连接筛人，per_cate 只算 COUNT（recentDesc 才 JOIN 取日期）。
@@ -1528,8 +1727,13 @@ class SqfliteActressDatabase implements ActressDatabase {
       final hasSex = await _hasActressSexColumn(db);
       if (sex != ActressSexFilter.all && !hasSex) return 0;
       // 2026-11-24 标签筛选：没有 video_tag 表的库选了标签回 0。
+      // 瘦身库例外（标签在 videos.tags 行内文本，走瘦身分支）。
       final useVideoTag = videoTag.isNotEmpty;
-      if (useVideoTag && !await _hasVideoTagTable(db)) return 0;
+      if (useVideoTag &&
+          !_slimLibraryMode &&
+          !await _hasVideoTagTable(db)) {
+        return 0;
+      }
       // 没有 actresses 表的外来库：按 video_actress.cate_id 分组计数
       //（与 listPersons 的回退同一口径）。
       if (!await _hasActressesTable(db)) {
@@ -1576,6 +1780,38 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (tag.isEmpty && !useVideoTag) {
         final summary = await _summaryFor(db);
         return _summaryCount(summary, sex: sex, query: query);
+      }
+      if (_slimLibraryMode) {
+        // 瘦身带筛选计数：与 listPersons 瘦身分支同一把尺
+        //（人名集过滤后走汇总计数）。
+        var filtered = await _summaryFor(db);
+        if (tag.isNotEmpty) {
+          final names = await _slimPersonNamesWhere(
+            db,
+            'v2.category = ?',
+            [tag],
+          );
+          filtered = [
+            for (final person in filtered)
+              if (names.contains(person.name)) person,
+          ];
+        }
+        if (useVideoTag) {
+          final (predicate, predicateArgs) = _slimTagsTextPredicate(
+            videoTag,
+            'v2',
+          );
+          final names = await _slimPersonNamesWhere(
+            db,
+            predicate,
+            predicateArgs,
+          );
+          filtered = [
+            for (final person in filtered)
+              if (names.contains(person.name)) person,
+          ];
+        }
+        return _summaryCount(filtered, sex: sex, query: query);
       }
       final args = <Object?>[];
       final conditions = <String>[];
@@ -1678,13 +1914,58 @@ class SqfliteActressDatabase implements ActressDatabase {
     if (_videoLibraryMode) {
       final useCategory = category != null && category.isNotEmpty;
       final useVideoTag = videoTag != null && videoTag.isNotEmpty;
-      if (useVideoTag && !await _hasVideoTagTable(db)) return const [];
+      if (useVideoTag &&
+          !_slimLibraryMode &&
+          !await _hasVideoTagTable(db)) {
+        return const [];
+      }
       // 2026-11-21：先按 rowid 取这个人（主键，瞬时），再用 cate_id
       // 反查作品。原来一条大 JOIN（videos × video_actress × actresses）
       // 再 ORDER BY 排序，32 万视频的库在手机上点一下要转半天，
       // 看着就是「点了头像没作品」。
       final cateIds = await _videoCateIdsForPerson(db, personId);
       if (cateIds.isEmpty) return const [];
+      if (_slimLibraryMode) {
+        // 瘦身：videos 无 rowid/日期/播放来源列——id 用窗口序
+        // 号（按 vod_id 定序、分页稳定）、日期留空、来源取
+        // video_play_urls 首条 play_from、分类读行内列、标
+        // 签走 tags 文本谓词。
+        final (tagPredicate, tagArgs) = useVideoTag
+            ? _slimTagsTextPredicate(videoTag, 'v')
+            : ('', const <Object?>[]);
+        final slimArgs = <Object?>[
+          ...cateIds,
+          if (useCategory) category,
+          ...tagArgs,
+          limit,
+          offset,
+        ];
+        final slimRows = await db.rawQuery(
+          'SELECT ROW_NUMBER() OVER (ORDER BY v.vod_id ASC) AS id, '
+          'v.vod_id AS code_key, v.title AS title, '
+          "'' AS date, "
+          'COALESCE((SELECT u.play_from FROM video_play_urls u '
+          'WHERE u.vod_id = v.vod_id ORDER BY u.play_url LIMIT 1), '
+          "'') AS site, "
+          'COALESCE((SELECT u.play_from FROM video_play_urls u '
+          'WHERE u.vod_id = v.vod_id ORDER BY u.play_url LIMIT 1), '
+          "'') AS cover_source, "
+          'v.pic_url AS cover_url, '
+          "COALESCE(v.category, '') AS category "
+          'FROM videos v '
+          'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
+          'WHERE cate_id IN (${_placeholders(cateIds.length)})) '
+          "${useCategory ? 'AND COALESCE(v.category, \'\') = ? ' : ''}"
+          '${useVideoTag ? 'AND $tagPredicate ' : ''}'
+          'ORDER BY v.vod_id ASC '
+          'LIMIT ? OFFSET ?',
+          slimArgs,
+        );
+        return [
+          for (final row in slimRows)
+            videoLibraryWorkFromRow(row, personId),
+        ];
+      }
       final inList = _placeholders(cateIds.length);
       final args = <Object?>[
         ...cateIds,
@@ -1745,9 +2026,32 @@ class SqfliteActressDatabase implements ActressDatabase {
     if (_videoLibraryMode) {
       final useCategory = category != null && category.isNotEmpty;
       final useVideoTag = videoTag != null && videoTag.isNotEmpty;
-      if (useVideoTag && !await _hasVideoTagTable(db)) return 0;
+      if (useVideoTag &&
+          !_slimLibraryMode &&
+          !await _hasVideoTagTable(db)) {
+        return 0;
+      }
       final cateIds = await _videoCateIdsForPerson(db, personId);
       if (cateIds.isEmpty) return 0;
+      if (_slimLibraryMode) {
+        final (tagPredicate, tagArgs) = useVideoTag
+            ? _slimTagsTextPredicate(videoTag, 'v')
+            : ('', const <Object?>[]);
+        final slimArgs = <Object?>[
+          ...cateIds,
+          if (useCategory) category,
+          ...tagArgs,
+        ];
+        final slimRows = await db.rawQuery(
+          'SELECT COUNT(*) AS c FROM videos v '
+          'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
+          'WHERE cate_id IN (${_placeholders(cateIds.length)})) '
+          "${useCategory ? 'AND COALESCE(v.category, \'\') = ?' : ''}"
+          '${useVideoTag ? 'AND $tagPredicate' : ''}',
+          slimArgs,
+        );
+        return (slimRows.first['c'] as num?)?.toInt() ?? 0;
+      }
       final inList = _placeholders(cateIds.length);
       final args = <Object?>[
         ...cateIds,
@@ -1787,6 +2091,29 @@ class SqfliteActressDatabase implements ActressDatabase {
     if (!_videoLibraryMode) return const {};
     final trimmed = name.trim();
     if (trimmed.isEmpty) return const {};
+    if (_slimLibraryMode) {
+      // 瘦身：videos 没有内嵌播放列，去重键的地址部分取
+      // video_play_urls 首条（主键序）。
+      try {
+        final rows = await db.rawQuery(
+          'SELECT v.vod_id AS vod_id, '
+          '(SELECT u.play_url FROM video_play_urls u '
+          'WHERE u.vod_id = v.vod_id ORDER BY u.play_url LIMIT 1) '
+          'AS first_url FROM videos v '
+          'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
+          'WHERE cate_id IN (SELECT cate_id FROM actresses '
+          'WHERE name = ?))',
+          [trimmed],
+        );
+        return {
+          for (final row in rows)
+            '${normalizeAvCode((row['vod_id'] ?? '').toString())}|'
+                '${extractPlayUrl(row['first_url'])}',
+        };
+      } catch (_) {
+        return const {};
+      }
+    }
     try {
       final rows = await db.rawQuery(
         'SELECT v.vod_id AS vod_id, v.m3u8_url AS m3u8_url, '
@@ -1819,6 +2146,18 @@ class SqfliteActressDatabase implements ActressDatabase {
 
   Future<List<(String, int)>> _dbCategoriesImpl() async {
     final db = await _open();
+    if (_slimLibraryMode) {
+      // 瘦身：分类在 videos.category 行内列。
+      final rows = await db.rawQuery(
+        'SELECT category AS main_category, COUNT(*) AS c FROM videos '
+        "WHERE category IS NOT NULL AND category <> '' "
+        'GROUP BY category ORDER BY c DESC',
+      );
+      return [
+        for (final row in rows)
+          (row['main_category'].toString(), (row['c'] as num).toInt()),
+      ];
+    }
     final rows = await db.rawQuery(
       'SELECT main_category, COUNT(*) AS c FROM video_category '
       "WHERE main_category IS NOT NULL AND main_category <> '' "
@@ -1839,6 +2178,30 @@ class SqfliteActressDatabase implements ActressDatabase {
 
   Future<List<(String, int)>> _dbTagsImpl() async {
     final db = await _open();
+    if (_slimLibraryMode) {
+      // 瘦身：标签在 videos.tags 行内文本里，一遍扫 Dart 聚合
+      //（数据批实测逐标签 LIKE 计数不可行，一遍聚合亚秒级）。
+      final rows = await db.rawQuery(
+        "SELECT tags FROM videos WHERE tags IS NOT NULL AND tags <> ''",
+      );
+      final counts = <String, int>{};
+      for (final row in rows) {
+        final text = row['tags']?.toString() ?? '';
+        if (text.isEmpty) continue;
+        final seen = <String>{};
+        for (final part in text.split('|')) {
+          final tag = part.trim();
+          if (tag.isEmpty || !seen.add(tag)) continue;
+          counts[tag] = (counts[tag] ?? 0) + 1;
+        }
+      }
+      final entries = counts.entries.toList()
+        ..sort((a, b) {
+          final byCount = b.value.compareTo(a.value);
+          return byCount != 0 ? byCount : a.key.compareTo(b.key);
+        });
+      return [for (final entry in entries) (entry.key, entry.value)];
+    }
     final rows = await db.rawQuery(
       'SELECT tag_name, COUNT(*) AS c FROM video_tag '
       "WHERE tag_name IS NOT NULL AND tag_name <> '' "
@@ -1869,6 +2232,26 @@ class SqfliteActressDatabase implements ActressDatabase {
       final cateIds = await _videoCateIdsForPerson(db, personId);
       if (cateIds.isEmpty) return const [];
       final inList = _placeholders(cateIds.length);
+      if (_slimLibraryMode) {
+        // 瘦身：分类读 videos.category 行内列。
+        final rows = await db.rawQuery(
+          "SELECT COALESCE(v.category, '') AS name, "
+          'COUNT(*) AS c FROM videos v '
+          'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
+          'WHERE cate_id IN ($inList)) '
+          "AND COALESCE(v.category, '') <> '' "
+          "GROUP BY COALESCE(v.category, '') "
+          'ORDER BY c DESC, name ASC',
+          cateIds,
+        );
+        return [
+          for (final row in rows)
+            (
+              name: (row['name'] as String?) ?? '',
+              count: (row['c'] as num?)?.toInt() ?? 0,
+            ),
+        ];
+      }
       final rows = await db.rawQuery(
         "SELECT COALESCE(vc.main_category, '') AS name, "
         'COUNT(*) AS c FROM videos v '
@@ -1997,6 +2380,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     // 2026-11-21 视频库：标志也清掉，下次开库由 _openDbAt 重算，
     // 不让旧标志挂在新库上。
     _videoLibraryMode = false;
+    _slimLibraryMode = false;
     // 名单内存汇总挂在连接上：关库一并清，下次开库重建。
     _personSummary = null;
     _personSummaryDb = null;

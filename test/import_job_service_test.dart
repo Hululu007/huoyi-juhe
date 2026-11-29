@@ -21,6 +21,11 @@ class RecordingBridge implements ImportForegroundBridge {
   @override
   Future<void> stop({required bool success, required String text}) async =>
       stops.add('$success:$text');
+
+  // 2026-11-29 后台导入修复批：桥接口新增确认方法，假件按
+  // 「无需确认」口径回 true（与基类缺省实现同义）。
+  @override
+  Future<bool> confirmRunning() async => true;
 }
 
 void main() {

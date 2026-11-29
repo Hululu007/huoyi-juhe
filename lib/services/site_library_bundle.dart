@@ -11,6 +11,7 @@ import '../actress/actress_db_import.dart';
 import '../actress/actress_db_source.dart';
 import '../actress/actress_magnet_library.dart';
 import 'import_debug_log.dart';
+import 'import_memory_pragmas.dart';
 import 'site_library.dart';
 import 'sql_text_stream.dart';
 
@@ -191,6 +192,8 @@ class SqfliteSegmentMaterializer implements SiteLibrarySegmentMaterializer {
     await target.parent.create(recursive: true);
     final db = await openDatabase(targetPath, singleInstance: false);
     try {
+      // 段物化是导入临时连接：内存纪律（缓存 32MB＋关映射）。
+      await applyImportMemoryPragmas(db.execute);
       final escaped = stagingPath.replaceAll("'", "''");
       await db.execute("ATTACH DATABASE '$escaped' AS stage");
       try {
@@ -337,6 +340,9 @@ productionMagnetSegmentLander(String segmentDbPath) async {
   }
   final db = await openDatabase(importedPath, singleInstance: false);
   try {
+    // 本连接只为这次合并而开（用完即关）：按导入临时连接的
+    // 内存纪律走（缓存 32MB＋关映射）。
+    await applyImportMemoryPragmas(db.execute);
     if (!existed) {
       for (final ddl in _magnetEmptyTargetDdl) {
         await db.execute(ddl);
@@ -376,6 +382,9 @@ Future<void> productionSegmentDbPostProcess(
   if (segment != 'actress' && segment != 'magnet') return;
   final db = await openDatabase(segmentDbPath, singleInstance: false);
   try {
+    // 建索引段是整条导入链的峰值段（火蚁同型事故正死在这
+    // 一段）：先钉内存纪律（缓存 32MB＋关映射）再建索引。
+    await applyImportMemoryPragmas(db.execute);
     for (final ddl in actressSegmentIndexDdl) {
       try {
         await db.execute(ddl);
@@ -989,6 +998,8 @@ class SiteLibraryBundleImporter {
     // 物理落盘同步，导入时长大幅缩短；这是连接级设置、不写
     // 进库文件，落位后的成品库仍是标准设置。
     await executor.execute('PRAGMA synchronous=OFF');
+    // 导入临时连接内存纪律（缓存 32MB＋关映射）。
+    await applyImportMemoryPragmas(executor.execute);
     final totalBytes = await sqlFile.length();
     var statements = 0;
     var bytesRead = 0;
