@@ -426,7 +426,8 @@ class GameService extends ChangeNotifier with WidgetsBindingObserver {
     autoRefineMaterialEnabled =
         sp.getBool(_autoRefineMaterialKey) ?? true;
     autoRecycleEnabled = sp.getBool(_autoRecycleKey) ?? true;
-    doubleXpUntilMillis = sp.getInt(_doubleXpUntilKey) ?? 0;
+    // 双倍修为字段已随 2026-11-29 燃料更换整套摘除（爆女优批），
+    // 这里不再回读；旧键只在重置存档时清理（见下方键表）。
     totalKills = sp.getInt(_totalKillsKey) ?? 0;
     _adultSpends
       ..clear()
