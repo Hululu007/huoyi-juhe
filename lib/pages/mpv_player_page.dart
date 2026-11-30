@@ -19,6 +19,7 @@ import '../services/player_history.dart';
 import '../services/player_kernel.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
+import '../widgets/player/unified_chrome_spec.dart';
 
 /// MPV 内核的全屏播放页（多内核批）：经 [KernelPlayerPage] 在
 /// 用户选了 MPV 内核时构建，与 EXO 的 PlayerPage 并列。
@@ -436,7 +437,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   void _pokeControls() {
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 4), () {
+    _hideTimer = Timer(UnifiedChromeSpec.controlsHideDelay, () {
       if (!_disposed && _playing && _errorText == null) {
         setState(() => _controlsVisible = false);
       }
@@ -631,6 +632,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                 controller: _controller!,
                 controls: null,
                 fit: BoxFit.contain,
+                // 统一规格写死黑填充，防默认漂移露出非黑留带。
+                fill: UnifiedChromeSpec.stageFillColor,
               )
             else
               const ColoredBox(color: Colors.black),
@@ -721,7 +724,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Colors.black87, Colors.transparent],
+            colors: UnifiedChromeSpec.topGradientColors,
+            stops: UnifiedChromeSpec.topGradientStops,
           ),
         ),
         child: SafeArea(
@@ -798,9 +802,10 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       child: Container(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.bottomCenter,
-            end: Alignment.topCenter,
-            colors: [Colors.black87, Colors.transparent],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: UnifiedChromeSpec.bottomGradientColors,
+            stops: UnifiedChromeSpec.bottomGradientStops,
           ),
         ),
         child: SafeArea(
@@ -813,36 +818,65 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                   const SizedBox(width: 12),
                   Text(
                     _fmt(_position),
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    style: const TextStyle(
+                      color: UnifiedChromeSpec.timeCurrentColor,
+                      fontSize: 12,
+                    ),
                   ),
                   Expanded(
-                    child: Slider(
-                      value: valueMs,
-                      max: maxMs,
-                      onChanged: _duration > Duration.zero
-                          ? (value) {
-                              setState(
-                                () => _position = Duration(
-                                  milliseconds: value.round(),
-                                ),
-                              );
-                            }
-                          : null,
-                      onChangeEnd: _duration > Duration.zero
-                          ? (value) {
-                              unawaited(
-                                _player?.seek(
-                                  Duration(milliseconds: value.round()),
-                                ),
-                              );
-                              _pokeControls();
-                            }
-                          : null,
+                    // 统一规格显式配色：不设色时 Slider 圆钮/已播轨会
+                    // 按 Flutter 回退链吃主题 primary（真机截图紫钮
+                    // 的同类漏网），必须写死规格值。
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        activeTrackColor: UnifiedChromeSpec.seekProgressColor(
+                          shortSeries: widget.shortSeries,
+                        ),
+                        inactiveTrackColor: UnifiedChromeSpec.seekTrackColor(
+                          shortSeries: widget.shortSeries,
+                        ),
+                        thumbColor: UnifiedChromeSpec.seekThumbColor(
+                          shortSeries: widget.shortSeries,
+                        ),
+                        trackHeight: UnifiedChromeSpec.seekTrackHeight,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius:
+                              UnifiedChromeSpec.seekThumbRadius,
+                          disabledThumbRadius:
+                              UnifiedChromeSpec.seekThumbRadius,
+                        ),
+                      ),
+                      child: Slider(
+                        value: valueMs,
+                        max: maxMs,
+                        onChanged: _duration > Duration.zero
+                            ? (value) {
+                                setState(
+                                  () => _position = Duration(
+                                    milliseconds: value.round(),
+                                  ),
+                                );
+                              }
+                            : null,
+                        onChangeEnd: _duration > Duration.zero
+                            ? (value) {
+                                unawaited(
+                                  _player?.seek(
+                                    Duration(milliseconds: value.round()),
+                                  ),
+                                );
+                                _pokeControls();
+                              }
+                            : null,
+                      ),
                     ),
                   ),
                   Text(
                     _fmt(_duration),
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    style: const TextStyle(
+                      color: UnifiedChromeSpec.timeTotalColor,
+                      fontSize: 12,
+                    ),
                   ),
                   const SizedBox(width: 12),
                 ],
