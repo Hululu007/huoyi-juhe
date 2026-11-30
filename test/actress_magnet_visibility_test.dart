@@ -17,6 +17,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:hive_ce/hive.dart';
 
@@ -662,6 +663,9 @@ void main() {
 
 
     testWidgets('详情页复制钮：点按复制磁力链接并给中文提示', (tester) async {
+      // 自动起播（裁决 #13）会真建内嵌播放器读倍速偏好，
+      // 先给 SharedPreferences 空 mock。
+      SharedPreferences.setMockInitialValues({});
       final dir = Directory.systemTemp.createTempSync('magnet_vis_copy_');
       addTearDown(() => dir.deleteSync(recursive: true));
       final built = _buildDb(dir, mergedWorld: true);
@@ -692,6 +696,10 @@ void main() {
           ),
         ),
       );
+      // 整搬后库内磁力区行尾复制钮 key 与凡人版同名
+      // （work-detail-db-magnet-copy-<i>）：等区装配出来
+      // （装配链是真异步，scrollUntilVisible 在装配前找
+      // 不到目标会直接抛错），再滚到可见点按。
       await _until(
         tester,
         () =>
@@ -700,6 +708,10 @@ void main() {
                 .evaluate()
                 .isNotEmpty,
       );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('work-detail-db-magnet-copy-1')),
+      );
+      await tester.pump();
       await tester.tap(
         find.byKey(const ValueKey('work-detail-db-magnet-copy-1')),
       );

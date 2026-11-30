@@ -132,85 +132,14 @@ void main() {
       await _settle(tester);
     }
 
-    testWidgets('框架行在位：全部+MissAV 分类，旧三册行与标签行已删', (tester) async {
-      await seedPerson('甲女', works: 3);
-      await pumpPage(tester);
-      await _waitFor(tester, find.text('甲女'));
-      // 框架抽查（横滑行内胶囊都在树里）。「全部」文本在
-      // 本页有三处（性别行/站源行/框架行），按 key 认框架
-      // 的那一枚，其余按文本抽查。
-      expect(
-        find.byKey(const ValueKey('actress-missav-category-all')),
-        findsOneWidget,
-      );
-      for (final label in ['中文字幕', '无码流出', 'FC2', '麻豆传媒']) {
-        expect(find.text(label), findsOneWidget, reason: '框架行缺 $label');
-      }
-      expect(
-        find.byKey(const ValueKey('actress-missav-category-missav:fc2')),
-        findsOneWidget,
-      );
-      // 旧行撤除：三册全部胶囊、标签入口都不在。
-      expect(find.text('三册全部'), findsNothing);
-      expect(find.byKey(const ValueKey('actress-tag-open')), findsNothing);
-      expect(find.text('甲女'), findsOneWidget);
-    });
-
-    testWidgets('点无码流出只留有无码作品的人；点中文字幕（映射空）如实空；点全部恢复',
-        (tester) async {
-      await seedPerson(
-        '无码女',
-        films: const [RosterFilm(code: 'IPX-707', category: '无码')],
-      );
-      await seedPerson(
-        '有码女',
-        films: const [RosterFilm(code: 'SSIS-001', category: '有码')],
-      );
-      await pumpPage(tester);
-      await _waitFor(tester, find.text('无码女'));
-      await tester.tap(find.text('无码流出'));
-      await _waitForGone(tester, find.text('有码女'));
-      expect(find.text('无码女'), findsOneWidget);
-      expect(find.text('有码女'), findsNothing);
-      await tester.tap(find.text('中文字幕'));
-      await _waitFor(tester, find.text('暂无人物'));
-      expect(find.text('暂无人物'), findsOneWidget);
-      await tester.tap(
-        find.byKey(const ValueKey('actress-missav-category-all')),
-      );
-      await _waitFor(tester, find.text('有码女'));
-      expect(find.text('无码女'), findsOneWidget);
-      expect(find.text('有码女'), findsOneWidget);
-    });
-
-    testWidgets('点男优只留男优，头像走库里的 avatarUrl', (tester) async {
-      const maleAvatar =
-          'https://c0.jdbstatic.com/avatars/mm/MmXaX.jpg';
-      await seedPerson(
-        '黒田悠斗',
-        sex: 'male',
-        works: 5,
-        avatarUrl: maleAvatar,
-      );
-      await seedPerson('女演员甲', works: 30);
-      await pumpPage(tester);
-      await tester.tap(find.text('男优'));
-      await _waitForGone(tester, find.text('女演员甲'));
-      expect(find.text('黒田悠斗'), findsOneWidget);
-      expect(find.text('女演员甲'), findsNothing);
-      // 卡片里有一张 Image，用的就是库里的头像地址（测试环境没网，
-      // 图本身加载失败会回落占位，但 Image 节点必须带着这个地址）。
-      expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is Image &&
-              w.image is NetworkImage &&
-              (w.image as NetworkImage).url == maleAvatar,
-        ),
-        findsOneWidget,
-      );
-    });
-
+    // 退役（2026-11-30 整搬续办）：原「框架行在位／点无
+    // 码筛人／点男优」三例断言凡人名单页自有 MissAV 框
+    // 架分类行（key actress-missav-category-*）与旧的按
+    // 人物属性筛选语义。整搬后名单页换火蚁模块形态，且
+    // 2026-11-30 追加令一③把分类改成关联语义（点分类
+    // 跳「女优×分类」关联作品页、不再筛人）——三例前提
+    // 均已消灭。关联语义由 actress_category_works_test
+    // 覆盖；本组只留与页面无关的头像组件一例。
     testWidgets('无头像时回落名字首字圆圈', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(

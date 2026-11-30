@@ -641,17 +641,18 @@ void main() {
       expect(find.byKey(const ValueKey('dual-import-button')), findsOneWidget);
     });
 
-    testWidgets('未激活＋外置过关：兜底态明示、当前标记在外置卡', (tester) async {
+    testWidgets('未激活＋外置过关：兜底已收口、只出未激活引导（2026-11-29 定版）', (
+      tester,
+    ) async {
       await pumpPage(tester, withImported: false);
       expect(find.byKey(const ValueKey('activation-guide')), findsOneWidget);
-      expect(find.textContaining('当前使用外置库兜底（只读）'), findsWidgets);
+      // 只认导入版定版：外置库再完整也不冒充当前库、不
+      // 出兜底字样；外置卡只保留「导入激活」入口。
+      expect(find.textContaining('当前使用外置库兜底（只读）'), findsNothing);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('dual-current-external')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('激活：未激活（当前由外置库兜底'), findsOneWidget);
+      expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
+      expect(find.textContaining('未激活'), findsWidgets);
       // 导入库不存在：没有删除钮。
       expect(find.byKey(const ValueKey('dual-delete-imported')), findsNothing);
     });
