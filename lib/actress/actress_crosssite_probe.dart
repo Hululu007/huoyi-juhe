@@ -3,7 +3,7 @@ import 'dart:async';
 import '../services/source_registry.dart' show SourceRegistry;
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_models.dart';
-import 'actress_models.dart' show avCodesMatch;
+import 'actress_models.dart' show actressCanonicalCode, avCodesMatch;
 
 /// 跨站选线路：详情页按番号向多家站源探活，平台→版本→线路三级。
 /// 规格见 ~/workspace/moyi_crosssite_probe/SPEC.md：只复用魔蚁现有源
@@ -61,6 +61,21 @@ String? _extractAvIdFromText(String text, {required bool requireSeparator}) {
     if (_hasCleanBounds(text, match)) {
       return 'FC2-PPV-${match.group(1)}';
     }
+  }
+  // 渠道序号前缀形：003T28-276（0XX 序号 + 含数字的品牌
+  // 头 T28 + 尾号）——digitLeading 的「数字后跟 2+ 字母」
+  // 认不出品牌头只一个字母的这种；归一剥序号后是
+  // T28-276，与 actressCanonicalCode 同口径（2026-11-30
+  // 自查：JavDB 番号原串直提必须认得出，否则跨站查找拿
+  // 原串搜必空——火蚁 003T28-276 实报同款）。
+  final serialPrefixed = RegExp(
+    r'(0\d{2}[a-z]\d{1,3})[-\s_](\d{2,7})',
+    caseSensitive: false,
+  ).allMatches(text);
+  for (final match in serialPrefixed) {
+    if (!_hasCleanBounds(text, match)) continue;
+    if (requireSeparator && !_matchHasSeparator(match)) continue;
+    return actressCanonicalCode('${match.group(1)}-${match.group(2)}');
   }
   // 数字开头：1PONDO-102726、259LUXU-1234、10MUSUME-123456。
   final digitLeading = RegExp(
