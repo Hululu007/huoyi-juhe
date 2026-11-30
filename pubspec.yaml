@@ -76,6 +76,12 @@ dependencies:
   # 版本与火蚁同钉）。仍然不要把 umbrella 的 media_kit_libs_video 加回来，
   # 否则其余平台的播放库会一起进包。
   media_kit_libs_android_video: 1.3.8
+  # MDK 内核（第三内核批）：fvp 是 MDK 的 video_player 平台实现，
+  # 播放面走官方 video_player 接口、由 fvp 在首次打开 MDK 页时
+  # registerWith 接管（与火蚁同钉版本）。只在选了 MDK 内核时才
+  # 注册，EXO/MPV 两条既有链不经过它。
+  fvp: ^0.39.1
+  video_player: ^2.14.1
   # Windows 专用 libmpv；不要把 umbrella 的 media_kit_libs_video 加回来，否则
   # Android/iOS/macOS/Linux 的播放库会一起进包（APK 多出 ~11 MB）。
   media_kit_libs_windows_video: 1.0.11

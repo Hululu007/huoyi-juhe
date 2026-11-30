@@ -13,19 +13,21 @@ import '../services/player_kernel.dart';
 import '../services/player_load_diagnostics.dart';
 import '../services/player_preferences.dart';
 import '../widgets/player/playlet_danmaku_loader.dart';
+import 'mdk_player_page.dart';
 import 'mpv_player_page.dart';
 import 'player_page.dart';
 
-/// 全屏播放页的内核门面（多内核批）：构造签名与 [PlayerPage]
-/// 逐项一致，全部既有入口改推本门面即可。生效内核为 EXO（默认、
-/// 非安卓、或用户没改过选择）时原样构建 [PlayerPage]，行为与
-/// 本批之前逐字相同；生效内核为 MPV 时构建 [MpvPlayerPage]，
-/// 只把核心观看契约的参数递过去（弹幕／热评／诊断等 EXO 页专属
-/// 注入留在 EXO 路径，能力差见本批报告）。
+/// 全屏播放页的内核门面（多内核批＋第三内核批）：构造签名与
+/// [PlayerPage] 逐项一致，全部既有入口改推本门面即可。生效内核
+/// 为 EXO（默认、非安卓、或用户没改过选择）时原样构建
+/// [PlayerPage]，行为与本批之前逐字相同；生效内核为 MPV／MDK
+/// 时分别构建 [MpvPlayerPage]／[MdkPlayerPage]，只把核心观看契
+/// 约的参数递过去（弹幕／热评／诊断等 EXO 页专属注入留在 EXO
+/// 路径，能力差见第三内核批报告三核能力差表）。
 ///
-/// MPV 页内的「切回 EXO」经 [MpvPlayerPage.onFallbackToExo] 回到
-/// 本门面：以全量原始参数重建 [PlayerPage] 并替换当前路由，
-/// contentLoader 等注入一件不丢。
+/// MPV／MDK 页内的切核（切回 EXO 或改选另一个偏好内核）都经回
+/// 调回到本门面：以全量原始参数重建并替换当前路由（切 EXO 带
+/// forceExo、改选偏好不带），contentLoader 等注入一件不丢。
 class KernelPlayerPage extends StatelessWidget {
   const KernelPlayerPage({
     super.key,
@@ -119,58 +121,107 @@ class KernelPlayerPage extends StatelessWidget {
     );
   }
 
+  /// 以全量原始参数重建本门面并替换当前路由：切核时当前集与位
+  /// 置由来源页带回，注入一件不丢。
+  void _replaceWith(
+    BuildContext context,
+    int episodeIndex,
+    Duration? position, {
+    required bool forceExo,
+  }) {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => KernelPlayerPage(
+          bookId: bookId,
+          kind: kind,
+          title: title,
+          cover: cover,
+          eps: eps,
+          startIndex: episodeIndex,
+          startPosition: position,
+          contentLoader: contentLoader,
+          playerFactory: playerFactory,
+          historyStore: historyStore,
+          loadDiagnostics: loadDiagnostics,
+          sourceScopeId: sourceScopeId,
+          seriesLoader: seriesLoader,
+          initialSeriesDetail: initialSeriesDetail,
+          danmakuFetcher: danmakuFetcher,
+          hotCommentsLoader: hotCommentsLoader,
+          interactionPosting: interactionPosting,
+          shortSeries: shortSeries,
+          cultivationCategory: cultivationCategory,
+          aiGenerated: aiGenerated,
+          openFullScreen: openFullScreen,
+          popOnFullscreenExit: popOnFullscreenExit,
+          onAddToShelf: onAddToShelf,
+          downloader: downloader,
+          store: store,
+          forceExo: forceExo,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final kernel = forceExo
         ? PlaybackKernel.exo
         : effectivePlaybackKernel(PlayerPreferences.kernel.value);
-    if (kernel != PlaybackKernel.mpv) return buildExoPage();
-    return MpvPlayerPage(
-      bookId: bookId,
-      kind: kind,
-      title: title,
-      cover: cover,
-      eps: eps,
-      startIndex: startIndex,
-      startPosition: startPosition,
-      contentLoader: contentLoader,
-      historyStore: historyStore,
-      store: store,
-      shortSeries: shortSeries,
-      onFallbackToExo: (episodeIndex, position) {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(
-            builder: (_) => KernelPlayerPage(
-              bookId: bookId,
-              kind: kind,
-              title: title,
-              cover: cover,
-              eps: eps,
-              startIndex: episodeIndex,
-              startPosition: position,
-              contentLoader: contentLoader,
-              playerFactory: playerFactory,
-              historyStore: historyStore,
-              loadDiagnostics: loadDiagnostics,
-              sourceScopeId: sourceScopeId,
-              seriesLoader: seriesLoader,
-              initialSeriesDetail: initialSeriesDetail,
-              danmakuFetcher: danmakuFetcher,
-              hotCommentsLoader: hotCommentsLoader,
-              interactionPosting: interactionPosting,
-              shortSeries: shortSeries,
-              cultivationCategory: cultivationCategory,
-              aiGenerated: aiGenerated,
-              openFullScreen: openFullScreen,
-              popOnFullscreenExit: popOnFullscreenExit,
-              onAddToShelf: onAddToShelf,
-              downloader: downloader,
-              store: store,
-              forceExo: true,
-            ),
-          ),
-        );
-      },
-    );
+    if (kernel == PlaybackKernel.mpv) {
+      return MpvPlayerPage(
+        bookId: bookId,
+        kind: kind,
+        title: title,
+        cover: cover,
+        eps: eps,
+        startIndex: startIndex,
+        startPosition: startPosition,
+        contentLoader: contentLoader,
+        historyStore: historyStore,
+        store: store,
+        shortSeries: shortSeries,
+        onFallbackToExo: (episodeIndex, position) => _replaceWith(
+          context,
+          episodeIndex,
+          position,
+          forceExo: true,
+        ),
+        onSwitchToMdk: (episodeIndex, position) => _replaceWith(
+          context,
+          episodeIndex,
+          position,
+          forceExo: false,
+        ),
+      );
+    }
+    if (kernel == PlaybackKernel.mdk) {
+      return MdkPlayerPage(
+        bookId: bookId,
+        kind: kind,
+        title: title,
+        cover: cover,
+        eps: eps,
+        startIndex: startIndex,
+        startPosition: startPosition,
+        contentLoader: contentLoader,
+        historyStore: historyStore,
+        store: store,
+        shortSeries: shortSeries,
+        onFallbackToExo: (episodeIndex, position) => _replaceWith(
+          context,
+          episodeIndex,
+          position,
+          forceExo: true,
+        ),
+        onSwitchKernel: (episodeIndex, position) => _replaceWith(
+          context,
+          episodeIndex,
+          position,
+          forceExo: false,
+        ),
+      );
+    }
+    return buildExoPage();
   }
 }
