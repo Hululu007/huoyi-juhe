@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/drama_site_content.dart';
 import '../services/drama_sites.dart';
 import '../services/m3u_export_db.dart';
+import '../services/site_open_debug_log.dart';
 import '../services/source_registry.dart';
 import '../widgets/home/drama_site_grid.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -110,9 +113,23 @@ class _SiteBrowsePageState extends State<SiteBrowsePage> {
     client ??= await SourceRegistry.instance.clientFor(widget.siteId);
     if (!mounted) return;
     if (client == null) {
+      // 失败原因上屏＋落盘（2026-11-30 真机三报修复批，与
+      // DramaSiteGrid 同口径）：显示具体拒绝原因，不再只有
+      // 「该站源当前不可用」一句兜底话。
+      final reason = await SourceRegistry.instance
+          .clientUnavailableReasonZh(widget.siteId);
+      unawaited(
+        SiteOpenDebugLog.record(
+          siteId: widget.siteId,
+          siteName:
+              SourceRegistry.instance.customById(widget.siteId)?.name ?? '',
+          reasonZh: reason,
+        ),
+      );
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '该站源当前不可用';
+        _error = reason;
       });
       return;
     }

@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'api_client.dart';
-import 'cultivation.dart';
+import 'adult_site_ids.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import 'local_db_site_content.dart';
@@ -179,30 +179,6 @@ class GlobalSearchTarget {
   final bool readingCore;
 }
 
-/// 某站在此修为下是否可见（纯函数，可单测）：沿用影视区现有的境界门禁
-/// 口径——视频站按 [adultVideoSiteOrder] 分 4 档，阅读站按核心阅读登记
-/// 顺序分同样的 4 档；不在分档表里 = 非成人站，原样保留。未解锁的成人
-/// 站连搜索都不进，结果不会漏给没解锁的用户。
-/// 注意本谓词只按 id 判档位；**适用范围由调用方限定在内置侧站点**
-/// （裸站行、核心阅读站、内置登记行）——用户导入站不受境界控制
-/// （2026-11-29 19:49 令），[globalSearchTargets] 对非内置侧登记
-/// 条目不调本谓词。
-bool globalSearchSiteVisible(
-  String siteId,
-  int xp, {
-  required bool readingCore,
-}) {
-  if (readingCore) {
-    if (!coreAdultReadingSiteIds.contains(siteId)) return true;
-    final order = coreReadingSiteIds.toList();
-    final tier = adultTierForIndex(order.indexOf(siteId), order.length);
-    return adultTierUnlocked(tier, xp);
-  }
-  final tier = adultTierForSiteId(siteId, adultVideoSiteOrder);
-  if (tier == null) return true;
-  return adultTierUnlocked(tier, xp);
-}
-
 /// 全局搜索的站表（纯函数，可单测）：以登记表为准，全量收录，一个不落。
 ///
 /// - 站表行：[dramaSites] 全部（被用户关掉的除外），一律按视频站算；
@@ -214,8 +190,7 @@ bool globalSearchSiteVisible(
 ///   不与裸行去重（视频红果与红果听书是两个源）。
 ///
 /// 过滤：[types] 有值时只留这些类型；[siteIds] 有值时只留这些站；
-/// [xp] 有值时按境界门禁过滤（见 [globalSearchSiteVisible]），为 null
-/// 时不过滤；[shortDramaOnly] 只留短剧站（站表 id 或站名判据，与短剧区
+/// [shortDramaOnly] 只留短剧站（站表 id 或站名判据，与短剧区
 /// 共用 [isShortDramaSite]）。`original`（番茄原始短剧站）不进：后端
 /// 搜索已覆盖它，站源搜索不重复查（与 [searchAllDramaSites] 同款）。
 List<GlobalSearchTarget> globalSearchTargets({
@@ -224,22 +199,12 @@ List<GlobalSearchTarget> globalSearchTargets({
   required bool Function(String siteId) isBuiltinEnabled,
   Set<ContentType>? types,
   Set<String>? siteIds,
-  int? xp,
   bool shortDramaOnly = false,
   bool includeReadingCore = true,
 }) {
   bool passesType(ContentType type) => types == null || types.contains(type);
   bool passesScope(String id) => siteIds == null || siteIds.contains(id);
-  bool passesGate(String id, {required bool readingCore}) =>
-      xp == null || globalSearchSiteVisible(id, xp, readingCore: readingCore);
-  // 境界门禁只对内置侧登记条目生效（内置导入行、午夜 jar 内置行、
-  // 包内打包站点库行）；用户导入条目不受境界控制（用户 2026-11-29
-  // 19:49 令），哪怕 id 归一化后撞上分档表也照常可搜。
-  bool entryGateApplies(SourceEntry entry) =>
-      entry.extra['builtin'] == true ||
-      (entry.extra['sqlManaged'] == true &&
-          entry.extra['bundled'] == true) ||
-      isMidnightJarBuiltin(entry);
+  // 2026-11-30 取消所有门禁：搜索不再按境界/修为过滤任何站。
   bool passesShortDrama(String id, String name) =>
       !shortDramaOnly || isShortDramaSite(adultSiteIdForUnifiedId(id), name);
 
@@ -255,7 +220,6 @@ List<GlobalSearchTarget> globalSearchTargets({
     if (!isBuiltinEnabled(site.id)) continue;
     if (!passesType(ContentType.video) ||
         !passesScope(site.id) ||
-        !passesGate(site.id, readingCore: false) ||
         !passesShortDrama(site.id, site.name)) {
       continue;
     }
@@ -281,8 +245,6 @@ List<GlobalSearchTarget> globalSearchTargets({
     final type = entry.contentType;
     if (!passesType(type) ||
         !passesScope(entry.id) ||
-        (entryGateApplies(entry) &&
-            !passesGate(entry.id, readingCore: false)) ||
         !passesShortDrama(entry.id, entry.name)) {
       continue;
     }
@@ -297,7 +259,6 @@ List<GlobalSearchTarget> globalSearchTargets({
       final name = coreReadingSiteNames[id] ?? id;
       if (!passesType(type) ||
           !passesScope(id) ||
-          !passesGate(id, readingCore: true) ||
           !passesShortDrama(id, name)) {
         continue;
       }
@@ -370,15 +331,13 @@ Future<List<DramaSiteSearchResult>> searchGlobalTargets(
 ///
 /// [types] / [shortDramaOnly] 按页签过滤（综合不过滤；小说 / 漫画 /
 /// 听书按类型；短剧 / 漫剧按视频 + 短剧）；[siteIds] 有值时只搜这些站
-/// （标签页限定范围）；[xp] 有值时按该修为过境界门禁，为 null 时读当前
-/// 修为快照。单站失败不拖垮整次搜索（见 [searchGlobalTargets]）。
+/// （标签页限定范围）。单站失败不拖垮整次搜索（见 [searchGlobalTargets]）。
 /// 本地库与 [searchAllDramaSites] 同款并入（限定站时不并）。
 Future<List<DramaSiteSearchResult>> searchAllSites(
   String query, {
   Set<ContentType>? types,
   bool shortDramaOnly = false,
   Set<String>? siteIds,
-  int? xp,
   M3uExportDbSink? dbSink,
   GlobalSearchClientResolver? clientResolver,
   Duration? perSiteTimeout,
@@ -386,14 +345,12 @@ Future<List<DramaSiteSearchResult>> searchAllSites(
   final trimmed = query.trim();
   if (trimmed.isEmpty) return const [];
   await SourceRegistry.instance.load();
-  final effectiveXp = xp ?? CultivationService.instance.snapshot.totalXp;
   final targets = globalSearchTargets(
     dramaSiteRows: dramaSites,
     customEntries: SourceRegistry.instance.custom,
     isBuiltinEnabled: SourceRegistry.instance.isBuiltinEnabled,
     types: types,
     siteIds: siteIds,
-    xp: effectiveXp,
     shortDramaOnly: shortDramaOnly,
   );
   final merged = await searchGlobalTargets(

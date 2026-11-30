@@ -9,7 +9,6 @@ import '../services/live_platform.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
-import '../services/live_speed_tracker.dart';
 import '../services/native_player.dart';
 import '../services/player_preferences.dart';
 import '../services/player_system_ui.dart';
@@ -54,7 +53,6 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   late LiveSource _source;
 
   final _sleepTimer = LiveSleepTimer.instance;
-  final _speedTracker = LiveSpeedTracker();
 
   NativePlayer? _player;
   List<StreamSubscription<dynamic>> _subs = [];
@@ -139,7 +137,6 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     final generation = ++_generation;
     final channel = _channels[index];
     _sleepTimer.clearSleepPaused();
-    _speedTracker.reset();
     if (!keepRoute) _route = 0;
     _teardownPlayer();
     setState(() {
@@ -557,7 +554,6 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
-    _speedTracker.dispose();
     _sleepTimer.removeListener(_sleepChanged);
     if (_sleepTimer.pausePlayback == _pauseForSleepHandler) {
       _sleepTimer.pausePlayback = null;
@@ -663,21 +659,6 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: Colors.white, fontSize: 16),
               ),
-            ),
-            // 网速：火蚁TV 顶栏的 networkSpeedLabel 位。采样来自 LiveRelay
-            // 中继字节（见 live_speed_tracker.dart）；采不到时不显示。
-            ValueListenableBuilder<String?>(
-              valueListenable: _speedTracker.speedText,
-              builder: (context, value, _) {
-                if (value == null) return const SizedBox.shrink();
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Text(
-                    value,
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                );
-              },
             ),
             IconButton(
               icon: const Icon(

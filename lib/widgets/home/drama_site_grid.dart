@@ -11,6 +11,7 @@ import '../../services/m3u_export.dart';
 import '../../services/m3u_export_db.dart';
 import '../../services/midnight_gate.dart';
 import '../../services/site_health_tracking_client.dart';
+import '../../services/site_open_debug_log.dart';
 import '../../services/xbpq_content.dart';
 import '../../services/source_registry.dart';
 import '../series_detail/moyi_detail_theme.dart';
@@ -268,9 +269,24 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (!mounted) return;
     _client = client;
     if (client == null) {
+      // 失败原因上屏＋落盘（2026-11-30 真机三报修复批）：不
+      // 再只有「该站源当前不可用」一句兜底话——具体哪一道
+      // 门拒绝（未登记/已停用/代码文件没落盘/jar 配置不全
+      // 等）直接显示在失败卡上，并写进 MYTV/db/site_open_
+      // debug.log，用户截图或回传日志即可定点。
+      final reason = await SourceRegistry.instance
+          .clientUnavailableReasonZh(widget.siteId);
+      unawaited(
+        SiteOpenDebugLog.record(
+          siteId: widget.siteId,
+          siteName: siteName,
+          reasonZh: reason,
+        ),
+      );
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '该站源当前不可用';
+        _error = reason;
         _errorIsTimeout = false;
       });
       return;

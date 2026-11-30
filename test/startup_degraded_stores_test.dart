@@ -6,11 +6,10 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/services/import_debug_log.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/shelf_store.dart';
-import 'package:fqapp/services/site_library.dart';
+import 'package:fqapp/services/builtin_stations.dart';
 
 /// 20261129 启动门加固回归：复现真机事故链——安全存储里的
 /// Hive 加密密钥一时读不到（平台通道抛错）时，EncryptedHive
@@ -156,36 +155,20 @@ void main() {
     expect(store.contains('book', 'session-only'), isFalse);
   });
 
-  test('打包站点库首启装载失败不抛、且失败原因写进定点日志', () async {
-    final logDir = await Directory.systemTemp.createTemp('fqapp-importlog-');
-    addTearDown(() async {
-      ImportDebugLog.directoryResolver = null;
-      try {
-        await logDir.delete(recursive: true);
-      } catch (_) {}
+  test('内置站 manifest 装载失败不抛、loadFailed 置真（fail-soft）', () async {
+    addTearDown(() {
+      BuiltinStations.debugAssetLoader = null;
+      BuiltinStations.instance.debugResetForTest();
     });
-    ImportDebugLog.directoryResolver = () async => logDir;
-    final service = SiteLibraryService(
-      supportDirectoryProvider: () async => logDir,
-      assetBytesLoader: (path) async =>
-          throw StateError('simulated asset read failure'),
-    );
+    BuiltinStations.instance.debugResetForTest();
+    BuiltinStations.debugAssetLoader =
+        (path) async => throw StateError('simulated asset read failure');
 
-    // fail-soft：装载失败不许冒泡（旧实现已不抛，但全程无声；
-    // 新实现必须在 MYTV/db/import_debug.log 留下定点记录）。
-    await service.ensureBundledSiteLibraryLoaded();
-
-    final logFile = File('${logDir.path}/${ImportDebugLog.fileName}');
-    var logged = false;
-    for (var i = 0; i < 40 && !logged; i++) {
-      if (await logFile.exists() &&
-          (await logFile.readAsString()).contains('打包站点库首启装载')) {
-        logged = true;
-      } else {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-    expect(logged, isTrue, reason: '装载失败应在定点日志里留痕');
+    // fail-soft：装载失败不许冒泡，只置 loadFailed（对账据此
+    // 保留存量行不撤，见 builtin_stations_test 的护栏用例）。
+    await BuiltinStations.instance.ensureLoaded();
+    expect(BuiltinStations.instance.loadFailed, isTrue);
+    expect(BuiltinStations.instance.entries, isEmpty);
   });
 }
 

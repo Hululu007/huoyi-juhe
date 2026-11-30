@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 双库＋激活批测试：来源层（选择存取兼容、激活解析、存量
 /// 过渡）、.db 收编判定（注入式假校验器/假版本回读，
-/// 不硬依赖真机 sqflite）、外置导入激活、管理页两卡渲染与
+/// 不硬依赖真机 sqflite）、外置导入、管理页两卡渲染与
 /// 未激活引导。sqflite 在 flutter test 里跑不起来，凡是要真
 /// 开库的地方都注入假件（与 actress_sql_import_test 同款口径）。
 
@@ -453,7 +453,7 @@ void main() {
     });
   });
 
-  group('ActressDbImportService 外置导入激活', () {
+  group('ActressDbImportService 外置导入', () {
     test('外置在、校验与版本都过：拷入 imported、外置原样、已激活', () async {
       File(externalDb).writeAsStringSync('EXTDB');
       final source = fakeSource(
@@ -621,17 +621,17 @@ void main() {
       expect(find.byKey(const ValueKey('dual-card-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-card-imported')), findsOneWidget);
       expect(find.text('外置库（导入来源）'), findsOneWidget);
-      expect(find.text('导入库（已激活）'), findsOneWidget);
+      expect(find.text('导入库（当前使用）'), findsOneWidget);
       // 导入库在 = 存量 legacy 已激活：当前标记在导入卡上。
       expect(find.byKey(const ValueKey('dual-current-imported')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
-      // 激活制下没有切换钮；外置卡有「导入激活」。
+      // 激活制下没有切换钮；外置卡有「导入」。
       expect(find.byKey(const ValueKey('dual-switch-imported')), findsNothing);
       expect(find.byKey(const ValueKey('dual-switch-external')), findsNothing);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       // 激活行在、且是已激活（存量）。
       expect(find.byKey(const ValueKey('dual-activation-line')), findsOneWidget);
-      expect(find.textContaining('已激活 · 存量库'), findsOneWidget);
+      expect(find.textContaining('已导入 · 存量库'), findsOneWidget);
       // 已激活时没有未激活引导。
       expect(find.byKey(const ValueKey('activation-guide')), findsNothing);
       // 作品数由假统计给出（两槽各 42）。
@@ -641,34 +641,34 @@ void main() {
       expect(find.byKey(const ValueKey('dual-import-button')), findsOneWidget);
     });
 
-    testWidgets('未激活＋外置过关：兜底已收口、只出未激活引导（2026-11-29 定版）', (
+    testWidgets('未导入＋外置过关：兜底已收口、只出未导入引导（2026-11-29 定版）', (
       tester,
     ) async {
       await pumpPage(tester, withImported: false);
       expect(find.byKey(const ValueKey('activation-guide')), findsOneWidget);
       // 只认导入版定版：外置库再完整也不冒充当前库、不
-      // 出兜底字样；外置卡只保留「导入激活」入口。
+      // 出兜底字样；外置卡只保留「导入」入口。
       expect(find.textContaining('当前使用外置库兜底（只读）'), findsNothing);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
-      expect(find.textContaining('未激活'), findsWidgets);
+      expect(find.textContaining('未导入'), findsWidgets);
       // 导入库不存在：没有删除钮。
       expect(find.byKey(const ValueKey('dual-delete-imported')), findsNothing);
     });
 
-    testWidgets('未激活＋外置不过关：回引导态、两卡都无当前标记', (tester) async {
+    testWidgets('未导入＋外置不过关：回引导态、两卡都无当前标记', (tester) async {
       await pumpPage(tester, withImported: false, sourceWorks: 0);
       expect(find.byKey(const ValueKey('activation-guide')), findsOneWidget);
-      expect(find.textContaining('演员库还没激活'), findsWidgets);
+      expect(find.textContaining('演员库还没导入数据库'), findsWidgets);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
-      expect(find.textContaining('激活：未激活'), findsOneWidget);
+      expect(find.textContaining('状态：未导入'), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-delete-imported')), findsNothing);
     });
 
-    testWidgets('点导入激活（外置）：成功提示出现、引导消失', (tester) async {
+    testWidgets('点导入（外置）：成功提示出现、引导消失', (tester) async {
       final source = await pumpPage(
         tester,
         withImported: false,
@@ -682,14 +682,14 @@ void main() {
           await Future.delayed(const Duration(milliseconds: 100));
           await tester.pump(const Duration(milliseconds: 50));
           if (find
-              .text('外置库导入成功，已激活：7 部作品')
+              .text('外置库导入成功：7 部作品')
               .evaluate()
               .isNotEmpty) {
             break;
           }
         }
       });
-      expect(find.text('外置库导入成功，已激活：7 部作品'), findsOneWidget);
+      expect(find.text('外置库导入成功：7 部作品'), findsOneWidget);
       expect(find.byKey(const ValueKey('activation-guide')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsOneWidget);
       final status = await source.status();
@@ -697,7 +697,7 @@ void main() {
       expect(status.activation!.origin, 'import');
     });
 
-    testWidgets('点导入激活：格式版本任意值照常导入成功（版本门已拆）',
+    testWidgets('点导入：格式版本任意值照常导入成功（版本门已拆）',
         (tester) async {
       // 新口径（2026-11-28 版本门全拆）：format_version 写什么
       // 都不再拒，只剩结构校验；版本字段只随激活记录留痕。
@@ -719,14 +719,14 @@ void main() {
           await Future.delayed(const Duration(milliseconds: 100));
           await tester.pump(const Duration(milliseconds: 50));
           if (find
-              .text('外置库导入成功，已激活：7 部作品')
+              .text('外置库导入成功：7 部作品')
               .evaluate()
               .isNotEmpty) {
             break;
           }
         }
       });
-      expect(find.text('外置库导入成功，已激活：7 部作品'), findsOneWidget);
+      expect(find.text('外置库导入成功：7 部作品'), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-error')), findsNothing);
       expect(find.byKey(const ValueKey('activation-guide')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsOneWidget);

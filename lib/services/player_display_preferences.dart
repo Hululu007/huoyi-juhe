@@ -11,8 +11,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 本地落位情况：
 /// - 适应（FIT）与等比铺满（ZOOM）已能走现有通道：分别对应
 ///   `is_fill_screen` 的关与开（`PlayerPanelPreferences`）；
-///   2026-11-30 起 `fitFor` 只看撑满开关（用户令默认铺满，见
-///   `PlayerVideoLayout.fitFor` 的偏离说明），全屏同样可铺满。
+///   `fitFor` 只看撑满开关（缺省关＝默认完整显示，2026-11-30
+///   18:52 用户更正定版，见 `PlayerVideoLayout.fitFor` 的偏离
+///   说明），全屏同样可由用户手动切铺满。
 /// - 拉伸铺满（FILL）本地没有对应档：`VideoFit` 只有
 ///   `fillFrame`（等比铺满裁切）与 `contain`（适应），拉伸要加
 ///   `VideoFit.fill` 并改 `PlayerVideoLayout.fitFor` 与 chrome

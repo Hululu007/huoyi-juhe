@@ -2501,7 +2501,7 @@ class _JavdbActorGridCard extends StatelessWidget {
                       name: actor.name,
                       candidates: [actor.avatarUrl],
                       placeholder: Container(
-                        color: const Color(0xFFF0EDE9),
+                        color: AvStyle.fieldFill,
                         alignment: Alignment.center,
                         child: const Icon(
                           Icons.image_outlined,
@@ -2567,7 +2567,7 @@ class _MissavActorGridCard extends StatelessWidget {
                   name: person.name,
                   candidates: [person.avatarUrl],
                   placeholder: Container(
-                    color: const Color(0xFFF0EDE9),
+                    color: AvStyle.fieldFill,
                     alignment: Alignment.center,
                     child: const Icon(
                       Icons.image_outlined,

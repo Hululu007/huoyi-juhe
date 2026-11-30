@@ -2,8 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../services/apk_plugin_stations.dart';
+import '../../services/fxp_intake.dart';
 import '../../services/idj_plugin_store.dart';
 import '../../services/source_registry.dart';
+import '../apk_install_wizard.dart';
 import '../home/home_shelf.dart';
 import '../plugin_zone_view.dart';
 import '../series_detail/moyi_detail_theme.dart';
@@ -37,10 +40,189 @@ class _MinePluginSectionState extends State<MinePluginSection> {
   bool _loading = true;
   bool _installedExpanded = false;
 
+  /// 已装站点插件包（.exe）账目与仓库区段代次（装/卸后 +1 让
+  /// 仓库区段重挂载重拉）。
+  List<ApkPluginAccount> _apkAccounts = const [];
+  int _apkEpoch = 0;
+  bool _inboxScanned = false;
+
+  /// 投放夹（MYTV/plugins）待装条目（待装 + 无法识别两类；
+  /// 自动装上新版的不留条目）。
+  List<ApkDropScanEntry> _dropPending = const [];
+
   @override
   void initState() {
     super.initState();
     unawaited(_loadInstalled());
+    unawaited(_loadApkAccounts());
+  }
+
+  /// 进插件管理面：先补显文件关联装入的结果（冷启时由启动向导
+  /// 装的，进面时把结果提示补出来；没被接住的待装包这里静默补
+  /// 装）、再扫投放夹（MYTV/plugins：新包列待装、高版静默装、
+  /// 坏包灰置），最后读已装账目。扫描只在本区段首次出现时跑。
+  Future<void> _loadApkAccounts() async {
+    if (!_inboxScanned) {
+      _inboxScanned = true;
+      final outcome = FxpIntake.takeLastOutcome();
+      if (outcome != null && mounted) _showSnack(outcome);
+      try {
+        final result = await FxpIntake.installPendingFile();
+        FxpIntake.takeLastOutcome(); // 结果已直接提示，清掉存档防重显
+        if (result != null && mounted) {
+          _showSnack(
+            result.alreadyInstalled
+                ? '「${result.name}」已装入'
+                : '已装入站点：${result.name}',
+          );
+        }
+      } catch (error) {
+        if (mounted) {
+          _showSnack(
+            error is FormatException ? error.message : '站点包安装失败，请稍后重试',
+          );
+        }
+      }
+      await _scanDropFolder(showAutoSnack: true);
+    }
+    await _reloadApkAccounts();
+  }
+
+  /// 扫投放夹并刷新待装列表（装/卸后复扫）。源文件在装成功时
+  /// 已被收走（22:00 定版），卸载后投放夹里不再有原文件、不重
+  /// 列；只有还没装成功的文件（待装/无法识别/装失败）还留着。
+  Future<void> _scanDropFolder({bool showAutoSnack = false}) async {
+    final scan = await ApkPluginStations.instance.scanDropFolder();
+    if (!mounted) return;
+    setState(() {
+      _dropPending = [
+        for (final entry in scan)
+          if (entry.status == ApkDropStatus.pending ||
+              entry.status == ApkDropStatus.unrecognized)
+            entry,
+      ];
+    });
+    final auto = scan
+        .where((e) => e.status == ApkDropStatus.autoUpdated)
+        .length;
+    if (showAutoSnack && auto > 0) {
+      _showSnack('投放夹里 $auto 个站点包已自动装入新版');
+    }
+    if (auto > 0) await _reloadApkAccounts();
+  }
+
+  /// 投放夹待装条目点装：走统一安装向导（同一条安装链），带
+  /// removeSourceOnSuccess——装成功源文件即被收走（22:00 定版），
+  /// 装完复扫（该条目应消失）并刷新账目。
+  Future<void> _installDropEntry(ApkDropScanEntry entry) async {
+    final results = await showApkInstallWizard(
+      context,
+      [entry.file],
+      removeSourceOnSuccess: true,
+    );
+    if (!mounted) return;
+    if (results.isNotEmpty && results.first.ok) {
+      await _scanDropFolder();
+      await _reloadApkAccounts();
+    }
+  }
+
+  Future<void> _reloadApkAccounts() async {
+    try {
+      final accounts = await ApkPluginStations.instance.listInstalled();
+      if (!mounted) return;
+      setState(() {
+        _apkAccounts = accounts;
+        _apkEpoch++;
+      });
+    } catch (error) {
+      debugPrint('已装站点包列表加载失败：$error');
+    }
+  }
+
+  Future<void> _uninstallApkPackage(ApkPluginAccount account) async {
+    final confirmed = await confirmUninstallApkPluginPackage(
+      context,
+      account.name,
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      await ApkPluginStations.instance.uninstall(account.pluginId);
+    } catch (error) {
+      debugPrint('卸载站点插件包失败（${account.pluginId}）：$error');
+      _showSnack('卸载失败，请稍后重试');
+      return;
+    }
+    await _reloadApkAccounts();
+    // 复扫刷新待装列表（源文件装时已收走，卸载不会让它重列；
+    // 还没装成功留下的文件照常列出）。
+    await _scanDropFolder();
+    _showSnack('已卸载「${account.name}」');
+  }
+
+  /// 投放夹待装一行：凡人软件图标 + 站名 + 版本 + 站数 + 装入
+  /// 按钮；无法识别的灰置、点它给中文原因。
+  Widget _dropPendingRow(ApkDropScanEntry entry) {
+    final peek = entry.peek;
+    final recognized = entry.status == ApkDropStatus.pending;
+    final title = recognized ? peek!.name : entry.fileName;
+    final meta = recognized
+        ? 'v${peek!.version}${peek.stationCount > 0 ? ' · ${peek.stationCount} 个站' : ''}'
+        : '无法识别';
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Opacity(
+        opacity: recognized ? 1 : 0.55,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: moyiSheetCardFill,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: [
+              const ApkPluginFileMark(),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                    Text(
+                      meta,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: moyiMutedOnDark,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (recognized)
+                FilledButton(
+                  onPressed: () => unawaited(_installDropEntry(entry)),
+                  child: const Text('装入'),
+                )
+              else
+                TextButton(
+                  onPressed: () =>
+                      _showSnack(entry.error ?? '无法识别这个站点包'),
+                  child: const Text('无法识别'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _loadInstalled() async {
@@ -173,6 +355,74 @@ class _MinePluginSectionState extends State<MinePluginSection> {
                 ),
               if (visibleInstalled.isNotEmpty)
                 _installedGrid(visibleInstalled),
+              const SizedBox(height: 24),
+              const Text(
+                '站点插件包',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  '自有 .exe 格式，一站一包，装上即多一个站；仓库里有新版会自动装上，本地文件也能装（兜底）。',
+                  style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                ),
+              ),
+              if (_dropPending.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  '投放夹待装',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text(
+                    '把站点包放进手机的 MYTV/plugins 文件夹就会出现在这里，点装入才安装；原文件不会被删除。',
+                    style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                  ),
+                ),
+                for (final entry in _dropPending) _dropPendingRow(entry),
+              ],
+              const SizedBox(height: 8),
+              ApkPluginRepoSection(
+                key: ValueKey('apk-repo-section-$_apkEpoch'),
+                onChanged: () => unawaited(_reloadApkAccounts()),
+              ),
+              if (_apkAccounts.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  '已装站点包',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                ApkPluginInstalledList(
+                  accounts: _apkAccounts,
+                  onUninstall: _uninstallApkPackage,
+                ),
+              ],
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const ValueKey('apk-local-install'),
+                  icon: const Icon(Icons.file_open, size: 18),
+                  label: const Text('从本地文件安装站点包'),
+                  onPressed: () => installApkPluginFromLocalFile(
+                    context,
+                    onChanged: () => unawaited(_reloadApkAccounts()),
+                  ),
+                ),
+              ),
             ],
           ),
         ),

@@ -13,8 +13,9 @@ import 'support/fakes.dart';
 /// F05 更多面板的开关行用例。
 ///
 /// 官方依据：
-/// - 画面撑满落 SP `is_fill_screen`，缺省 `!default_video_size_aspect_fit`
-///   （`FillScreenDataManager.java:27-37`）
+/// - 画面撑满落 SP `is_fill_screen`；官方缺省走
+///   `!default_video_size_aspect_fit`（`FillScreenDataManager.java:27-37`），
+///   本地定版缺省恒 false＝完整显示（2026-11-30 18:52 用户更正）
 /// - 默认静音**不落盘**，只有 `tm3.b` 的静态字段，初始 true
 ///   （`tm3/b.java:17-20,58-83`）
 /// - 两个开关行整行可点，Switch 自身不可点
@@ -374,21 +375,31 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('fill screen follows the official portrait default', () async {
-    // 官方：竖屏且 SP 无键 -> false（FillScreenDataManager.java:29-32）。
+  test('fill screen defaults to full picture until the user toggles', () async {
+    // 本地定版（2026-11-30 18:52 用户更正）：SP 无键 -> 恒 false
+    // （完整显示），竖屏横屏同口径；08:57 的默认铺满已作废。
     expect(await PlayerPanelPreferences.loadFillScreen(), isFalse);
-    // 非竖屏才用 !default_video_size_aspect_fit（配置缺省 false -> true）。
     expect(
       await PlayerPanelPreferences.loadFillScreen(portrait: false),
-      isTrue,
+      isFalse,
     );
+    // 用户手动切铺满后落盘优先：存过 true 就按 true。
     await PlayerPanelPreferences.saveFillScreen(true);
     expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
   });
 
-  test('the fill-screen default follows the official config key', () async {
+  test('the fill-screen default ignores the official config key', () async {
+    // 官方配置键 default_video_size_aspect_fit 不参与本地缺省判定：
+    // 无论它 true/false，未存值恒完整显示（false）。
     PlayerStyleConfig.instance = const PlayerStyleConfig(
       defaultVideoSizeAspectFit: true,
+    );
+    expect(
+      await PlayerPanelPreferences.loadFillScreen(portrait: false),
+      isFalse,
+    );
+    PlayerStyleConfig.instance = const PlayerStyleConfig(
+      defaultVideoSizeAspectFit: false,
     );
     expect(
       await PlayerPanelPreferences.loadFillScreen(portrait: false),

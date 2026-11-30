@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../models/media_item.dart';
 import '../../pages/video_page.dart';
 import '../../services/api_client.dart';
-import '../../services/cultivation.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
 import '../../services/source_registry.dart';
@@ -23,7 +22,7 @@ import 'home_shelf.dart';
 /// 取数方式：每次取窗口内 3 个站的「全部」分类第 1 页（并行，单站
 /// 30 秒超时），每站最多留 6 张，拼成一屏推荐；某站取不到就跳过
 /// 该站（页脚记一笔，不卡住整区）。点「换一批」换下 3 个站；
-/// 修为到了新档位，解锁的站自动进池子，未解锁的站完全不显示。
+/// 全量站点都进池子（2026-11-30 门禁取消）。
 ///
 /// 只放影视（电影/剧集）：短剧站已从影视区站表摘掉（见
 /// [visibleVideoZoneSites]），阅读站也不在这里（小说/漫画/听书
@@ -38,7 +37,7 @@ class HomeFilmZone extends StatefulWidget {
 
   final double gridWidth;
 
-  /// 注入可见站表（页测用）：为空时按当前修为从核心登记表现取。
+  /// 注入可见站表（页测用）：为空时从核心登记表现取全量站表。
   final List<({String id, String name, String kind})>? sites;
 
   /// 注入取数客户端（页测用）：为空时按站 id 自行取客户端。
@@ -75,15 +74,13 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   bool _loading = false;
   bool _loaded = false;
 
-  /// 取数代次：修为变化/换站表时新一轮取数自增，旧一轮回来时
+  /// 取数代次：换站表时新一轮取数自增，旧一轮回来时
   /// 代次对不上就丢弃，不拿旧窗口覆盖新池子。
   int _loadGeneration = 0;
 
   /// 影视池：只留视频站（kind == 'video'），短剧与阅读站不在此列。
   List<({String id, String name, String kind})> get _pool {
-    final sites =
-        widget.sites ??
-        visibleFilmZoneSites(CultivationService.instance.snapshot.totalXp);
+    final sites = widget.sites ?? visibleFilmZoneSites();
     return [
       for (final site in sites)
         if (site.kind == 'video') site,
@@ -103,31 +100,8 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   @override
   void initState() {
     super.initState();
-    if (widget.sites == null) {
-      CultivationService.instance.snapshotNotifier.addListener(
-        _onCultivationChanged,
-      );
-    }
     // 打开推荐页即取第一窗推荐，不等用户点站。
     unawaited(_loadWindow());
-  }
-
-  void _onCultivationChanged() {
-    if (!mounted) return;
-    // 修为变化（解锁新档位）时池子变了：窗口回首窗，重新取数，
-    // 解锁的新站自动出现在推荐里，未解锁的站完全不显示。
-    _windowStart = 0;
-    unawaited(_loadWindow());
-  }
-
-  @override
-  void dispose() {
-    if (widget.sites == null) {
-      CultivationService.instance.snapshotNotifier.removeListener(
-        _onCultivationChanged,
-      );
-    }
-    super.dispose();
   }
 
   @override

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'actress_javdb_image.dart';
 import 'actress_magnet_enrich.dart';
 import 'actress_models.dart';
 
@@ -14,18 +15,25 @@ import 'actress_models.dart';
 /// highlightGreen/highlightBlue 基色。间距梯队照规格表：
 /// 页边距 16、区块距 20、条目间距 10；圆角梯队 4/8/12/16。
 abstract final class AvStyle {
-  static const bg = Color(0xFFFFFFFF);
-  static const softBg = Color(0xFFF7F7F8);
-  static const fieldFill = Color(0xFFF1F1F3);
-  static const text = Color(0xFF191919);
-  static const dim = Color(0xFF8E8E93);
-  static const warm = Color(0xFF7A6A5C);
-  static const accent = Color(0xFFD81B60);
-  static const accentSoft = Color(0xFFFCE4EF);
-  static const border = Color(0xFFE7E7EA);
+  // 【2026-11-30 用户令·主题随凡人 UI】配色不再用 AvPlay 的
+  // 白底粉色：整套令牌改随凡人主 UI 的深紫暗色（与
+  // actress_adapter_neon.dart 的 Neon 同值：底 #120B20、卡
+  // 面 #191029、卡面高亮 #22143A、强调粉 #FF4FA3、字白、
+  // 次字 #B4A5CE）。只改色值、不动版式结构与组件摆法；各
+  // 页面凡经 AvStyle 取色的地方自动跟随，页面里写死的浅
+  // 色另行清点替换。
+  static const bg = Color(0xFF120B20);
+  static const softBg = Color(0xFF191029);
+  static const fieldFill = Color(0xFF22143A);
+  static const text = Color(0xFFFFFFFF);
+  static const dim = Color(0xFFB4A5CE);
+  static const warm = Color(0xFF7E6E9C);
+  static const accent = Color(0xFFFF4FA3);
+  static const accentSoft = Color(0xFF2E1A47);
+  static const border = Color(0xFF2E2148);
   static const green = Color(0xFF55B16C);
   static const orange = Color(0xFFF08C00);
-  static const blue = Color(0xFF2B91AF);
+  static const blue = Color(0xFF5B8CFF);
 }
 
 /// 浅色胶囊（源切换 / 分类 / 标签共用）：选中 = 浅粉底 +
@@ -226,12 +234,15 @@ class AvWorkCard extends StatelessWidget {
                               ),
                             ),
                           )
-                        : Image.network(
-                            cover,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
-                                const SizedBox.shrink(),
-                          ),
+                        // 封面走演员库共用网络图（2026-11-30
+                        // 真机三报修复批）：JavDB 图床的图字节
+                        // 带 XOR 加密，普通 Image.network 解不
+                        // 出、失败又被旧写法吞成无声空白（真机
+                        // 列表封面全白的断点）。ActressNetImage
+                        // 对 JavDB 图先取字节解密再显示，其余
+                        // 图带 Referer/超时/失败占位重试，与详
+                        // 情页海报同一条路。
+                        : ActressNetImage(url: cover, fit: BoxFit.cover),
                   ),
                   if (duration.isNotEmpty)
                     Positioned(

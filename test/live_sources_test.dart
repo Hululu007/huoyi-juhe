@@ -1,8 +1,41 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/builtin_stations.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
 
 void main() {
+  // 2026-11-30 内置站改版：26 个内置直播源改由 BuiltinStations
+  // 读 manifest 组装进 LiveSources.manifestSources。本文件验的是
+  // 装载后的完整源表，故先经接缝真装载一次（资产从盘上读、
+  // 落盘到临时目录），用完还原。
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final supportDir = await Directory.systemTemp.createTemp(
+      'live_sources_test_',
+    );
+    addTearDown(() async {
+      BuiltinStations.debugAssetLoader = null;
+      BuiltinStations.debugAssetBytesLoader = null;
+      BuiltinStations.debugSupportDirectoryProvider = null;
+      BuiltinStations.instance.debugResetForTest();
+      LiveSources.manifestSources = [];
+      if (await supportDir.exists()) {
+        await supportDir.delete(recursive: true);
+      }
+    });
+    BuiltinStations.debugAssetLoader =
+        (asset) async => File(asset).readAsString();
+    BuiltinStations.debugAssetBytesLoader = (asset) async {
+      final bytes = await File(asset).readAsBytes();
+      return ByteData.sublistView(bytes);
+    };
+    BuiltinStations.debugSupportDirectoryProvider = () async => supportDir;
+    await BuiltinStations.instance.ensureLoaded();
+  });
+
   test('m3u 解析：EXTINF 标题与分组、非 http 行跳过', () {
     const text = '''
 #EXTM3U
@@ -54,7 +87,9 @@ notaurl
       ],
     );
     final userM3u = LiveSources.byId('user_m3u')!;
-    expect(userM3u.endpoint, 'asset://assets/live/user_m3u.m3u');
+    // 改版后 m3u 端点是 manifest 资产落盘后的本地文件路径。
+    expect(userM3u.endpoint.endsWith('user_m3u.m3u'), isTrue);
+    expect(File(userM3u.endpoint).existsSync(), isTrue);
     expect(userM3u.adult, true);
     expect(LiveSources.byId('xiuguo')!.paginated, false);
     expect(LiveSources.byId('bnzb')!.adult, true);

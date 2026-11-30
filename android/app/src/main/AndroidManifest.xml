@@ -18,7 +18,7 @@
     <!-- Device identity and reading data stay on-device; see
          .agents/notes/implemented/bug-fix/2026-09-18-home-geometry-and-backup.md -->
     <application
-        android:label="凡人修仙观影传"
+        android:label="凡人影视"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -60,6 +60,34 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- .exe 站点插件包文件关联（2026-11-30）：自定义 MIME
+                 application/x-fanren-exe 与 .exe 扩展名两路，文件
+                 管理器点 .exe 唤起本 App，intent 数据经
+                 fqapp/fxp_intake 通道交 Dart 侧装载器走同一安装
+                 函数。.exe 是自有格式、系统安装器不接管；系统文件
+                 视图是否在关联处显示本 App 图标属系统行为。 -->
+            <!-- 关联一处登记、双路：①MIME 路（content/file +
+                 application/x-fanren-exe）②扩展名路（*/* +
+                 .exe pathPattern，含多级转义写法防老坑匹配不到）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.EDIT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="file"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="application/x-fanren-exe"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.EDIT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="file"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.exe"/>
+                <data android:pathPattern=".*\\..*\\.exe"/>
+                <data android:pathPattern=".*\\..*\\..*\\.exe"/>
             </intent-filter>
         </activity>
         <!-- 软件内更新（B8）：把应用支持目录里的新版安装包以 content URI

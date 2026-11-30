@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
 import '../services/idj_plugin_store.dart';
+import '../services/adult_site_ids.dart';
 import '../services/site_health.dart';
 import '../services/site_thumb_cache.dart';
 import '../services/source_registry.dart';
@@ -35,7 +35,7 @@ extension SiteGridZoneLabel on SiteGridZone {
 /// film 起的五组是内置站自动分类（2026-11-28 用户令「639 站点
 /// 列表分类」）：影视区的内置区按内容形态分类——非成人视频归
 /// 「影视」，成人影视按来源形态二级拆 Python / Jar / 书源 / 其他
-/// （分类规则在 services/site_category.dart，调用方组表时算好，
+/// （分类规则由调用方组表时算好，
 /// 弹窗内不猜）。新组只在调用方给了条目时才出现，不影响老调用点。
 enum SiteGridGroup {
   shortDrama,
@@ -138,13 +138,6 @@ Future<String?> showSiteGridDialog({
   /// 导入一个视频站就会出现在这里，两个调用点不再覆盖短提示。
   String emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
 
-  /// 内置区为空且非搜索态时显示的整句（调用方在站点库装载
-  /// 失败时传中文原因，见 SiteLibraryService.
-  /// bundledLoadFailureHintZh）：失败直接上屏，用户截图即可
-  /// 定案，不再只剩「没有匹配的站点」一句空话。不传则用
-  /// 默认空态文案（行为不变）。
-  String? builtinEmptyHint,
-
   /// 站点透视（魔蚁同步批 C1）的注入缝：不传用真实单例
   /// （SiteThumbCache.instance + 首页取封面）；测试 / 预览传假的。
   SiteThumbCache? thumbCache,
@@ -172,7 +165,6 @@ Future<String?> showSiteGridDialog({
         onImport: onImport,
         focusSiteId: focusSiteId,
         emptyImportHint: emptyImportHint,
-        builtinEmptyHint: builtinEmptyHint,
         maxHeight: screenHeight * 0.6,
         thumbCache: thumbCache,
         thumbFetcher: thumbFetcher,
@@ -194,7 +186,6 @@ class SiteGridDialog extends StatefulWidget {
     this.onImport,
     this.focusSiteId,
     this.emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
-    this.builtinEmptyHint,
     this.maxHeight = 500,
     this.thumbCache,
     this.thumbFetcher,
@@ -215,9 +206,6 @@ class SiteGridDialog extends StatefulWidget {
   final String? focusSiteId;
   final String emptyImportHint;
 
-  /// 内置区为空且非搜索态时显示的整句（见 [showSiteGridDialog]
-  /// 同名参数）；null 时用默认空态文案。
-  final String? builtinEmptyHint;
   final double maxHeight;
 
   /// 站点透视注入缝（见 [showSiteGridDialog] 同名参数）。
@@ -331,10 +319,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           if (entry.zone == SiteGridZone.plugin) entry.id: entry.group,
       };
       final fresh = [
-        for (final entry in pluginZoneEntriesFromInstalled(
-          installed,
-          currentCultivationXp(),
-        ))
+        for (final entry in pluginZoneEntriesFromInstalled(installed))
           (
             id: entry.id,
             name: entry.name,
@@ -635,9 +620,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           ? '没有匹配的站点'
           : _zones[_zoneIndex] == SiteGridZone.import
           ? widget.emptyImportHint
-          : _zones[_zoneIndex] == SiteGridZone.builtin &&
-                widget.builtinEmptyHint != null
-          ? widget.builtinEmptyHint!
+          : _zones[_zoneIndex] == SiteGridZone.builtin
+          ? '内置区还没有站'
           : '没有匹配的站点';
       return Center(
         child: Padding(
@@ -759,8 +743,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 站卡（站点透视 C1 + 健康点 A3）：上 16:9 封面区（站内随机
   /// 视频封面，可见才懒加载；取不到回落首字块、卡片不塌），下站名。
   /// 健康点只在该站已有学习记录时画（没学过的站不铺灰点）。
-  /// 成人站的境界门禁在调用方组表时已过滤（未解锁根本不入表），
-  /// 这里不取、不露未解锁站的封面。
+  /// 全量站点都入表（2026-11-30 门禁取消），封面照常懒加载。
   Widget _tile(SiteGridEntry entry, Color selectedColor) {
     final selected = entry.id == widget.selectedId;
     final firstChar = entry.name.isEmpty ? '?' : entry.name.characters.first;

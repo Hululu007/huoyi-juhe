@@ -13,7 +13,7 @@ import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/actress/actress_library_version.dart';
 import 'package:fqapp/actress/actress_sql_import.dart';
 import 'package:fqapp/services/import_memory_pragmas.dart';
-import 'package:fqapp/services/site_library.dart';
+import 'package:fqapp/services/site_library_bundle.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _RecordingSqlExec implements SqlImportExecutor {
@@ -86,24 +86,27 @@ void main() {
     expect(exec.executed, contains('PRAGMA mmap_size = 0'));
   });
 
-  test('SiteLibraryImporter 临时连接先钉内存纪律', () async {
-    final dir = Directory.systemTemp.createTempSync('pragma_site_');
+  test('合并文件导入器 staging 临时连接先钉内存纪律', () async {
+    final dir = Directory.systemTemp.createTempSync('pragma_bundle_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final sql = File('${dir.path}/tiny.sql');
     await sql.writeAsString('CREATE TABLE stations(site_id TEXT);\n');
     final exec = _RecordingSiteExec();
-    final importer = SiteLibraryImporter(
+    final importer = SiteLibraryBundleImporter(
       executorFactory: (tempPath) async {
         await File(tempPath).writeAsString('');
         return exec;
       },
     );
-    final outcome = await importer.importFile(
+    final outcome = await importer.importBundle(
       sqlPath: sql.path,
-      dbPath: '${dir.path}/site_library.db',
+      siteDbPath: '${dir.path}/site_library.db',
+      workDir: dir.path,
       onProgress: (_) {},
     );
-    expect(outcome.ok, isFalse);
+    // 无 bundle_manifest 表 → 回 null 交回调用方，但 staging
+    // 执行前必须已先钉内存纪律 PRAGMA。
+    expect(outcome, isNull);
     expect(exec.executed, contains('PRAGMA cache_size = -32768'));
     expect(exec.executed, contains('PRAGMA mmap_size = 0'));
     expect(exec.executed, contains('PRAGMA synchronous=OFF'));

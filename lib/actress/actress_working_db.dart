@@ -3,26 +3,45 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
-/// 演员库内部工作库文件名（2026-11-25 用户令：只留 .sql 导入）。
+import 'actress_mytv_bind.dart' show ActressMytvBind, iosActressDirName;
+
+/// 演员库内部工作库文件名（2026-11-25 用户令：只留.sql 导入）。
 ///
-/// 内部工作库是 .sql 导入落成的库，演员库只读它；MYTV/db/ 下
-/// 用户放的 .db 文件从此不再被读（那条老路已删）。文件名沿用
-/// 老的 `女优库.db`，只换落点：从 MYTV/db 搬到应用私有目录。
+/// 文件名沿用老的 `女优库.db`。
 const actressWorkingDbFileName = '女优库.db';
 
-/// 内部工作库路径：应用私有 documents 目录下的 `女优库.db`。
+/// 内部工作库路径：导入落点与全部读库方的唯一共同出处。
 ///
-/// 只有 .sql 导入能写它（临时库改名顶替，见 ActressSqlImporter）。
-/// 不做自动迁移：手机上现有的 MYTV/db/女优库.db 不自动拷过来，
-/// 新版装好后演员库先是空的，提示导入 .sql，一次导入即恢复。
-/// documents 目录解析失败时回系统临时目录（只作路径兜底，
-/// 导入器会在换库前校验，写不进去会报换库失败）。
+/// 此前本函数返回 documents
+/// 根目录下的 `女优库.db`，而导入链（ActressDbImport 经
+/// ActressDbSource.importedDbPath）一直把库落到 documents 的
+/// `actress/` 子目录里（即 [ActressMytvBind.iosDbPath]，导入槽
+/// 的固定落点）——导入写一处、读库找另一处：管理页按导入槽
+/// 报「导入成功 510653 部」，读库层却在根目录找不到文件，名
+/// 单/详情/女优库主页一律报「还没有导入数据库」，女优库本地
+/// 列表恒空（真机三报第 2/4 件的共同根因）。整搬前读库层走
+/// ActressDbSource.effectiveDbPath（即导入槽路径），整搬时新
+/// 造本函数漏了 `actress/` 子目录。此后本函数直接委托导入槽
+/// 的同一解析，两边永远同路，不许再各算各的。
 Future<String> actressWorkingDbPath() async {
-  Directory docs;
-  try {
-    docs = await getApplicationDocumentsDirectory();
-  } catch (_) {
-    docs = Directory.systemTemp;
-  }
-  return path.join(docs.path, actressWorkingDbFileName);
+try {
+return await ActressMytvBind.instance.iosDbPath();
+} catch (_) {
+// 绑定层异常时的兜底：按同一口径手工拼（documents/actress/
+// 女优库.db），目录建好；再失败回系统临时目录同相对路径，
+// 只作路径兜底，导入器会在换库前校验、写不进去会报换库
+// 失败，不会静默落错地方。
+try {
+final docs = await getApplicationDocumentsDirectory();
+final dir = Directory(path.join(docs.path, iosActressDirName));
+await dir.create(recursive: true);
+return path.join(dir.path, actressWorkingDbFileName);
+} catch (_) {
+return path.join(
+Directory.systemTemp.path,
+iosActressDirName,
+actressWorkingDbFileName,
+);
+}
+}
 }

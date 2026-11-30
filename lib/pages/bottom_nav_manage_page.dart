@@ -3,25 +3,19 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/bottom_nav_prefs.dart';
-import '../services/cultivation.dart';
 import '../widgets/editable_bottom_nav_bar.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/settings/settings_widgets.dart';
 
 /// 底部导航管理页：调底栏页签的顺序之外的显隐（排序在底栏长按
 /// 编辑态里拖），隐藏的页签在这里恢复，另有恢复默认布局。
-///
-/// 演员库行上的「未解锁」只是标注：演员库的门禁管的是页签图标
-/// （锁/人形）与页面内容（上锁页），不管页签显隐——未解锁时页签
-/// 照常显示，隐藏/恢复也照常可用。
+/// （2026-11-30 游戏页签与演员库门禁删除后，本页不再有任何
+/// 解锁标注。）
 class BottomNavManagePage extends StatefulWidget {
-  const BottomNavManagePage({super.key, this.prefs, this.actressUnlocked});
+  const BottomNavManagePage({super.key, this.prefs});
 
   /// 可注入（测试用）；缺省用全局单例。
   final BottomNavPrefs? prefs;
-
-  /// 可注入（测试用）；缺省读修仙快照。
-  final bool? actressUnlocked;
 
   @override
   State<BottomNavManagePage> createState() => _BottomNavManagePageState();
@@ -29,10 +23,6 @@ class BottomNavManagePage extends StatefulWidget {
 
 class _BottomNavManagePageState extends State<BottomNavManagePage> {
   BottomNavPrefs get _prefs => widget.prefs ?? BottomNavPrefs.instance;
-
-  bool get _actressUnlocked =>
-      widget.actressUnlocked ??
-      CultivationService.instance.snapshot.unlockedActressLibrary;
 
   @override
   void initState() {
@@ -82,7 +72,6 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
   }
 
   Widget _tabRow(BottomNavTabDef def, {required bool hidden}) {
-    final isActressLocked = def.id == 'actress' && !_actressUnlocked;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
@@ -90,22 +79,12 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
           Icon(def.icon, size: 22, color: Colors.white),
           const SizedBox(width: 14),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  def.label,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    color: Colors.white,
-                  ),
-                ),
-                if (isActressLocked)
-                  const Text(
-                    '未解锁 · 到元婴期开放',
-                    style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
-                  ),
-              ],
+            child: Text(
+              def.label,
+              style: const TextStyle(
+                fontSize: 15,
+                color: Colors.white,
+              ),
             ),
           ),
           TextButton(
@@ -150,7 +129,7 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
             children: [
               for (final id in visible)
                 _tabRow(
-                  bottomNavTabDef(id, actressUnlocked: _actressUnlocked),
+                  bottomNavTabDef(id),
                   hidden: false,
                 ),
             ],
@@ -169,7 +148,7 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
               else
                 for (final id in hiddenIds)
                   _tabRow(
-                    bottomNavTabDef(id, actressUnlocked: _actressUnlocked),
+                    bottomNavTabDef(id),
                     hidden: true,
                   ),
             ],

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
 import 'package:fqapp/pages/live_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
 import 'package:fqapp/services/whos_live_bridge.dart';
@@ -18,11 +17,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 5) 片库读不出来时透出真实原因，不再是「退出直播重进一次看看」。
 
 /// 站点库批（2026-11-27）适配：直播 26 源（3 平台＋23 清单）已改由站点库
-/// 供数（LiveSources.sqlSources），未导入时 builtin 只剩原生 2 源。
+/// 供数（LiveSources.manifestSources），未导入时 builtin 只剩原生 2 源。
 /// 本文件验的是「导入后」的完整源表行为，故在 setUp 注入与生产站点库
 /// 等值的 26 源夹具（id/名/协议与生成器 ACCOUNT 对账一致），tearDown 清空。
 void injectSqlLiveFixture() {
-  LiveSources.sqlSources = <LiveSource>[
+  LiveSources.manifestSources = <LiveSource>[
     const LiveSource(
       id: 'xiuguo',
       name: '秀果',
@@ -86,7 +85,7 @@ void injectSqlLiveFixture() {
 void main() {
   setUp(injectSqlLiveFixture);
   tearDown(() {
-    LiveSources.sqlSources = <LiveSource>[];
+    LiveSources.manifestSources = <LiveSource>[];
     livePlatformsFetcherForTest = null;
     whosLibTestLibrary = null;
   });
@@ -182,12 +181,9 @@ void main() {
   group('首屏看门狗', () {
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      await CultivationService.instance.resetForTest();
-      await CultivationService.instance.ensureInitialized();
     });
 
     tearDown(() async {
-      await CultivationService.instance.resetForTest();
     });
 
     testWidgets('挂死源：20 秒看门狗结束加载并落报错态', (tester) async {
@@ -196,11 +192,6 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: LivePage()));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-
-      CultivationService.instance.snapshotNotifier.value =
-          const CultivationSnapshot(
-            seconds: {CultivationCategory.novel: 6000.0},
-          );
       await tester.pump();
       // 加载中：转圈在；手动刷新钮已按用户 2026-11-27 令删除，
       // 挂死只能等看门狗落报错态后用面板「重试」。

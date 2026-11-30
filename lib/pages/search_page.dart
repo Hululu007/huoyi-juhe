@@ -16,7 +16,6 @@ import '../models/media_id.dart';
 import '../models/search_discovery.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
-import '../services/cultivation.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_site_search.dart';
@@ -82,8 +81,8 @@ class SearchPage extends StatefulWidget {
   /// 不走生产（见 _actressLoader）。
   final ActressGlobalSearchLoader? actressSearchLoader;
 
-  /// 演员库段门禁覆盖：留空按修仙门禁（修为到元婴
-  /// xp≥3000 才出段，与演员库页签同一道锁）；测试注入。
+  /// 演员库段开关覆盖：留空默认出段（2026-11-30 门禁取消）；
+  /// 测试注入。
   final bool? actressSearchEnabled;
 
   /// 演员库段的跳转页构造（测试注入）：点演员卡进演员页、
@@ -764,11 +763,9 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  /// 演员库段门禁：与演员库页签同一道锁（元婴 xp≥3000）。
-  /// 没到境界整段不存在——不查库、不出段，不许借搜索绕门禁。
-  bool get _actressSearchEnabled =>
-      widget.actressSearchEnabled ??
-      CultivationService.instance.snapshot.unlockedVideo;
+  /// 演员库段开关（2026-11-30 取消门禁后默认常开；widget 注入
+  /// 仅供测试关段）。
+  bool get _actressSearchEnabled => widget.actressSearchEnabled ?? true;
 
   /// 演员库段取数：注入优先；没注入但页面带了别的 loader
   /// （离线/测试形态）时不走生产，与联想词/热搜同一约定。

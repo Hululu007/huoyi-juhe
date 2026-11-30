@@ -48,7 +48,7 @@ const _custom = [
 void main() {
   group('videoZoneSiteEntries', () {
     test('内置区按内容自动分类：成人 jar 进成人影视·Jar 组、成人种子站进成人影视·Python 组、非成人内置导入站进影视组；用户导入影视站进导入区·视频组', () {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       final byId = {for (final e in entries) e.id: e};
 
       expect(
@@ -76,37 +76,44 @@ void main() {
       expect(byId.containsKey('user-duanju'), isFalse);
     });
 
-    test('打包站点库行（sqlManaged+bundled）进内置区，无 bundled 的 SQL 行仍进导入区', () {
+    test('manifest 内置行（builtinManaged）进内置区，普通用户行进导入区，internal 行不进表', () {
       final entries = videoZoneSiteEntries([
         const SourceEntry(
-          id: 'bundled-py',
-          name: '打包站',
+          id: 'manifest-py',
+          name: '内置站',
           kind: SourceKind.pyImport,
           extra: {
-            'builtin': false,
-            'sqlManaged': true,
-            'bundled': true,
+            'builtin': true,
+            'builtinManaged': true,
             'contentType': 'video',
           },
         ),
         const SourceEntry(
-          id: 'plain-sql-py',
-          name: '普通站点库站',
+          id: 'plain-user-py',
+          name: '普通用户站',
+          kind: SourceKind.pyImport,
+          extra: {'contentType': 'video'},
+        ),
+        const SourceEntry(
+          id: 'internal-py',
+          name: '演员库内部站',
           kind: SourceKind.pyImport,
           extra: {
-            'builtin': false,
-            'sqlManaged': true,
+            'builtin': true,
+            'builtinManaged': true,
+            'internal': true,
             'contentType': 'video',
           },
         ),
-      ], 100000);
+      ]);
       final byId = {for (final e in entries) e.id: e};
 
-      expect(byId['bundled-py']!.zone, SiteGridZone.builtin);
-      expect(byId['plain-sql-py']!.zone, SiteGridZone.import);
+      expect(byId['manifest-py']!.zone, SiteGridZone.builtin);
+      expect(byId['plain-user-py']!.zone, SiteGridZone.import);
+      expect(byId.containsKey('internal-py'), isFalse);
     });
 
-    test('打包站按库内 isAdult 标记分类：成人 py 进成人影视·Python 组、成人 jar 进 Jar 组、非成人进影视组', () {
+    test('内置站按登记行 isAdult 标记分类：成人 py 进成人影视·Python 组、成人 jar 进 Jar 组、非成人进影视组', () {
       SourceEntry bundled(
         String id,
         SourceKind kind, {
@@ -116,28 +123,27 @@ void main() {
         name: id,
         kind: kind,
         extra: {
-          'builtin': false,
-          'sqlManaged': true,
-          'bundled': true,
+          'builtin': true,
+          'builtinManaged': true,
           'contentType': 'video',
           'isAdult': adult,
-          // legado 站进统一表第四路要 hasExplore（buildSqlSiteEntries
+          // legado 站进统一表第四路要 hasExplore（buildBuiltinSiteEntries
           // 给 legado 行恒带此标记）。
           if (kind == SourceKind.legadoImport) 'hasExplore': true,
         },
       );
       final entries = videoZoneSiteEntries([
-        bundled('sql-adult-py', SourceKind.pyImport, adult: true),
-        bundled('sql-adult-jar', SourceKind.jarImport, adult: true),
-        bundled('sql-adult-book', SourceKind.legadoImport, adult: true),
-        bundled('sql-clean-py', SourceKind.pyImport, adult: false),
-      ], 100000);
+        bundled('builtin-adult-py', SourceKind.pyImport, adult: true),
+        bundled('builtin-adult-jar', SourceKind.jarImport, adult: true),
+        bundled('builtin-adult-book', SourceKind.legadoImport, adult: true),
+        bundled('builtin-clean-py', SourceKind.pyImport, adult: false),
+      ]);
       final byId = {for (final e in entries) e.id: e};
 
-      expect(byId['sql-adult-py']!.group, SiteGridGroup.adultFilmPy);
-      expect(byId['sql-adult-jar']!.group, SiteGridGroup.adultFilmJar);
-      expect(byId['sql-adult-book']!.group, SiteGridGroup.adultFilmBook);
-      expect(byId['sql-clean-py']!.group, SiteGridGroup.film);
+      expect(byId['builtin-adult-py']!.group, SiteGridGroup.adultFilmPy);
+      expect(byId['builtin-adult-jar']!.group, SiteGridGroup.adultFilmJar);
+      expect(byId['builtin-adult-book']!.group, SiteGridGroup.adultFilmBook);
+      expect(byId['builtin-clean-py']!.group, SiteGridGroup.film);
       for (final e in entries) {
         expect(e.zone, SiteGridZone.builtin, reason: e.id);
       }
@@ -154,7 +160,7 @@ void main() {
           kind: SourceKind.pyImport,
           extra: {'contentType': 'video'},
         ),
-      ], 100000);
+      ]);
       final byId = {for (final e in entries) e.id: e};
 
       expect(entries.where((e) => e.id == 'builtin-py').length, 1);
@@ -165,7 +171,6 @@ void main() {
     test('隐藏只认归一化后的核心站 id：jar 行与种子行同站一起藏', () {
       final entries = videoZoneSiteEntries(
         _custom,
-        100000,
         // missav 被关掉：jar 行（jar:zakatv:ZakaMissav）与种子行
         //（seed_missav）归一化后都是 missav，一起不再列出。
         isBuiltinEnabled: (id) => id != 'missav',
@@ -174,19 +179,19 @@ void main() {
       expect(entries.map((e) => e.id), ['builtin-py', 'user-py']);
     });
 
-    test('修为不到时成人站不列出', () {
-      final entries = videoZoneSiteEntries(_custom, 0);
+    test('无门禁：成人站（missav）零进度也列出', () {
+      final entries = videoZoneSiteEntries(_custom);
 
-      // missav 是成人站，修为 0 时 jar 行与种子行都被分档拦下；
-      // 非成人内置导入行与用户导入行不受分档影响，仍在。
-      expect(entries.map((e) => e.id), ['builtin-py', 'user-py']);
+      // 2026-11-30 取消门禁后：missav 的 jar 行与种子行归一合并
+      // 后与非成人内置行、用户导入行一并列出，不再按进度拦。
+      expect(
+        entries.map((e) => e.id),
+        ['jar:zakatv:ZakaMissav', 'builtin-py', 'seed_missav', 'user-py'],
+      );
     });
 
-    test('用户导入的成人站不受分档门禁：归一化到分档表也修为 0 列出', () {
-      // 2026-11-29 19:49 令改口径：分档锁只管内置区。此前本测
-      // 钉的是「门禁也拦用户导入站」的旧行为——那正是令要摘的
-      // 漏出路径，现反向钉死：用户站哪怕 id 本身就是分档表里
-      // 的成人站 id，修为 0 也照常列出（导入区）。
+    test('用户导入的成人站照常列出（导入区）', () {
+      // 用户站哪怕 id 本身就是成人登记表里的站 id，也照常列出。
       final entries = videoZoneSiteEntries([
         const SourceEntry(
           id: 'user-missav',
@@ -200,7 +205,7 @@ void main() {
           kind: SourceKind.pyImport,
           extra: {'contentType': 'video'},
         ),
-      ], 0);
+      ]);
 
       expect(entries.map((e) => e.id), ['user-missav', 'missav']);
       for (final e in entries) {
@@ -209,7 +214,7 @@ void main() {
     });
 
     test('删当前站回落首站：当前站不在表里时 resolveCurrentSiteId 取首站', () {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       final ids = [for (final entry in entries) entry.id];
 
       // 当前站还在表里就留着。
@@ -268,7 +273,7 @@ void main() {
     // 站同一条路，见报告；真机终验再点真站走全程。
 
     testWidgets('点导入区里的用户导入站，弹窗返回该站 id', (tester) async {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -306,7 +311,7 @@ void main() {
     });
 
     testWidgets('长按用户导入站确认删除，行摘掉、删除入口拿到该站 id', (tester) async {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);

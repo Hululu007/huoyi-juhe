@@ -12,8 +12,7 @@ import '../services/import_debug_log.dart';
 import '../services/import_failure_record.dart';
 import '../services/import_memory_pragmas.dart';
 import '../services/sql_text_stream.dart';
-import '../services/site_library.dart';
-import '../services/source_registry.dart';
+import '../services/site_library_bundle.dart';
 import '../services/unified_import.dart';
 import 'actress_database.dart';
 import 'actress_db_import.dart';
@@ -625,10 +624,6 @@ class ImportJobService {
         out.add(magnetStagingPathFor(importedPath));
       }
     } catch (_) {}
-    try {
-      final dir = await _supportDirectoryProvider();
-      out.add('${dir.path}/site_library/site_library.db.importing');
-    } catch (_) {}
     return out;
   }
 }
@@ -641,13 +636,11 @@ class UnifiedImportDispatch {
   UnifiedImportDispatch({
     required this.source,
     required this.importService,
-    required this.siteLibrary,
     this.onLibraryChanged,
   });
 
   final ActressDbSource source;
   final ActressDbImportService importService;
-  final SiteLibraryService siteLibrary;
 
   /// 库换动后通知读库层重读（缺省关主库连接强制重读）。
   final Future<void> Function()? onLibraryChanged;
@@ -682,11 +675,6 @@ class UnifiedImportDispatch {
     final kind = await UnifiedImportSniffer.sniff(path);
     try {
       switch (kind) {
-        case UnifiedImportKind.siteLibrary:
-          return const ImportJobOutcome(
-            ok: true,
-            message: '站点已经内置在软件里，不用单独导入',
-          );
         case UnifiedImportKind.bundle:
           final tail = await _runSiteImport(
             File(path),
@@ -696,7 +684,7 @@ class UnifiedImportDispatch {
           return ImportJobOutcome(
             ok: tail.ok,
             message: tail.ok
-                ? '数据库导入成功，已激活：${tail.text ?? ''}'
+                ? '数据库导入成功：${tail.text ?? ''}'
                 : null,
             error: tail.ok ? null : '数据库没有导入：${tail.text ?? '未知原因'}',
             needsRefresh: tail.ok,
@@ -721,8 +709,8 @@ class UnifiedImportDispatch {
           return const ImportJobOutcome(
             ok: false,
             error:
-                '未知文件：这份文件认不出是什么库（不是站点库、女优库、'
-                '磁力库，也不是三库合并文件），没有导入。'
+                '未知文件：这份文件认不出是什么库（不是女优库、'
+                '磁力库，也不是合并文件），没有导入。'
                 '请确认文件没下错、没下坏。',
           );
       }
@@ -779,9 +767,9 @@ class UnifiedImportDispatch {
       if (outcome.ok) {
         return (
           message: outcome.videos > 0
-              ? '导入成功，已激活：${outcome.videos} 部作品'
+              ? '导入成功：${outcome.videos} 部作品'
                     '${outcome.warnings.isEmpty ? '' : '\n${outcome.warnings.join('\n')}'}'
-              : '导入成功，已激活',
+              : '导入成功',
           error: null,
           needsRefresh: true,
         );
@@ -948,21 +936,20 @@ class UnifiedImportDispatch {
     return outcome.replaced ? '$text；同名分类已更新为这一版' : text;
   }
 
-  Future<void> _syncSqlSites() async {
-    try {
-      await (SourceRegistry.instance as dynamic).syncSqlSites();
-    } catch (_) {}
-  }
-
   /// 合并文件（整份数据库）导入尾段（原管理页 _runSiteImport）。
+  /// 2026-11-30 内置站改版后直接调分段导入器：actress/magnet
+  /// 两段落位，site 段由导入器报「已随内置站改版移除」。
   Future<({bool ok, String? text})> _runSiteImport(
     File file, {
     required void Function(ImportJobProgress) onProgress,
     required bool Function() isCancelled,
   }) async {
     try {
-      final outcome = await siteLibrary.importLocalFile(
-        localPath: file.path,
+      final support = await getApplicationSupportDirectory();
+      final outcome = await SiteLibraryBundleImporter().importBundle(
+        sqlPath: file.path,
+        siteDbPath: '',
+        workDir: '${support.path}/bundle_import_work',
         onProgress: (progress) {
           onProgress(
             ImportJobProgress(
@@ -975,17 +962,21 @@ class UnifiedImportDispatch {
         },
         isCancelled: isCancelled,
       );
-      if (outcome.ok) await _syncSqlSites();
+      final resolved = outcome ??
+          const SiteLibraryImportOutcome(
+            ok: false,
+            error: '这份文件不是合并文件，没有导入',
+          );
       return (
-        ok: outcome.ok,
-        text: outcome.ok
-            ? (outcome.segmentResults.isNotEmpty
+        ok: resolved.ok,
+        text: resolved.ok
+            ? (resolved.segmentResults.isNotEmpty
                   ? [
-                      for (final r in outcome.segmentResults)
+                      for (final r in resolved.segmentResults)
                         if (r.ok) '${r.segmentLabel} ${r.detail ?? '已导入'}',
                     ].join('；')
                   : '已导入')
-            : (outcome.error ?? '未知原因'),
+            : (resolved.error ?? '未知原因'),
       );
     } catch (e, stack) {
       await ImportDebugLog.record(

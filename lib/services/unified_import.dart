@@ -10,9 +10,6 @@ enum UnifiedImportKind {
   /// 分段导入器，三段各落各位。
   bundle,
 
-  /// 站点库单段文件：走站点库服务单段路。
-  siteLibrary,
-
   /// 女优库 .db 本体（SQLite 文件头）：走女优库 .db 收编路。
   actressDb,
 
@@ -32,7 +29,6 @@ extension UnifiedImportKindLabel on UnifiedImportKind {
   /// 给用户看的中文名（进度与结果回报用）。
   String get labelZh => switch (this) {
     UnifiedImportKind.bundle => '三库合并文件',
-    UnifiedImportKind.siteLibrary => '站点库',
     UnifiedImportKind.actressDb => '女优库',
     UnifiedImportKind.actressSql => '女优库',
     UnifiedImportKind.magnetSql => '磁力库',
@@ -64,11 +60,9 @@ extension UnifiedImportKindLabel on UnifiedImportKind {
 ///    磁力库.sql，106MB、99,301 条磁力）：全文 `actress_`
 ///    `library` 与 `schema_meta` 均 0 次，独立标记不会误伤
 ///    纯磁力库，不必退回组合判据。
-/// 4. 扫到站点库独有标记（`station_code` / `INSERT INTO
-///    stations`）→ 站点库单段。注意站点标记里**不含裸
-///    `schema_meta`**：女优/合并文件同样有这张表，靠它认站
-///    点必误判。合并文件的段表带 seg_ 前缀且 bundle 清单在
-///    更前面，第 2 条先定，不会误判。
+/// 4.（已移除）旧站点库单段判定随内置站改版删除：站点改为
+///    随包内置、不再有站点库文件可导；带站点标记的旧文件扫
+///    不到女优/磁力证据时落 unknown，页面给中文提示。
 /// 5. 女优与磁力同结构（videos 等标准表），没有女优标记时
 ///    靠播放地址区分：磁力库的地址值以 `'magnet:` 开头。磁
 ///    力计数达 25 条 → 磁力（此判定排在女优标记之后，不再
@@ -190,9 +184,6 @@ class UnifiedImportSniffer {
     if (isGz) stream = stream.transform(gzip.decoder);
 
     const bundlePattern = 'bundle_manifest';
-    // 站点单段靠 station_code / INSERT INTO stations 认；
-    // 裸 schema_meta 不算站点标记（女优/合并文件也有这张表）。
-    const sitePatterns = ['station_code', 'INSERT INTO stations'];
     // 女优库身份标记：schema_meta 里的 format 值。合并库里
     // 它在文件尾部，必须全程扫（见类注释第 3 条实证）。
     const actressPattern = 'actress_library';
@@ -203,15 +194,12 @@ class UnifiedImportSniffer {
 
     const tailKeep = 32; // 最长模式 20 字符，尾巴留够跨块匹配。
     // bundle 清单在合并文件第 32 字节处：只在前 8MB 查它、
-    // 命中即提前返回。站点标记在单段文件头部同样提前定案；
-    // 头部窗口之后才出现的站点标记只记旗、扫完按优先级定
-    // （女优标记优先于它）。女优标记全程扫、不设窗口。
+    // 命中即提前返回。女优标记全程扫、不设窗口。
     const headWindowBytes = 8 * 1024 * 1024;
     var scannedBytes = 0;
     var tail = '';
     var videosSeen = false;
     var actressSeen = false;
-    var siteSeen = false;
     var magnetHits = 0;
     // video_play_urls 首个样本：null=还没采到，true=magnet，
     // false=http。
@@ -222,22 +210,9 @@ class UnifiedImportSniffer {
     await for (final chunk in stream) {
       scannedBytes += chunk.length;
       final data = tail + latin1.decode(chunk);
-      if (scannedBytes <= headWindowBytes) {
-        if (data.contains(bundlePattern)) {
-          return UnifiedImportKind.bundle;
-        }
-        if (!siteSeen) {
-          for (final pattern in sitePatterns) {
-            if (data.contains(pattern)) return UnifiedImportKind.siteLibrary;
-          }
-        }
-      } else if (!siteSeen) {
-        for (final pattern in sitePatterns) {
-          if (data.contains(pattern)) {
-            siteSeen = true;
-            break;
-          }
-        }
+      if (scannedBytes <= headWindowBytes &&
+          data.contains(bundlePattern)) {
+        return UnifiedImportKind.bundle;
       }
       if (!videosSeen) {
         for (final pattern in videosPatterns) {
@@ -295,11 +270,10 @@ class UnifiedImportSniffer {
           : data.substring(data.length - tailKeep);
     }
 
-    // 扫完定案，优先级：女优标记 > 站点标记 > 标准表＋地址
-    // 形态。女优标记在场即女优库（合并库形态），哪怕磁力
-    // 线路成千上万条也不许落磁力路。
+    // 扫完定案，优先级：女优标记 > 标准表＋地址形态。女优
+    // 标记在场即女优库（合并库形态），哪怕磁力线路成千上万
+    // 条也不许落磁力路。
     if (actressSeen) return UnifiedImportKind.actressSql;
-    if (siteSeen) return UnifiedImportKind.siteLibrary;
     if (!videosSeen) return UnifiedImportKind.unknown;
     // 磁力计数达决定线（25 条）→ 磁力：这条旧规则本身没
     // 错，错的是它当年排在女优标记之前提前定案；现在女优

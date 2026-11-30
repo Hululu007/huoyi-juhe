@@ -18,6 +18,7 @@ import '../services/mdk_subtitle_overlay.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
 import '../services/player_kernel.dart';
+import '../services/player_panel_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../services/subtitle_sub_convert.dart';
@@ -37,8 +38,10 @@ import '../services/subtitle_sub_convert.dart';
 ///   ＋5 秒心跳。
 /// - 回环预热：起播前同样过 LoopbackPreheat.ensureForUrl。
 /// - 自动连播：完播后按 PlayerPreferences 的自动连播偏好进下一集。
-/// - 画面填充：默认铺满画框（放大裁边、三核同口径），菜单可切
-///   回完整显示、留带底色为黑。
+/// - 画面填充：默认完整显示（整幅入框不裁边、留带底色为黑，
+///   2026-11-30 18:52 用户更正定版），菜单可切铺满；与另两页
+///   共用同一份落盘偏好（PlayerPanelPreferences 的 is_fill_screen，
+///   三核同口径、切了记住）。
 /// - 切核：失败或用户在内核对话框里改选时，带当前集与位置经
 ///   回调回门面重建（切 EXO 走 forceExo、切 MPV 走偏好路由）。
 ///
@@ -123,9 +126,12 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   String _overlayText = '';
   double _rate = 1.0;
 
-  /// 画面填充（2026-11-30 用户定版、三核同口径）：默认铺满画框
-  /// （放大裁边），菜单里可切回完整显示（留带时底色为黑）。
-  bool _fillFrame = true;
+  /// 画面填充（2026-11-30 18:52 用户更正定版、三核同口径）：
+  /// 默认完整显示（整幅入框、不裁边，留带底色为黑），菜单里可
+  /// 切铺满；initState 独立异步读三核共享的 is_fill_screen 落盘
+  /// 值（用户此前在任一核切过就按存值，不挡起播链），切换时
+  /// 同步落盘。
+  bool _fillFrame = false;
   bool _controlsVisible = true;
   Map<String, dynamic>? _saved;
   double _watchedSeconds = 0;
@@ -156,6 +162,20 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
       _onProgressTick();
     });
     unawaited(_bootstrap());
+    unawaited(_loadFillPreference());
+  }
+
+  /// 画面填充读三核共享落盘值：独立异步、落地才应用，不挡
+  /// 起播链（_bootstrap）；读不到保持默认完整显示。
+  Future<void> _loadFillPreference() async {
+    try {
+      final fill = await PlayerPanelPreferences.loadFillScreen();
+      if (!_disposed && fill != _fillFrame) {
+        setState(() => _fillFrame = fill);
+      }
+    } catch (_) {
+      // 偏好读不到：保持默认完整显示。
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -1022,6 +1042,11 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
                         unawaited(_showEpisodeSheet());
                       } else if (value == 'fit') {
                         setState(() => _fillFrame = !_fillFrame);
+                        // 与另两页同口径落盘：切了记住，换核再进
+                        // 仍按这次选择（三核共享 is_fill_screen）。
+                        unawaited(
+                          PlayerPanelPreferences.saveFillScreen(_fillFrame),
+                        );
                         _pokeControls();
                       }
                     },

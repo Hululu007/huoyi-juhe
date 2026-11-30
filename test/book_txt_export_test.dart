@@ -263,7 +263,7 @@ void main() {
       final sink = _RecordingSink()
         ..overrideTarget = const ExportTarget(
           path:
-              '/storage/emulated/0/Android/data/com.fanrenxiuxianguanyingchuan/files/Download/书.txt',
+              '/storage/emulated/0/Android/data/com.fanren.yingshi/files/Download/书.txt',
           isPublic: false,
         );
       final export = BookTxtExport(

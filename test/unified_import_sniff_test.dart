@@ -61,17 +61,14 @@ INSERT INTO videos VALUES('a-001','标题','', 'https://v.example/1.m3u8');
     expect(await UnifiedImportSniffer.sniff(path), UnifiedImportKind.bundle);
   });
 
-  test('站点库单段：独有表名 → siteLibrary', () async {
+  test('旧站点库单段：站点标记已随改版移除 → unknown（不再有站点库导入路）', () async {
     final path = await writeFile('site.sql', '''
 CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT INTO schema_meta VALUES('format','site_library');
 CREATE TABLE station_code(site_id TEXT PRIMARY KEY, code_text TEXT);
 INSERT INTO stations VALUES('demo','演示站');
 ''');
-    expect(
-      await UnifiedImportSniffer.sniff(path),
-      UnifiedImportKind.siteLibrary,
-    );
+    expect(await UnifiedImportSniffer.sniff(path), UnifiedImportKind.unknown);
   });
 
   test('女优库 .sql：播放地址是 http 直链 → actressSql', () async {

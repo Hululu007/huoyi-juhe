@@ -12,19 +12,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'player_preferences.dart';
 
-/// 屏显设置（SPEC M10）：时间/网速/进度/标题四个开关 + 字号步进。
+/// 屏显设置（SPEC M10）：时间/标题两个开关 + 字号步进。
+/// 网速/分辨率常显已按用户令（2026-11-30）整体删除，字段一并摘除；
+/// 旧落盘键 player_osd_show_speed / player_osd_show_resolution 不再读写，
+/// 留在盘上无害。
 class PlayerOsdSettings {
   const PlayerOsdSettings({
     this.showTime = true,
-    this.showSpeed = true,
-    this.showResolution = true,
     this.showTitle = true,
     this.fontSize = 12,
   });
 
   final bool showTime;
-  final bool showSpeed;
-  final bool showResolution;
   final bool showTitle;
 
   /// 屏显文字字号（步进器，8..20，默认 12，对照录屏「−｜12｜+」）。
@@ -32,14 +31,10 @@ class PlayerOsdSettings {
 
   PlayerOsdSettings copyWith({
     bool? showTime,
-    bool? showSpeed,
-    bool? showResolution,
     bool? showTitle,
     int? fontSize,
   }) => PlayerOsdSettings(
     showTime: showTime ?? this.showTime,
-    showSpeed: showSpeed ?? this.showSpeed,
-    showResolution: showResolution ?? this.showResolution,
     showTitle: showTitle ?? this.showTitle,
     fontSize: (fontSize ?? this.fontSize).clamp(8, 20),
   );
@@ -48,14 +43,11 @@ class PlayerOsdSettings {
   bool operator ==(Object other) =>
       other is PlayerOsdSettings &&
       other.showTime == showTime &&
-      other.showSpeed == showSpeed &&
-      other.showResolution == showResolution &&
       other.showTitle == showTitle &&
       other.fontSize == fontSize;
 
   @override
-  int get hashCode =>
-      Object.hash(showTime, showSpeed, showResolution, showTitle, fontSize);
+  int get hashCode => Object.hash(showTime, showTitle, fontSize);
 }
 
 /// 底部常驻进度细条的展示方式（SPEC M11）。
@@ -142,8 +134,6 @@ class PlayerMenuPreferences {
   PlayerMenuPreferences._();
 
   static const _osdShowTimeKey = 'player_osd_show_time';
-  static const _osdShowSpeedKey = 'player_osd_show_speed';
-  static const _osdShowResolutionKey = 'player_osd_show_resolution';
   static const _osdShowTitleKey = 'player_osd_show_title';
   static const _osdFontSizeKey = 'player_osd_font_size';
   static const _progressModeKey = 'player_persistent_progress_mode';
@@ -176,8 +166,6 @@ class PlayerMenuPreferences {
       final prefs = await SharedPreferences.getInstance();
       osd.value = PlayerOsdSettings(
         showTime: prefs.getBool(_osdShowTimeKey) ?? true,
-        showSpeed: prefs.getBool(_osdShowSpeedKey) ?? true,
-        showResolution: prefs.getBool(_osdShowResolutionKey) ?? true,
         showTitle: prefs.getBool(_osdShowTitleKey) ?? true,
         fontSize: (prefs.getInt(_osdFontSizeKey) ?? 12).clamp(8, 20),
       );
@@ -231,8 +219,6 @@ class PlayerMenuPreferences {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_osdShowTimeKey, value.showTime);
-      await prefs.setBool(_osdShowSpeedKey, value.showSpeed);
-      await prefs.setBool(_osdShowResolutionKey, value.showResolution);
       await prefs.setBool(_osdShowTitleKey, value.showTitle);
       await prefs.setInt(_osdFontSizeKey, value.fontSize);
     } catch (_) {

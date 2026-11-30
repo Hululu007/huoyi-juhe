@@ -148,7 +148,7 @@ class _Session {
             return response;
           },
           historyStore: store,
-          adultMixLoader: ({required int xp}) async => adultMixEntries,
+          adultMixLoader: () async => adultMixEntries,
           hotCommentsLoader: (seriesId) async =>
               hotComments.putIfAbsent(seriesId, () => const []),
           playerFactory: () {

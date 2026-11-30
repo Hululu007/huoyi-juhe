@@ -17,11 +17,11 @@ void main() {
 
   Widget harness(BottomNavPrefs prefs) {
     return MaterialApp(
-      home: BottomNavManagePage(prefs: prefs, actressUnlocked: false),
+      home: BottomNavManagePage(prefs: prefs),
     );
   }
 
-  testWidgets('两区列表正确，演员库行有未解锁标注', (tester) async {
+  testWidgets('两区列表正确，演员库行无未解锁标注（门禁已取消）', (tester) async {
     final prefs = await seededPrefs(<String, Object>{
       kBottomNavHiddenKey: ['live'],
     });
@@ -30,12 +30,12 @@ void main() {
 
     expect(find.text('当前显示'), findsOneWidget);
     expect(find.text('已隐藏'), findsOneWidget);
-    expect(find.text('未解锁 · 到元婴期开放'), findsOneWidget);
+    expect(find.text('未解锁 · 到元婴期开放'), findsNothing);
     // 直播只在已隐藏区出现一次，其余页签在当前显示区。
     expect(find.text('直播'), findsOneWidget);
     expect(find.text('演员库'), findsOneWidget);
     expect(find.text('恢复'), findsOneWidget);
-    expect(find.text('隐藏'), findsNWidgets(6));
+    expect(find.text('隐藏'), findsNWidgets(5));
   });
 
   testWidgets('点恢复后页签回可见区', (tester) async {
@@ -61,8 +61,9 @@ void main() {
 
   testWidgets('只剩 1 个可见时点隐藏弹提示且状态不变', (tester) async {
     final prefs = await seededPrefs(<String, Object>{
+      // 'game' 页签已随游戏删除（2026-11-30）：存量隐藏表里就算
+      // 还留着它也会被解析丢弃，这里只用现存 5 个页签凑「只剩 1 个」。
       kBottomNavHiddenKey: [
-        'game',
         'drama',
         'actress',
         'live',
@@ -80,7 +81,7 @@ void main() {
 
     expect(find.text('至少保留一个页签'), findsOneWidget);
     expect(prefs.visibleIds, ['home']);
-    expect(prefs.state.hidden, hasLength(6));
+    expect(prefs.state.hidden, hasLength(5));
   });
 
   testWidgets('恢复默认布局后回默认顺序且隐藏清空', (tester) async {
@@ -93,9 +94,11 @@ void main() {
     expect(prefs.visibleIds.first, 'mine');
 
     await tester.scrollUntilVisible(find.text('恢复默认布局'), 200);
+    await tester.pump();
     await tester.tap(find.text('恢复默认布局'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
     expect(find.text('恢复默认'), findsOneWidget);
 
     await tester.tap(find.text('恢复默认'));

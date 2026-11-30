@@ -111,7 +111,6 @@ void main() {
     test('empty pool returns empty without touching clients', () async {
       var calls = 0;
       final entries = await fetchAdultMix(
-        xp: 0,
         sites: const [],
         clientForSite: (_) async {
           calls++;
@@ -125,7 +124,6 @@ void main() {
     test('fetches first-category page one, capped per site', () async {
       final seenCategories = <String, String>{};
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (id) async => _FakeMixClient(
           categoryList: const [
@@ -164,7 +162,6 @@ void main() {
       'a throwing client resolver yields no entries, never throws',
       () async {
         final entries = await fetchAdultMix(
-          xp: 30000,
           sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
           clientForSite: (_) async => throw StateError('模拟取客户端失败'),
           random: Random(6),
@@ -176,7 +173,6 @@ void main() {
 
     test('a failing site is skipped, the others still land', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: 'MJ站', kind: 'video'),
           (id: 'missav', name: 'MissAV', kind: 'video'),
@@ -196,7 +192,6 @@ void main() {
 
     test('empty catalogs and null clients yield no entries', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: 'MJ站', kind: 'video'),
           (id: 'missav', name: 'MissAV', kind: 'video'),
@@ -214,7 +209,6 @@ void main() {
     test('dead sites fall through to the next wave, bounded', () async {
       final picked = <String>{};
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: '站1', kind: 'video'),
           (id: 'missav', name: '站2', kind: 'video'),
@@ -239,7 +233,6 @@ void main() {
     test('categories failure falls back to all', () async {
       var catalogCategory = '';
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (_) async => _FakeMixClient(
           throwCategories: true,
@@ -256,7 +249,6 @@ void main() {
 
     test('a video that fails verification is skipped for the next one', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (_) async => _FakeMixClient(
           items: const [
@@ -282,7 +274,6 @@ void main() {
 
     test('a non-video play url is not a playable mix entry', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (_) async => _FakeMixClient(
           items: const [
@@ -304,7 +295,6 @@ void main() {
 
     test('a dead first wave falls through to a live site', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: '死站一', kind: 'video'),
           (id: 'missav', name: '死站二', kind: 'video'),

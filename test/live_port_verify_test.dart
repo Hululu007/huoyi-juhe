@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
 import 'package:fqapp/pages/live_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_sources.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/whos_live_bridge.dart';
@@ -22,11 +21,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 行为，旧文件不动（只作对照，见 REPORT.md）。
 
 /// 站点库批（2026-11-27）适配：直播 26 源（3 平台＋23 清单）已改由站点库
-/// 供数（LiveSources.sqlSources），未导入时 builtin 只剩原生 2 源。
+/// 供数（LiveSources.manifestSources），未导入时 builtin 只剩原生 2 源。
 /// 本文件验的是「导入后」的完整源表行为，故在 setUp 注入与生产站点库
 /// 等值的 26 源夹具（id/名/协议与生成器 ACCOUNT 对账一致），tearDown 清空。
 void injectSqlLiveFixture() {
-  LiveSources.sqlSources = <LiveSource>[
+  LiveSources.manifestSources = <LiveSource>[
     const LiveSource(
       id: 'xiuguo',
       name: '秀果',
@@ -103,8 +102,8 @@ void main() {
       buf.writeln('http://example.test/riben/$i.m3u8');
     }
     await m3uFile.writeAsString(buf.toString());
-    LiveSources.sqlSources = [
-      for (final src in LiveSources.sqlSources)
+    LiveSources.manifestSources = [
+      for (final src in LiveSources.manifestSources)
         if (src.id == 'm3u_riben')
           LiveSource(
             id: src.id,
@@ -118,8 +117,6 @@ void main() {
           src,
     ];
     SharedPreferences.setMockInitialValues({});
-    await CultivationService.instance.resetForTest();
-    await CultivationService.instance.ensureInitialized();
     // 假原生播放器：create 回 playerId，事件流补 created /
     // videoSize / firstFrame，起播不再挂 MissingPluginException，
     // 也不留 10 秒超时 FakeTimer。
@@ -149,12 +146,11 @@ void main() {
   });
 
   tearDown(() async {
-    LiveSources.sqlSources = <LiveSource>[];
+    LiveSources.manifestSources = <LiveSource>[];
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
     whosLibTestLibrary = null;
-    await CultivationService.instance.resetForTest();
   });
 
   WhosLocalLibrary libraryOf(int count) {
@@ -193,10 +189,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(
-      seconds: {CultivationCategory.novel: 6000.0},
-    );
   }
 
   Finder pickerTiles() => find.byWidgetPredicate(

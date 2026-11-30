@@ -18,7 +18,6 @@ import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart' show Chapter;
 import '../pages/hongguo_login_page.dart';
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
-import '../services/cultivation.dart' show CultivationCategory;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
 import '../services/native_player.dart' show NativePlayer;
@@ -47,6 +46,7 @@ import 'javdb_detail_sections.dart';
 import 'actress_still_capture.dart';
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
 import 'actress_magnet_state.dart';
+import 'magnet_web_sources.dart';
 import 'actress_models.dart' show actressCanonicalCode, actressNameKey;
 import 'actress_neon.dart';
 import 'actress_online_parse.dart'
@@ -157,6 +157,8 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.drivePlayFinder,
     this.magnetPlay,
     this.magnetStateResolver,
+    this.webMagnetLoader,
+    this.onewkStillsLoader,
     this.pan115VipProbe,
     this.onActress,
     this.onTag,
@@ -191,6 +193,8 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.drivePlayFinder,
     this.magnetPlay,
     this.magnetStateResolver,
+    this.webMagnetLoader,
+    this.onewkStillsLoader,
     this.pan115VipProbe,
     this.onActress,
     this.onTag,
@@ -229,6 +233,8 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.drivePlayFinder,
     this.magnetPlay,
     this.magnetStateResolver,
+    this.webMagnetLoader,
+    this.onewkStillsLoader,
     this.pan115VipProbe,
     this.onActress,
     this.onTag,
@@ -296,6 +302,14 @@ class ActressWorkDetailPage extends StatefulWidget {
   /// 解析器，接 115 任务/已提交表/查盘，见 actress_magnet_state）。
   final MagnetDriveStateResolver? magnetStateResolver;
 
+  /// 在线磁力补位获取器（测试注入假件；生产缺省走
+  /// WebMagnetSupplement 单例，见 magnet_web_sources.dart）。
+  final Future<List<MagnetWebHit>> Function(String code)? webMagnetLoader;
+
+  /// 1wk 剧照补位获取器（测试注入假件；生产缺省走
+  /// onewkStillsSupplement，剧照链尾部、截帧兜底之前）。
+  final Future<List<String>> Function(String code)? onewkStillsLoader;
+
   /// 115 会员状态探针：回 true 才贴「会员」标；回 null/
   /// false 不贴（读不到不臆造）。测试注入假件，生产缺省
   /// 见 _prodVipProbe。
@@ -362,6 +376,15 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 库内磁力的网盘三态（整部作品一份，解析器带查盘确认
   /// 后合成，见 _resolveDbMagnetState）。
   MagnetDriveState? _dbMagnetState;
+
+  /// 在线补位磁力（本地库没磁力时才按番号现查，见
+  /// _loadWebMagnets）：逐条带来源站标注，与库内/JavDB 两
+  /// 区区分开；没查到整区不出、不编造。
+  var _webMagnets = <MagnetWebHit>[];
+
+  /// 本地库磁力后到（在线入口收割）时置真：在线补位结果
+  /// 就此作废——本地优先，补位区不与库内区并存。
+  var _webMagnetsDropped = false;
 
   var _poster = '';
   var _date = '';
@@ -928,7 +951,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         if (row.toString().isNotEmpty) row.toString(),
     ];
     if (magnets.isNotEmpty && _dbMagnets.isEmpty && mounted) {
-      setState(() => _dbMagnets = magnets);
+      // 本地磁力后到：在线补位就此作废（本地优先，两区不
+      // 并存），已在途的补位结果回来也会被 _loadWebMagnets
+      // 的复查挡下。
+      _webMagnetsDropped = true;
+      setState(() {
+        _dbMagnets = magnets;
+        _webMagnets = const [];
+      });
       unawaited(_resolveDbMagnetState());
     }
     if (_mayLike.isEmpty) {
@@ -979,8 +1009,16 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final fills = <Future<void>>[
       _loadCodeMeta(),
       _loadSameCodeFill(),
-      // JavDB 补充跑完（成败都算）再看剧照：仍为空才走截帧兜底。
-      _loadJavdbSupplement().then((_) => _captureStillsFallback()),
+      // JavDB 补充跑完（成败都算）再看剧照：仍为空先走 1wk
+      // 在线剧照补位，再为空才走截帧兜底（优先序：站方 →
+      // JavDB → 1wk → 截帧，只补缺失不覆盖）。用 whenComplete
+      // 保底：JavDB 补充就算抛错，后两段也照常跑。
+      _loadJavdbSupplement().whenComplete(() async {
+        await _loadOneWkStills();
+        await _captureStillsFallback();
+      }),
+      // 本地库没磁力才按番号在线补位（javpk/1wk 名单）。
+      _loadWebMagnets(),
       _loadAlsoStarred(),
     ];
     // 在线入口：开页就后台拉本源详情（剧照/演员/信息回填），
@@ -1596,6 +1634,62 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
+  /// 1wk 剧照补位（剧照链尾部、截帧兜底之前）：站方与
+  /// JavDB 都没给剧照时，按番号去 1wk 详情页取 DMM 真剧
+  /// 照。只补空缺——已有剧照直接回、不发请求；取不到保持
+  /// 空，交给截帧兜底，全程不挡页、不拿封面冒充。
+  Future<void> _loadOneWkStills() async {
+    if (!mounted || _code.isEmpty || _stills.isNotEmpty) return;
+    final generation = _generation;
+    try {
+      final loader = widget.onewkStillsLoader ?? onewkStillsSupplement;
+      final stills = await loader(_code).timeout(
+        const Duration(seconds: 70),
+      );
+      if (!mounted || generation != _generation) return;
+      if (stills.isEmpty || _stills.isNotEmpty) return;
+      setState(() {
+        for (final still in stills) {
+          if (!_stills.contains(still) && _stills.length < 24) {
+            _stills.add(still);
+          }
+        }
+      });
+    } catch (_) {
+      // 1wk 剧照拉不到不挡页：截帧兜底照常。
+    }
+  }
+
+  /// 在线磁力补位（本地库没磁力才查）：本地有磁力永不查
+  /// 在线（开页时已知或后到收割都算，见 _webMagnetsDropped）；
+  /// 查到落「磁力（在线补位）」区逐条带来源标注，点按与库
+  /// 内磁力同一条 115 播放链。失败/落空静默（服务层已记
+  /// 日志），磁力区保持原样。
+  Future<void> _loadWebMagnets() async {
+    if (_code.isEmpty || _dbMagnets.isNotEmpty) return;
+    final generation = _generation;
+    try {
+      final loader =
+          widget.webMagnetLoader ??
+          ((code) => WebMagnetSupplement.instance.resolveOnOpen(code));
+      final hits = await loader(_code);
+      if (!mounted || generation != _generation) return;
+      if (hits.isEmpty || _webMagnetsDropped || _dbMagnets.isNotEmpty) {
+        return;
+      }
+      setState(() => _webMagnets = hits);
+    } catch (_) {
+      // 补位整链已在服务层吞错，这里只兜注入件的异常。
+    }
+  }
+
+  /// 在线补位磁力行点播：与库内磁力同一条 MagnetPlayWaiter
+  /// 链（查盘 → 查重闸 → 提交 → 轮询）。
+  Future<void> _startWebMagnetPlay(String url) async {
+    if (_magnetPlayProgress != null) return;
+    await _runMagnetPlayWaiter(url);
+  }
+
   /// 剧照截帧兜底（JavDB 没给剧照时）：先读缓存，命中直接
   /// 回填；没命中才从现行在线解析（本地线路 / 123AV / PH
   /// 按番号解析 → 验活）拿一条能播的流，无头截多帧、落缓
@@ -2129,7 +2223,6 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           // 舞台续播（下方 push 返回后的恢复逻辑接住）。
           popOnFullscreenExit: true,
           shortSeries: false,
-          cultivationCategory: CultivationCategory.video,
           contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
           playerFactory: widget.playerFactory,
         ),
@@ -2635,6 +2728,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           _sectionTitle('磁力（库内）'),
           const SizedBox(height: 8),
           _dbMagnetsSection(),
+        ],
+        if (_webMagnets.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('磁力（在线补位）'),
+          const SizedBox(height: 8),
+          _webMagnetsSection(),
         ],
         if (_alsoStarred.isNotEmpty) ...[
           const SizedBox(height: 18),
@@ -3356,6 +3455,112 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                           ),
                         ),
                       ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 在线补位磁力区：样子与点按口径照库内磁力区——逐条列
+  /// 出、点按走同一条 115 播放链、行尾按钮复制；每条带名
+  /// 称与来源副标（来源站 · 大小 · 日期），出处逐条可辨。
+  Widget _webMagnetsSection() {
+    return Container(
+      key: const ValueKey('work-detail-web-magnets'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+      decoration: actressNeonCardDecoration(radius: 12),
+      child: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 2, bottom: 2),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '库里没有，在线现查补的磁力链接，点按走 115 网盘离线播放，长按复制链接',
+                style: TextStyle(color: Neon.textDim, fontSize: 12),
+              ),
+            ),
+          ),
+          for (var i = 0; i < _webMagnets.length; i++)
+            InkWell(
+              key: ValueKey('work-detail-web-magnet-$i'),
+              onTap: _magnetPlayProgress != null
+                  ? null
+                  : () => unawaited(
+                      _startWebMagnetPlay(_webMagnets[i].link.url),
+                    ),
+              onLongPress: () =>
+                  unawaited(_copyDbMagnet(_webMagnets[i].link.url)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 9),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.cloud_download_outlined,
+                          size: 16,
+                          color: Neon.textDim,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _webMagnets[i].link.name.isNotEmpty
+                                ? _webMagnets[i].link.name
+                                : _webMagnets[i].link.url,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Neon.text,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          key: ValueKey('work-detail-web-magnet-copy-$i'),
+                          icon: const Icon(
+                            Icons.copy_outlined,
+                            size: 16,
+                            color: Neon.textDim,
+                          ),
+                          tooltip: '复制磁力链接',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
+                          onPressed: () => unawaited(
+                            _copyDbMagnet(_webMagnets[i].link.url),
+                          ),
+                        ),
+                        const Icon(
+                          Icons.play_circle_outline_rounded,
+                          size: 18,
+                          color: Neon.cyan,
+                        ),
+                      ],
+                    ),
+                    Padding(
+                      key: ValueKey('work-detail-web-magnet-source-$i'),
+                      padding: const EdgeInsets.only(top: 3, left: 24),
+                      child: Text(
+                        [
+                          _webMagnets[i].sourceLabel,
+                          if (_webMagnets[i].link.metaLabel.isNotEmpty)
+                            _webMagnets[i].link.metaLabel,
+                        ].join(' · '),
+                        style: const TextStyle(
+                          color: Neon.textDim,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),

@@ -95,7 +95,7 @@ class PlayerFailureReport {
       }
     }
     return [
-      '凡人修仙观影传播放诊断',
+      '凡人影视播放诊断',
       '应用版本：$version',
       if (Platform.isAndroid)
         '设备：${_safeText(environment['model'] as String? ?? '未获取')}',

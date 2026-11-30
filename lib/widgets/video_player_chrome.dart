@@ -2436,14 +2436,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   bool get _portraitBrowse =>
       !_splitActive && !_windowLandscape && !_fullScreen;
 
-  /// 竖屏短剧浏览态是否强制铺满：面板未展开、非分屏时，画面恒按
-  /// fillFrame 铺满视口（与魔蚁全屏流一致），竖屏 9:16 片源不再左右
-  /// 留黑边。面板展开/横屏/全屏/分屏/非短剧播放器一律走原有填充规则；
-  /// 「完整画面/等比铺满」开关在该态下不再改变填充（开关本身与存储
-  /// 默认值不动，在其余形态里仍有效）。
-  bool _forcePortraitFill({required bool compact}) =>
-      !compact && widget.shortSeries && _portraitBrowse && !_panelOpen;
-
   /// 右缘锁定按钮此刻是否占位（与 [_lockButton] 同门，但不看淡出动画与
   /// 锁定态）：「下一集」卡叠在画面上时要按它让出命中区，否则点卡片会
   /// 点到锁上。
@@ -2653,11 +2645,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       window: window,
       insets: insets,
       videoSize: _videoSize,
-      // 覆盖层几何与真实视频矩形同源：竖屏短剧浏览态用 fillFrame，
-      // 其余形态保持 contain（与 _positionVideo 的回落口径一致）。
-      fit: _forcePortraitFill(compact: compact)
-          ? VideoFit.fillFrame
-          : VideoFit.contain,
+      // 覆盖层几何与真实视频矩形同源：保持 contain（与
+      // _positionVideo 在完整显示档的回落口径一致）。
+      fit: VideoFit.contain,
       panelFraction: compact ? 0 : _panelFraction,
       restingPanelFraction: compact ? 0 : _panelRestFraction,
       fullScreen: _fullScreen || landscape,
@@ -4058,20 +4048,19 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         // 横屏窗口与主动全屏使用同一画面规则；横置进入时也不能沿用
         // 竖屏的裁切和信息区留白。这里只改变几何，不改变返回/转屏状态。
         // 分屏视频盒同理：盒子里只求完整显示，撑满会裁掉字幕。
-        // 竖屏短剧浏览态（面板未展开）恒铺满：见 _forcePortraitFill。
-        fit: _forcePortraitFill(compact: compact)
-            ? VideoFit.fillFrame
-            : compact
+        // 画面填充全形态同口径（2026-11-30 18:52 用户更正）：
+        // 默认完整显示、铺满只看撑满开关——竖屏短剧浏览态也不再
+        // 例外（旧版在该态恒铺满、无视开关，竖屏剧被裁残后废止；
+        // 用户手动切铺满在该态同样生效、切了落盘）。
+        fit: compact
             ? VideoFit.contain
             : PlayerVideoLayout.fitFor(
                 fillScreen: widget.fillScreen,
                 fullScreen: _fullScreen || _windowLandscape,
               ),
-        // 铺满批：主舞台在撑满开时跳过横版降级、16:9 这类宽片源
-        // 也真铺满裁切（用户令的原案正是 16:9 上下留带）。分屏盒
-        // 与竖屏浏览态恒铺满分支不传，口径不变。
-        forceFill:
-            !compact && widget.fillScreen && !_forcePortraitFill(compact: compact),
+        // 主舞台在撑满开时跳过横版降级、16:9 这类宽片源也真铺满
+        // 裁切（用户手动切铺满时的既有口径）。分屏盒不传。
+        forceFill: !compact && widget.fillScreen,
         panelFraction: compact ? 0 : fraction,
         restingPanelFraction: compact ? 0 : _panelRestFraction,
         fullScreen: _fullScreen || _windowLandscape,
@@ -4096,65 +4085,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         ..scaleByDouble(_mirrorH ? -1 : 1, _mirrorV ? -1 : 1, 1, 1),
       child: child,
     );
-  }
-
-  /// 顶栏信息行（照录屏改造批 T4）：「分辨率 网速」，如 `1280x720
-  /// 1.2MB/s`。数据来自宿主播放信息轮询；屏显开关关掉的段不显，
-  /// 两段都取不到时整行不出现（不编造）。
-  Widget _topInfoLine({required bool landscape}) {
-    return ValueListenableBuilder<PlayerOsdSettings>(
-      valueListenable: PlayerMenuPreferences.osd,
-      builder: (context, osd, _) {
-        if (!osd.showSpeed && !osd.showResolution) {
-          return const SizedBox.shrink();
-        }
-        return ValueListenableBuilder<PlayerPlaybackInfo?>(
-          valueListenable: _playbackInfo,
-          builder: (context, info, _) {
-            final parts = <String>[];
-            if (osd.showResolution) {
-              final width = (info?.videoWidth ?? 0) > 0
-                  ? info!.videoWidth
-                  : _videoSize.width.round();
-              final height = (info?.videoHeight ?? 0) > 0
-                  ? info!.videoHeight
-                  : _videoSize.height.round();
-              if (width > 0 && height > 0) parts.add('${width}x$height');
-            }
-            if (osd.showSpeed) {
-              final bps = info?.bandwidthEstimate ?? 0;
-              if (bps > 0) parts.add(_formatSpeed(bps));
-            }
-            if (parts.isEmpty) return const SizedBox.shrink();
-            return Text(
-              parts.join(' '),
-              key: const ValueKey('player-top-info-line'),
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white70,
-                fontSize: osd.fontSize.toDouble(),
-                shadows: const [
-                  Shadow(color: Colors.black54, blurRadius: 4),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  /// 网速文案：字节/秒口径（录屏 `1.2MB/s` 同款），入参是宿主给的
-  /// 比特/秒估算。
-  static String _formatSpeed(int bitsPerSecond) {
-    final bytes = bitsPerSecond / 8;
-    if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB/s';
-    }
-    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)}KB/s';
-    return '${bytes.toStringAsFixed(0)}B/s';
   }
 
   /// 顶栏。竖屏只有「第N集」一行；横屏按 B站 排成两行——剧名｜集数 +
@@ -4236,19 +4166,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                         );
                 },
               ),
-            ),
-            // 顶栏信息行：分辨率 + 网速（照录屏改造批 T4）。槽位可
-            // 收缩：窄屏大字体时让信息先省略，不能把整行撑溢出。
-            Flexible(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: _topInfoLine(landscape: landscape),
-              ),
-            ),
-            IconButton(
-              tooltip: '投屏',
-              onPressed: () => showPlayerCastSheet(context),
-              icon: const Icon(Icons.cast, color: Colors.white, size: 21),
             ),
             if (widget.onAddToShelf != null)
               IconButton(

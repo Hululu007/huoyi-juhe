@@ -148,16 +148,22 @@ void main() {
     expect(demoted.video.height, lessThan(demoted.viewport.height));
   });
 
-  test('a wide screen forces contain even when 画面撑满 is on (#59)', () {
-    // 官方 `cq3/o.d()`：宽屏时强制 `DISPLAY_MODE_ASPECT_FIT`(mode 3)，所以
-    // 横屏全屏里「画面撑满」不再生效。
+  test('fitFor only follows the fill switch, even on a wide fullscreen', () {
+    // 本地定版（偏离官方 #59）：官方 `cq3/o.d()` 宽屏时强制
+    // `DISPLAY_MODE_ASPECT_FIT`(mode 3)；本地 fitFor 只看撑满开关，
+    // 宽屏全屏里用户手动开的铺满同样生效，关时恒 contain
+    // （2026-11-30 18:52 起缺省关＝默认完整显示）。
     expect(
       PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: true),
-      VideoFit.contain,
+      VideoFit.fillFrame,
     );
     expect(
       PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: false),
       VideoFit.fillFrame,
+    );
+    expect(
+      PlayerVideoLayout.fitFor(fillScreen: false, fullScreen: true),
+      VideoFit.contain,
     );
     expect(
       PlayerVideoLayout.fitFor(fillScreen: false, fullScreen: false),
@@ -168,10 +174,9 @@ void main() {
   test(
     'a portrait source in a landscape fullscreen keeps its whole picture',
     () {
-      // 修复前会走 fillFrame：9:16 的片子被放大到铺满横屏、两轴都溢出并被裁切
-      // （720P 拉大近 3 倍，画面一片糊）。修复后按 contain 居中：高度贴满、
-      // 宽度留黑边，比例不变。
-      final fit = PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: true);
+      // 缺省（撑满关）下走 contain：9:16 的片子居中完整显示、高度
+      // 贴满、宽度留黑边，比例不变，不被放大裁切。
+      final fit = PlayerVideoLayout.fitFor(fillScreen: false, fullScreen: true);
       final result = PlayerVideoLayout.calculate(
         window: const Size(800, 400),
         insets: EdgeInsets.zero,

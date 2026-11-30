@@ -1,10 +1,10 @@
 // 播放器内嵌菜单批（2026-11-27 照录屏改造）新功能套件：
-// - 统一更多菜单行齐全（定时/地址/信息/投屏/内核/重载/倍速/长按倍速/
+// - 统一更多菜单行齐全（定时/地址/信息/内核/重载/倍速/长按倍速/
 //   跳片头片尾/弹幕/轨道/字幕设置/镜像/填充/屏显/常驻进度/解码/
 //   静音默认/去广告/后台播放/回退/布局/听书/清晰度/字号/下载）；
 // - 播放地址弹窗四段可看（含请求头与原始链接）；
 // - 播放信息弹窗走宿主 + 原生信息；
-// - 投屏诚实提示、内核只列现有 ExoPlayer；
+// - 投屏入口已按用户令（2026-11-30）整体删除、内核只列现有 ExoPlayer；
 // - 播放顺序/常驻进度/长按倍速/字幕样式落盘往返与旧键迁移；
 // - chrome 的 ⋮ 在带 embedActions 时开新菜单（旧面板不再出现）。
 import 'package:flutter/material.dart';
@@ -204,7 +204,6 @@ void main() {
       'play-order',
       'address',
       'info',
-      'cast',
       'kernel',
       'reload',
       'rate',
@@ -258,11 +257,11 @@ void main() {
     expect(find.text('ExoPlayer'), findsWidgets);
   });
 
-  testWidgets('投屏：只给诚实提示，不假装能投', (tester) async {
+  testWidgets('投屏入口已删除：菜单无投屏行、无投屏文案', (tester) async {
     await _openMenu(tester);
-    await tester.tap(_row('cast'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('暂不支持投屏'), findsOneWidget);
+    expect(_row('cast'), findsNothing);
+    expect(find.text('投屏'), findsNothing);
+    expect(find.textContaining('暂不支持投屏'), findsNothing);
   });
 
   testWidgets('内核切换：只列现有 ExoPlayer 一个核', (tester) async {
@@ -458,9 +457,7 @@ void main() {
       await PlayerMenuPreferences.setOsd(
         const PlayerOsdSettings(
           showTime: false,
-          showSpeed: true,
-          showResolution: false,
-          showTitle: true,
+          showTitle: false,
           fontSize: 15,
         ),
       );
@@ -480,7 +477,7 @@ void main() {
       await PlayerMenuPreferences.loadAll();
       final osd = PlayerMenuPreferences.osd.value;
       expect(osd.showTime, isFalse);
-      expect(osd.showResolution, isFalse);
+      expect(osd.showTitle, isFalse);
       expect(osd.fontSize, 15);
       expect(
         PlayerMenuPreferences.progressMode.value,

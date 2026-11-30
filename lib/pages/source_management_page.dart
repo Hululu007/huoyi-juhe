@@ -12,7 +12,7 @@ import '../services/file_text_picker.dart';
 import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
-import '../services/site_library.dart';
+import '../services/builtin_stations.dart';
 import '../services/source_registry.dart';
 import '../services/sql_text_stream.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -147,8 +147,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     await SourceRegistry.instance.load();
     _lastFailure = await ImportFailureStore.read();
     if (mounted) setState(() => _loading = false);
-    await SiteLibraryService.instance.ensureLoadedForRead();
-    await SourceRegistry.instance.syncSqlSites();
+    await BuiltinStations.instance.syncBuiltinStations();
     await _refresh();
   }
 
@@ -167,7 +166,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   }
 
   Future<void> _afterImportSucceeded() async {
-    await SourceRegistry.instance.syncSqlSites();
+    await BuiltinStations.instance.syncBuiltinStations();
     await _refresh();
   }
 
@@ -261,7 +260,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final dispatch = UnifiedImportDispatch(
       source: ActressDbSource.instance,
       importService: _dbImportService,
-      siteLibrary: SiteLibraryService.instance,
     );
     await _jobService.start(
       sourceName: sourceName,
@@ -817,7 +815,20 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final registry = SourceRegistry.instance;
     final builtin = registry.builtinEntries();
     final builtinJar = registry.custom
-        .where((entry) => entry.extra['builtin'] == true)
+        .where(
+          (entry) =>
+              entry.extra['builtin'] == true &&
+              entry.extra['builtinManaged'] != true,
+        )
+        .toList();
+    // 新内置站（manifest 注册）：只读组展示，启停走登记行
+    // enabled；internal 行是演员库内部借用，不在本页出列。
+    final builtinStations = registry.custom
+        .where(
+          (entry) =>
+              entry.extra['builtinManaged'] == true &&
+              entry.extra['internal'] != true,
+        )
         .toList();
     final custom = registry.custom
         .where((entry) => entry.extra['builtin'] != true)
@@ -857,7 +868,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         subtitle: Text(
                           _jobService.state.value.running
                               ? '正在导入：${_jobService.state.value.sourceName ?? ''}'
-                              : '从 MYTV/db 导入站点库 / 女优库 / 磁力库 / 合并库，软件按内容自动认库',
+                              : '从 MYTV/db 导入女优库 / 磁力库 / 合并库，软件按内容自动认库',
                           style: const TextStyle(color: moyiMutedOnDark),
                         ),
                         trailing: const Icon(
@@ -902,6 +913,19 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         ),
                       ),
                     ),
+                  ]),
+                  ..._section('builtin-stations', '内置站', [
+                    if (builtinStations.isEmpty)
+                      _rowCard(
+                        const ListTile(
+                          title: Text(
+                            '暂无内置站',
+                            style: TextStyle(color: moyiMutedOnDark),
+                          ),
+                        ),
+                      ),
+                    for (final entry in builtinStations)
+                      _builtinStationTile(entry),
                   ]),
                   ..._section('jar-builtin', 'jar 内置', [
                     if (builtinJar.isEmpty)
@@ -1166,6 +1190,34 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
         entry.kind == SourceKind.jarImport ||
         entry.kind == SourceKind.jsImport ||
         entry.kind == SourceKind.xbpqImport;
+  }
+
+  /// 新内置站只读行：名字＋类型＋启用开关（走登记行 enabled，
+  /// 与 SourceRegistry.setCustomEnabled 同口），不给删除/改类
+  /// 型入口（站点随包发布，删改走发版）。
+  Widget _builtinStationTile(SourceEntry entry) {
+    return _rowCard(
+      ListTile(
+        title: Text(
+          entry.name,
+          style: const TextStyle(color: moyiBodyOnDark),
+        ),
+        subtitle: Text(
+          '${entry.kind.label} · ${entry.contentType.label}',
+          style: const TextStyle(color: moyiMutedOnDark),
+        ),
+        trailing: _goldSwitch(
+          value: entry.enabled,
+          onChanged: (value) async {
+            await SourceRegistry.instance.setCustomEnabled(
+              entry.id,
+              value,
+            );
+            await _refresh();
+          },
+        ),
+      ),
+    );
   }
 
   Widget _customTile(SourceEntry entry) {

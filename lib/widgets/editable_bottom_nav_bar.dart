@@ -3,8 +3,8 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/bottom_nav_prefs.dart';
 
-/// 一个底栏页签的展示定义（图标 + 标签）。演员库的锁/人形图标由
-/// 外部按门禁状态选好后传入，本控件不读任何业务服务。
+/// 一个底栏页签的展示定义（图标 + 标签）。本控件不读任何
+/// 业务服务。
 @immutable
 class BottomNavTabDef {
   const BottomNavTabDef({
@@ -18,15 +18,10 @@ class BottomNavTabDef {
   final String label;
 }
 
-/// 页签 id → 展示定义。演员库未解锁时是锁图标（页签常驻显示，
-/// 门禁只管图标与页面内容，不管页签显隐）。
-BottomNavTabDef bottomNavTabDef(String id, {required bool actressUnlocked}) {
+/// 页签 id → 展示定义（2026-11-30 游戏页签与演员库门禁均已
+/// 删除：演员库常开、人形图标）。
+BottomNavTabDef bottomNavTabDef(String id) {
   return switch (id) {
-    'game' => const BottomNavTabDef(
-      id: 'game',
-      icon: LucideIcons.gamepad,
-      label: '游戏',
-    ),
     'home' => const BottomNavTabDef(
       id: 'home',
       icon: LucideIcons.house,
@@ -37,9 +32,9 @@ BottomNavTabDef bottomNavTabDef(String id, {required bool actressUnlocked}) {
       icon: LucideIcons.clapperboard,
       label: '短剧',
     ),
-    'actress' => BottomNavTabDef(
+    'actress' => const BottomNavTabDef(
       id: 'actress',
-      icon: actressUnlocked ? LucideIcons.users : LucideIcons.lock,
+      icon: LucideIcons.users,
       label: '演员库',
     ),
     'live' => const BottomNavTabDef(
@@ -62,12 +57,8 @@ BottomNavTabDef bottomNavTabDef(String id, {required bool actressUnlocked}) {
 }
 
 /// 全部页签的展示定义（按给定 id 序列）。
-List<BottomNavTabDef> bottomNavTabDefs(
-  Iterable<String> ids, {
-  required bool actressUnlocked,
-}) => <BottomNavTabDef>[
-  for (final id in ids) bottomNavTabDef(id, actressUnlocked: actressUnlocked),
-];
+List<BottomNavTabDef> bottomNavTabDefs(Iterable<String> ids) =>
+    <BottomNavTabDef>[for (final id in ids) bottomNavTabDef(id)];
 
 /// 可编辑底栏内容：替代原 NavigationBar 本体，外观对齐原
 /// NavigationBarTheme 口径（高 64、图标 22、标签 11sp 选中 w700 /

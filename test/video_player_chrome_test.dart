@@ -89,6 +89,38 @@ void main() {
   });
 
   testWidgets(
+    '顶栏无投屏钮、无分辨率/网速常显（用户令 2026-11-30）',
+    (tester) async {
+      final player = FakeNativePlayer(width: 1080, height: 1920)
+        ..isPlaying = true;
+      await tester.pumpWidget(_app(player, shortSeries: true));
+      await tester.pumpAndSettle();
+      // 竖屏（截图同款短剧播放页）：投屏图标与「1080x1920 …KB/s」
+      // 常显行都已删除；标题/更多照旧。
+      expect(find.byTooltip('投屏'), findsNothing);
+      expect(find.byIcon(Icons.cast), findsNothing);
+      expect(
+        find.byKey(const ValueKey('player-top-info-line')),
+        findsNothing,
+      );
+      expect(find.textContaining('1080x1920'), findsNothing);
+      expect(find.byTooltip('更多'), findsOneWidget);
+      // 横屏同口径。
+      await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
+      await tester.pump();
+      await _rotateToLandscape(tester);
+      expect(find.byTooltip('投屏'), findsNothing);
+      expect(find.byIcon(Icons.cast), findsNothing);
+      expect(
+        find.byKey(const ValueKey('player-top-info-line')),
+        findsNothing,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
+
+  testWidgets(
     'shortSeries portrait drops the transport row; tap toggles playback',
     (tester) async {
       // 官方播放页（`apf.xml`）竖屏没有上一集/±10/暂停/下一集运输条；

@@ -19,7 +19,6 @@ import 'detail_page.dart' show openBookDetail;
 import 'series_detail_page.dart' show SeriesDetailPage;
 import '../services/api_client.dart';
 import '../services/backend_transport.dart' show BackendRequest;
-import '../services/cultivation.dart';
 import '../services/decoder_compatibility.dart';
 import '../services/hongguo_account_sync.dart';
 import '../services/intro_outro_skip.dart';
@@ -115,12 +114,6 @@ class PlayerPage extends StatefulWidget {
   /// 详情页的电影/电视剧走通用形态（默认 false）。
   final bool shortSeries;
 
-  /// 修为记账分类：短剧 feed / 全集播放页进来的短剧记 drama，
-  /// 详情页 / 阅读器内打开的影视记 video（默认）。shortSeries 只
-  /// 决定播放器形态，不区分短剧与影视（详情页的影视也走短剧形态），
-  /// 所以记账分类要调用方显式传，不能从 shortSeries 推。
-  final CultivationCategory cultivationCategory;
-
   /// 播放页信息层的 AI 声明行。
   final bool aiGenerated;
 
@@ -171,7 +164,6 @@ class PlayerPage extends StatefulWidget {
     this.hotCommentsLoader,
     this.interactionPosting,
     this.shortSeries = false,
-    this.cultivationCategory = CultivationCategory.video,
     this.aiGenerated = false,
     this.openFullScreen = false,
     this.popOnFullscreenExit = false,
@@ -2404,8 +2396,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
         unawaited(_persistProgress());
-        // 修为记账已随 2026-11-29 燃料更换摘除：看完短剧不再
-        // 加修为，修为只来自游戏爆女优入库。
+        // （修为记账已随游戏整套删除摘除，看完短剧只记进度。）
         // 定时停止（集数档/分钟档到期）：本集播完即停，不再自动进下一集。
         // 放在 `_paging` 分支之前：切集手势拖住时也不能把到期的定时带过去。
         if (_sleepTimer.episodeEnded()) {
@@ -2479,8 +2470,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final seconds =
         _watchTime.elapsedMicroseconds / Duration.microsecondsPerSecond;
     _watchTime.reset();
-    // 观看时长只记进历史进度；修为记账已随 2026-11-29 燃料
-    // 更换摘除（修为只来自游戏爆女优入库）。
+    // 观看时长只记进历史进度（修为记账已随游戏整套删除摘除）。
     return _history.save(history, watchedSeconds: seconds);
   }
 

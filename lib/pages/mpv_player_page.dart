@@ -23,10 +23,10 @@ import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../widgets/player/unified_chrome_spec.dart';
 
-/// MPV 画面模式 → media_kit Video 的 fit（镜像批铺满）：等比铺满
+/// MPV 画面模式 → media_kit Video 的 fit：等比铺满
 /// （zoom）放大裁边 cover、完整画面（fit）contain，与 EXO 面
 /// 同一档位语义；默认档位由 [PlayerPanelPreferences.loadFillScreen]
-/// 与存过的画面模式共同决定（未存恒铺满，见偏好文件头）。
+/// 与存过的画面模式共同决定（未存恒完整显示，见偏好文件头）。
 BoxFit mpvVideoFitForMode(PlayerDisplayMode mode) =>
     mode == PlayerDisplayMode.zoom ? BoxFit.cover : BoxFit.contain;
 
@@ -118,9 +118,10 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   bool _defaultSubApplied = false;
   String _subtitleLabel = '关闭';
 
-  /// 画面模式（铺满批）：与 EXO 面同一份落盘状态（loadMode＋
-  /// loadFillScreen 推导，见 _bootstrap），默认等比铺满。
-  PlayerDisplayMode _displayMode = PlayerDisplayMode.zoom;
+  /// 画面模式：与 EXO 面同一份落盘状态（loadMode＋
+  /// loadFillScreen 推导，见 _bootstrap），默认完整画面
+  /// （2026-11-30 18:52 用户更正：默认完整显示、铺满手动切）。
+  PlayerDisplayMode _displayMode = PlayerDisplayMode.fit;
   double _rate = 1.0;
   bool _controlsVisible = true;
   Map<String, dynamic>? _saved;
@@ -176,8 +177,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   }
 
   /// 画面模式推导（PlayerPage._loadPanelPreferences 同口径）：
-  /// 存过档位按档位、没存过按撑满开关（默认铺满）。偏好读不到
-  /// 就保持默认等比铺满，不挡起播。
+  /// 存过档位按档位、没存过按撑满开关（默认完整显示）。偏好读
+  /// 不到就保持默认完整画面，不挡起播。
   Future<void> _loadDisplayMode() async {
     try {
       final portrait =
@@ -195,7 +196,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
             : PlayerDisplayMode.fit;
       });
     } catch (_) {
-      // 偏好读不到：保持默认等比铺满。
+      // 偏好读不到：保持默认完整画面。
     }
   }
 

@@ -15,7 +15,11 @@ import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
+import 'actress_javdb_image.dart';
+import 'actress_mjv_source.dart';
 import 'actress_models.dart';
+import 'actress_online_sources.dart'
+    show ActressOnlineClient, actressOnlineCardCode;
 import 'javdb_view.dart';
 import 'missav_categories.dart';
 import 'mounted_library.dart';
@@ -248,6 +252,13 @@ class _ActressCategoryWorksPageState
     MissavCategory category,
     int page,
   ) async {
+    // MJV 先行（2026-11-30 晚 MJV 新源令）：带演员名走
+    // MJV 按名搜（MJV 搜索实证可按女优名出卡——它没有
+    // 女优页，按名搜就是它的女优关联路）；没演员名走
+    // MJV 分类映射卡。MJV 未映射/失败/取空回 null，下方
+    // MissAV 原路兜底不变。
+    final mjvRows = await _mjvOnlineRows(category, page);
+    if (mjvRows != null) return mjvRows;
     final result = await widget.repository.catalog(
       'missav',
       page: page,
@@ -263,6 +274,60 @@ class _ActressCategoryWorksPageState
           drama: drama,
         ),
     ];
+  }
+
+  /// MJV 在线关联段：成功且有卡回行（sourceLabel 标
+  /// 'MJV'）；MJV 接不了这个（演员名为空且分类未映射）
+  /// 或取数失败/取空回 null，调用方回落 MissAV。
+  Future<List<CategoryWorkItem>?> _mjvOnlineRows(
+    MissavCategory category,
+    int page,
+  ) async {
+    final actress = widget.actressName.trim();
+    try {
+      final client = ActressOnlineClient();
+      const source = MjvActressSource();
+      if (actress.isNotEmpty) {
+        final cards = await source.fetchCards(
+          primaryId: '',
+          secondaryId: '',
+          query: actress,
+          page: page,
+          fetch: client.get,
+        );
+        if (cards.isEmpty) return null;
+        return [
+          for (final card in cards)
+            CategoryWorkItem(
+              title: card.title,
+              cover: card.cover,
+              code: actressOnlineCardCode(source, card),
+              sourceLabel: 'MJV',
+              drama: mjvDramaFromOnlineCard(card),
+            ),
+        ];
+      }
+      final result = await fetchMjvTailDramas(
+        missavTid: category.tid,
+        page: page,
+        fetch: client.get,
+      );
+      if (result == null) return null;
+      final (dramas, _) = result;
+      if (dramas.isEmpty) return null;
+      return [
+        for (final drama in dramas)
+          CategoryWorkItem(
+            title: drama.title,
+            cover: drama.cover,
+            code: actressCodeOfDrama(drama) ?? '',
+            sourceLabel: 'MJV',
+            drama: drama,
+          ),
+      ];
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _openItem(CategoryWorkItem item) async {
@@ -417,12 +482,11 @@ class _CategoryWorkCard extends StatelessWidget {
                 width: double.infinity,
                 child: item.cover.isEmpty
                     ? const ColoredBox(color: AvStyle.fieldFill)
-                    : Image.network(
-                        item.cover,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) =>
-                            const ColoredBox(color: AvStyle.fieldFill),
-                      ),
+                    // 封面走演员库共用网络图（2026-11-30 真机
+                    // 三报修复批，与 AvWorkCard 同口径）：JavDB
+                    // 图床加密图普通 Image.network 解不出且旧
+                    // 写法把失败吞成空白。
+                    : ActressNetImage(url: item.cover, fit: BoxFit.cover),
               ),
             ),
           ),

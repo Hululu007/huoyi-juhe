@@ -10,9 +10,9 @@ import 'actress_models.dart';
 import 'actress_online_sources.dart' show actressCodeKey;
 
 /// py 复用在线源（2026-11-26 六源扩线口径修正）：AVDB、
-/// JavMenu、MemoJav、MissAV 四源在组装树里已有现成 py 站
-/// 源（assets/py_spiders/ 的 avdb.py / javmenu.py /
-/// memojav.py / missav.py），不新写 Dart 取流，直接复用
+/// JavMenu、MemoJav 三源在组装树里已有现成 py 站源
+/// （assets/py_spiders/ 的 avdb.py / javmenu.py /
+/// memojav.py），不新写 Dart 取流，直接复用
 /// 既有 py 蜘蛛链做在线线路查询——与 who's py 链同路子：
 /// 按番号走仓库 searchProgress（蜘蛛 searchContent）→
 /// detail（detailContent）→ resolve（playerContent，
@@ -35,12 +35,18 @@ class ActressPyLineSource {
 }
 
 /// py 复用线路表（顺序按 AvPlay「在线播放」页签的提及序：
-/// AVDB、JavMenu、MemoJav、MissAV）。
+/// AVDB、JavMenu、MemoJav）。
+/// MissAV 原列第四（懒查询）——2026-11-30 MJV 新源令：
+/// 在线路区的 MissAV 槽位由新写的 MJV Dart 源顶替
+/// （actress_mjv_source.dart，行序位置不变），MissAV 退
+/// 出本表；其按番号直达详情的探活分支（[actressPyLine
+/// Probe] 的 missav 特判）保留不动，女优页竞速的
+/// MissAV 直达 B 路（actress_py_bridge）也不在本表、
+/// 不受影响。
 const kActressPyLineSources = <ActressPyLineSource>[
   ActressPyLineSource(id: 'avdb', label: 'AVDB'),
   ActressPyLineSource(id: 'javmenu', label: 'JavMenu'),
   ActressPyLineSource(id: 'memojav', label: 'MemoJav'),
-  ActressPyLineSource(id: 'missav', label: 'MissAV', lazy: true),
 ];
 
 /// 竞速里走 py 链的三路（MissAV 不在此列：女优页竞速已有

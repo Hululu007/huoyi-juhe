@@ -10,7 +10,6 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/site_library_bundle.dart';
 
 typedef _OpenNative = Int32 Function(Pointer<Utf8>, Pointer<Pointer<Void>>);

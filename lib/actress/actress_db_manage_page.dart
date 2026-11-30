@@ -9,7 +9,6 @@ import 'package:sqflite/sqflite.dart';
 
 import '../services/import_debug_log.dart';
 import '../services/import_failure_record.dart';
-import '../services/site_library.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
 import 'actress_db_import.dart';
@@ -34,7 +33,7 @@ import 'unified_import_page.dart';
 /// - 外置库卡 = **导入来源**：MYTV/db/女优库.db 放着不生效，
 ///   卡上能看状态、能授权，点「导入激活」才走结构校验
 ///   拷进导入库；外置库永不给删、本页不写它一字。
-/// - 导入库卡 = 已激活的库：显激活状态、作品数、
+/// - 导入库卡 = 已导入的库：显导入状态、作品数、
 ///   大小、修改时间；可删除（删完演员库回到未激活）。
 /// 没激活时页顶有引导文案；导入失败原因在本页红字区原样
 /// 呈现（服务层给的中文原因）。
@@ -51,7 +50,6 @@ class ActressDbManagePage extends StatefulWidget {
     super.key,
     this.source,
     this.importService,
-    this.siteLibraryService,
     this.importJobService,
     this.onLibraryChanged,
     this.magnetLibrariesLoader,
@@ -71,10 +69,6 @@ class ActressDbManagePage extends StatefulWidget {
   /// 库走数据层 listLibraries——flutter test 里 sqflite 跑不
   /// 起来，列表类断言靠这个缝注入）。
   final Future<List<MagnetLibraryRecord>> Function()? magnetLibrariesLoader;
-
-  /// 站点库服务（测试注入假件；默认单例）。与女优库完全独立：
-  /// 本页只是共用一个入口，校验器、落点、删除动作都不相干。
-  final SiteLibraryService? siteLibraryService;
 
   /// 导入任务服务（测试/预览注入假件；默认进程级单例——任务
   /// 与页面解绑，离开页面照常跑）。
@@ -107,9 +101,6 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
 
   late final ActressDbImportService _importService =
       widget.importService ?? ActressDbImportService(source: _source);
-
-  SiteLibraryService get _siteLibrary =>
-      widget.siteLibraryService ?? SiteLibraryService.instance;
 
   ActressDbSourceStatus? _status;
   final _works = <ActressDbSlot, int?>{};
@@ -428,8 +419,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
         _externalImporting = false;
         if (outcome.ok) {
           _localMessage = outcome.videos > 0
-              ? '外置库导入成功，已激活：${outcome.videos} 部作品'
-              : '外置库导入成功，已激活';
+              ? '外置库导入成功：${outcome.videos} 部作品'
+              : '外置库导入成功';
           _localError = null;
         } else {
           _localError = outcome.error ?? '导入失败';
@@ -453,7 +444,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
         backgroundColor: Neon.surface,
         title: const Text('删除导入库', style: TextStyle(color: Neon.text)),
         content: const Text(
-          '删除后演员库回到未激活状态，要重新导入才能用。外置库不受影响（它只是导入来源）。',
+          '删除后演员库回到未导入状态，要重新导入才能用。外置库不受影响（它只是导入来源）。',
           style: TextStyle(color: Neon.textDim),
         ),
         actions: [
@@ -474,7 +465,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     await _notifyLibraryChanged();
     if (!mounted) return;
     setState(() {
-      _localMessage = '导入库已删除，演员库已回到未激活状态';
+      _localMessage = '导入库已删除，演员库已回到未导入状态';
       _localError = null;
     });
     await _refresh();
@@ -559,7 +550,6 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     final dispatch = UnifiedImportDispatch(
       source: _source,
       importService: _importService,
-      siteLibrary: _siteLibrary,
       onLibraryChanged: _notifyLibraryChanged,
     );
     await _jobService.start(
@@ -636,14 +626,16 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                     border: Border.all(color: Neon.pink.withValues(alpha: .55)),
                   ),
                   child: Text(
-                    status.fallbackActive
-                        ? '导入未成功，当前使用外置库兜底（只读）：'
-                              '演员库数据来自 MYTV/db/女优库.db，列表、'
-                              '详情、播放照常可用；导入成功后导入库会'
-                              '自动接管，兜底退场。'
-                        : '演员库还没激活：导入一个女优库'
-                              '（.db / .sql）完成激活后才能用；也可以在'
-                              '下面外置库卡上点「导入激活」。',
+                    // 【2026-11-30 真机三报修复批·话术清理】外置
+                    // 兜底早已整套摘除（2026-11-28 取消激活令＋
+                    // 2026-11-29 只认导入版定版），旧文案还在宣
+                    // 传「未导入时外置库自动兜底出数据」，与现行
+                    // 口径冲突、误导用户以为放着文件就能用。现
+                    // 统一口径：没导入就是没导入，外置文件只是
+                    // 导入来源，点「导入」拷进导入库才生效。
+                    '演员库还没导入数据库：导入一个女优库'
+                    '（.db / .sql）后才能用；也可以在'
+                    '下面外置库卡上点「导入」。',
                     style: const TextStyle(color: Neon.textDim, fontSize: 12),
                   ),
                 ),
@@ -652,14 +644,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
               _slotCard(
                 slot: ActressDbSlot.external,
                 title: '外置库（导入来源）',
-                subtitle: 'MYTV/db/女优库.db（导入来源；未激活时结构过关会自动兜底出数据，点导入激活可正式收编；只读，不会被改动）',
+                subtitle: 'MYTV/db/女优库.db（只是导入来源，放着不会自动生效；点「导入」校验结构后拷进导入库才算数；只读，不会被改动）',
                 status: status,
               ),
               const SizedBox(height: 12),
               _slotCard(
                 slot: ActressDbSlot.imported,
-                title: '导入库（已激活）',
-                subtitle: '通过本页导入激活的 .db / .sql 落成的库',
+                title: '导入库（当前使用）',
+                subtitle: '通过本页导入的 .db / .sql 落成的库',
                 status: status,
               ),
             ],
@@ -772,7 +764,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
           const Text(
             '所有数据都从这一个口导入：把文件放进 MYTV/db，点下面按钮选文件，'
             '软件会按文件内容自动认库。三库合并文件就是一整份数据库，'
-            '一次导入、一次激活，演员库、磁力一起生效'
+            '一次导入，演员库、磁力一起生效'
             '（会先做结构校验，导入失败时现有库原样不动）。'
             '站点已经内置在软件里，不用单独导入。'
             '文件不在 MYTV/db 里的小文件，在选文件页里点「选择其他文件」。',
@@ -979,10 +971,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
             const SizedBox(height: 4),
             Text(
               status.activated
-                  ? '激活：已激活 · ${status.activation!.describe}'
-                  : status.fallbackActive
-                  ? '激活：未激活（当前由外置库兜底出数据，导入成功后自动接管）'
-                  : '激活：未激活（导入成功后自动激活）',
+                  ? '状态：已导入 · ${status.activation!.describe}'
+                  : '状态：未导入（导入成功后这里会显示已导入）',
               key: const ValueKey('dual-activation-line'),
               style: TextStyle(
                 color: status.activated ? Neon.cyan : Neon.textDim,
@@ -993,8 +983,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
           if (slot == ActressDbSlot.external && info.exists) ...[
             const SizedBox(height: 4),
             const Text(
-              '这个文件是导入来源：点下面「导入激活」会校验结构并拷进导入库正式生效；'
-              '未激活时只要它结构过关，演员库会自动拿它只读兜底出数据。'
+              '这个文件是导入来源：点下面「导入」会校验结构并拷进导入库正式生效；'
+              '放着不点导入不会自动生效。'
               '它显示的作品数和修改时间是这份文件本身的；'
               '老库也能直接导入，不用换文件。',
               style: TextStyle(color: Neon.textFaint, fontSize: 11),
@@ -1015,7 +1005,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                 OutlinedButton(
                   key: const ValueKey('dual-import-external'),
                   onPressed: _anyImporting ? null : _importExternal,
-                  child: const Text('导入激活'),
+                  child: const Text('导入'),
                 ),
               if (slot == ActressDbSlot.imported && info.exists)
                 OutlinedButton(

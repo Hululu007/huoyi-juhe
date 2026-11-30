@@ -29,7 +29,7 @@ import WebKit
 /// - 查询失败必须区分 `errSecItemNotFound`（真的没有）与其他错误：后者抛给
 ///   Dart，让 `SecureKeyProvider` 失败关闭，而不是当成“没有密钥”另建一把。
 final class SecureKeyBridge {
-  private static let service = "\(Bundle.main.bundleIdentifier ?? "com.fanrenxiuxianguanyingchuan").secure_keys"
+  private static let service = "\(Bundle.main.bundleIdentifier ?? "com.fanren.yingshi").secure_keys"
 
   static func register(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "fqapp/secure_keys", binaryMessenger: messenger)

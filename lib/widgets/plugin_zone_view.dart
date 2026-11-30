@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
+import '../services/apk_plugin_repo.dart';
+import '../services/apk_plugin_stations.dart';
 import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
+import 'apk_install_wizard.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_grid_dialog.dart';
 
@@ -34,16 +38,11 @@ import 'site_grid_dialog.dart';
 /// 这里挂过一道跟第 1 档走的成人闸（idjAdultGateOpen），已按令
 /// 整段摘除。
 
-/// 当前修为（界面判门禁用；服务未初始化时快照为初始值）。
-int currentCultivationXp() => CultivationService.instance.snapshot.totalXp;
-
 /// 已装插件 → 插件区站网格条目：只列启用、未损坏、能当站点用的
 /// （video / shortdrama）；成人与否不影响入列（见文件头注）。
 /// comic / live 已装但不进网格（本批未接内容链，市场行里如实标注）。
-/// [xp] 仅为兼容既有调用点保留，不再参与过滤。
 List<SiteGridEntry> pluginZoneEntriesFromInstalled(
   List<IdjInstalledPlugin> installed,
-  int xp,
 ) {
   return [
     for (final plugin in installed)
@@ -730,6 +729,502 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
         ),
         child: Text(label),
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 站点插件包（.exe）区段：远程仓库浏览/下载安装 + 已装包列表 +
+// 本地文件兜底安装。分发只走仓库与自有 .exe 格式；本地选文件是
+// 兜底入口（装载器内部另有存量包迁移通道，界面不宣称）。
+// 仓库老规矩：装过的包在仓库出现更高版本时由区段加载时静默
+// 装上新版（界面不出现相关字样与角标）；卸载过的包在仓库列表
+// 隐藏、仓库出了更高版本才重新出现；卸载走长按或行尾按钮、
+// 同一确认框。
+// ---------------------------------------------------------------------------
+
+/// 站点包条目的统一识别图：凡人软件图标（本体 logo 资源）。
+/// 这是「文件识别」层——仓库/已装列表里每个包都用它，不逐站
+/// 画图；站点出列图标是另一回事（包内 icon 段 → 登记行
+/// extra['iconPath']，有才用、没有走现行默认）。
+class ApkPluginFileMark extends StatelessWidget {
+  const ApkPluginFileMark({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.asset(
+        'assets/images/app_logo.webp',
+        width: 36,
+        height: 36,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => const SizedBox(
+          width: 36,
+          height: 36,
+          child: Icon(Icons.extension, color: moyiMutedOnDark, size: 28),
+        ),
+      ),
+    );
+  }
+}
+
+/// 站点插件包卸载确认框（仓库区与已装列表共用）。
+Future<bool> confirmUninstallApkPluginPackage(
+  BuildContext context,
+  String name,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (confirmContext) => AlertDialog(
+      key: const ValueKey('apk-plugin-uninstall-confirm'),
+      backgroundColor: moyiSheetFill,
+      title: const Text(
+        '卸载站点插件包',
+        style: TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          color: Colors.white,
+        ),
+      ),
+      content: Text(
+        '确定卸载「$name」吗？卸载后该站从站点列表移除，包的本地文件一并清除。',
+        style: const TextStyle(fontSize: 14, color: moyiBodyOnDark),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('apk-plugin-uninstall-cancel'),
+          onPressed: () => Navigator.pop(confirmContext, false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          key: const ValueKey('apk-plugin-uninstall-ok'),
+          onPressed: () => Navigator.pop(confirmContext, true),
+          child: const Text('卸载', style: TextStyle(color: Colors.redAccent)),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
+/// 本地文件兜底安装：选 .exe 文件 → 走装载器同一安装函数。
+/// 成功/失败都给中文提示；idj 区段有个别转交失败时如实带出。
+Future<void> installApkPluginFromLocalFile(
+  BuildContext context, {
+  required VoidCallback onChanged,
+}) async {
+  XFile? picked;
+  try {
+    picked = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: '站点插件包', extensions: ['exe', 'apk']),
+      ],
+    );
+  } catch (error) {
+    debugPrint('选插件包文件失败：$error');
+    _showSnack(context, '打开文件选择失败，请稍后重试');
+    return;
+  }
+  if (picked == null || !context.mounted) return;
+  File file;
+  if (picked.path.isNotEmpty) {
+    file = File(picked.path);
+  } else {
+    final tempDir = await Directory.systemTemp.createTemp('apk_plugin_pick');
+    file = File('${tempDir.path}/${picked.name}');
+    await file.writeAsBytes(await picked.readAsBytes(), flush: true);
+  }
+  // 本地选文件也是手动触发：走统一安装向导（同一条安装链）。
+  final results = await showApkInstallWizard(context, [file]);
+  if (!context.mounted) return;
+  if (results.isNotEmpty && results.first.ok) onChanged();
+}
+
+/// 安装结果的人话汇总：本体站数 + idj 区段逐个成败（分开记账）。
+String apkPluginInstallSummary(ApkPluginInstall install) {
+  final buffer = StringBuffer('已安装「${install.manifest.name}」');
+  if (install.entries.isNotEmpty) {
+    buffer.write('（${install.entries.length} 个站）');
+  }
+  for (final result in install.idjResults) {
+    if (result.ok) {
+      buffer.write('；JS 插件已一并装入');
+    } else {
+      buffer.write('；JS 插件没能装上：${result.error ?? '请稍后重试'}');
+    }
+  }
+  return buffer.toString();
+}
+
+String _formatApkPluginSize(int bytes) {
+  if (bytes <= 0) return '';
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+}
+
+/// 仓库区段：拉索引 → 先静默对账已装包的新版 → 列可见条目
+/// （名/版本/站数/大小）→ 点装下载校验安装。卸载过的包按记录
+/// 隐藏（见 visibleApkRepoEntries）。已装条目长按可卸载。
+class ApkPluginRepoSection extends StatefulWidget {
+  const ApkPluginRepoSection({super.key, this.repo, required this.onChanged});
+
+  /// 仓库客户端注入缝：不传用内置仓库地址的缺省实例。
+  final ApkPluginRepo? repo;
+
+  /// 装/卸变化后通知插件管理区段刷新已装列表。
+  final VoidCallback onChanged;
+
+  @override
+  State<ApkPluginRepoSection> createState() => _ApkPluginRepoSectionState();
+}
+
+class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
+  ApkPluginRepo get _repo => widget.repo ?? ApkPluginRepo();
+  ApkPluginStations get _stations => ApkPluginStations.instance;
+
+  ApkRepoIndex? _index;
+  List<ApkPluginAccount> _accounts = const [];
+  Map<String, String> _uninstalled = const {};
+  String? _error;
+  bool _loading = true;
+  final Set<String> _busy = {};
+
+  /// 静默装新版进行时的行内阶段文案（不弹窗、不用「更新」字样：
+  /// 只显当前阶段，如「潮流AV：解包落盘」），装完即清。
+  String? _autoPhaseText;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      var index = await _repo.fetchIndex();
+      // 静默对账：已装包有更高版本就装上新版，装完重拉一次索引
+      // 与账目（失败留旧索引，不拦列表）。不弹窗；用户正停在本面
+      // 时只在区段里显一行当前阶段文案。
+      final updated = await _repo.autoUpdateInstalled(
+        index,
+        onProgress: (pluginId, progress) {
+          if (!mounted) return;
+          final entry = index.byPluginId(pluginId);
+          setState(() {
+            _autoPhaseText =
+                '${entry?.name ?? ''}：${progress.label}';
+          });
+        },
+      );
+      if (mounted) setState(() => _autoPhaseText = null);
+      if (updated.isNotEmpty) {
+        widget.onChanged();
+        try {
+          index = await _repo.fetchIndex();
+        } catch (_) {}
+      }
+      final accounts = await _stations.listInstalled();
+      final uninstalled = await _stations.readUninstalledVersions();
+      if (!mounted) return;
+      setState(() {
+        _index = index;
+        _accounts = accounts;
+        _uninstalled = uninstalled;
+        _error = null;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error is FormatException
+            ? error.message
+            : '仓库加载失败，请稍后重试';
+        _loading = false;
+      });
+      debugPrint('站点插件仓库加载失败：$error');
+    }
+  }
+
+  ApkPluginAccount? _accountOf(String pluginId) {
+    for (final account in _accounts) {
+      if (account.pluginId == pluginId) return account;
+    }
+    return null;
+  }
+
+  Future<void> _installEntry(ApkRepoEntry entry) async {
+    if (_busy.contains(entry.pluginId)) return;
+    setState(() => _busy.add(entry.pluginId));
+    // 仓库点装：先下载到临时文件（验哈希），再走统一安装向导
+    // （向导内部仍是 installFromFile 同一条链）。
+    File tempFile;
+    try {
+      tempFile = await _repo.downloadToTempFile(entry);
+    } catch (error) {
+      debugPrint('仓库站点插件包下载失败（${entry.pluginId}）：$error');
+      if (!mounted) return;
+      setState(() => _busy.remove(entry.pluginId));
+      _showSnack(
+        context,
+        error is FormatException ? error.message : '下载失败，请稍后重试',
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _busy.remove(entry.pluginId));
+    final results = await showApkInstallWizard(context, [tempFile]);
+    final tempDir = tempFile.parent;
+    if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    if (!mounted) return;
+    if (results.isNotEmpty && results.first.ok) {
+      widget.onChanged();
+      await _load();
+    }
+  }
+
+  Future<void> _uninstallAccount(ApkPluginAccount account) async {
+    final confirmed = await confirmUninstallApkPluginPackage(
+      context,
+      account.name,
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      await _stations.uninstall(account.pluginId);
+    } catch (error) {
+      debugPrint('卸载站点插件包失败（${account.pluginId}）：$error');
+      _showSnack(context, '卸载失败，请稍后重试');
+      return;
+    }
+    widget.onChanged();
+    await _load();
+    _showSnack(context, '已卸载「${account.name}」');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final index = _index;
+    final visible = index == null
+        ? const <ApkRepoEntry>[]
+        : visibleApkRepoEntries(
+            index.entries,
+            uninstalledVersions: _uninstalled,
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                '站点插件仓库',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('apk-repo-refresh'),
+              icon: const Icon(Icons.refresh, color: moyiMutedOnDark, size: 20),
+              tooltip: '重新加载仓库',
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: _loading ? null : () => unawaited(_load()),
+            ),
+          ],
+        ),
+        if (_loading && index == null)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              '正在加载仓库…',
+              style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
+            ),
+          ),
+        if (_autoPhaseText != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              _autoPhaseText!,
+              key: const ValueKey('apk-repo-auto-phase'),
+              style: const TextStyle(fontSize: 12, color: moyiMutedOnDark),
+            ),
+          ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              _error!,
+              style: const TextStyle(fontSize: 13, color: Colors.redAccent),
+            ),
+          ),
+        if (index != null && visible.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              '仓库里暂时没有可装的站点包',
+              style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
+            ),
+          ),
+        for (final entry in visible) _repoEntryRow(entry),
+      ],
+    );
+  }
+
+  Widget _repoEntryRow(ApkRepoEntry entry) {
+    final account = _accountOf(entry.pluginId);
+    final installed = account != null &&
+        IdjPluginManifest.compareVersions(account.version, entry.version) >= 0;
+    final busy = _busy.contains(entry.pluginId);
+    final meta = StringBuffer('v${entry.version}');
+    if (entry.stations > 0) meta.write(' · ${entry.stations} 个站');
+    final size = _formatApkPluginSize(entry.size);
+    if (size.isNotEmpty) meta.write(' · $size');
+    final row = Container(
+      key: ValueKey('apk-repo-row-${entry.pluginId}'),
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: moyiDarkCardBorder),
+      ),
+      child: Row(
+        children: [
+          const ApkPluginFileMark(),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14, color: Colors.white),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  meta.toString(),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: moyiMutedOnDark,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (installed)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                '已安装',
+                style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
+              ),
+            )
+          else
+            FilledButton(
+              key: ValueKey('apk-repo-install-${entry.pluginId}'),
+              onPressed: busy ? null : () => unawaited(_installEntry(entry)),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(fontSize: 13),
+              ),
+              child: Text(busy ? '安装中…' : '安装'),
+            ),
+        ],
+      ),
+    );
+    // 已装条目长按卸载（与已装列表同一确认框）。
+    if (account == null) return row;
+    return GestureDetector(
+      onLongPress: () => unawaited(_uninstallAccount(account)),
+      child: row,
+    );
+  }
+}
+
+/// 已装站点插件包列表：名/包 id/版本/站数 + 行尾卸载按钮，
+/// 整行长按同样卸载。数据由插件管理区段从装载器账目刷新。
+class ApkPluginInstalledList extends StatelessWidget {
+  const ApkPluginInstalledList({
+    super.key,
+    required this.accounts,
+    required this.onUninstall,
+  });
+
+  final List<ApkPluginAccount> accounts;
+  final Future<void> Function(ApkPluginAccount account) onUninstall;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final account in accounts)
+          GestureDetector(
+            onLongPress: () => unawaited(onUninstall(account)),
+            child: Container(
+              key: ValueKey('apk-installed-row-${account.pluginId}'),
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: moyiDarkCardBorder),
+              ),
+              child: Row(
+                children: [
+                  const ApkPluginFileMark(),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          account.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'v${account.version} · ${account.stationCount} 个站 · ${account.pluginId}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: moyiMutedOnDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: ValueKey('apk-installed-uninstall-${account.pluginId}'),
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: moyiMutedOnDark,
+                      size: 20,
+                    ),
+                    tooltip: '卸载站点插件包',
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => unawaited(onUninstall(account)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

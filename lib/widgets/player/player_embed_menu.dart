@@ -397,12 +397,6 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
               showPlayerInfoDialog(context, loadInfo: widget.loadInfo),
         ),
         _navRow(
-          key: const ValueKey('embed-menu-cast'),
-          icon: Icons.cast,
-          label: '投屏',
-          onTap: () => showPlayerCastSheet(context),
-        ),
-        _navRow(
           key: const ValueKey('embed-menu-kernel'),
           icon: Icons.memory,
           label: '内核切换',
@@ -1421,51 +1415,6 @@ String _formatClock(Duration duration) {
   return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
 }
 
-/// 投屏页（SPEC T7）：本批没有投屏协议本体，按参考形态落入口与
-/// 空态，文案如实说暂不支持，不假装能投。
-Future<void> showPlayerCastSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
-    context: context,
-    backgroundColor: _menuBg,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-    ),
-    builder: (sheetContext) => const SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 20, 16, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              '投屏',
-              style: TextStyle(
-                color: _menuText,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            SizedBox(height: 24),
-            Icon(Icons.cast_connected_outlined, color: _menuSub, size: 40),
-            SizedBox(height: 12),
-            Text(
-              '未发现可用设备',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: _menuText, fontSize: 14),
-            ),
-            SizedBox(height: 6),
-            Text(
-              '当前版本暂不支持投屏，功能开发中。',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: _menuSub, fontSize: 12.5),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
 /// 内核切换页（SPEC T6）：现只有 ExoPlayer 一个核，如实只列它，
 /// 不摆假选项。
 Future<void> showPlayerKernelSheet(BuildContext context) {
@@ -1829,16 +1778,6 @@ class _OsdSettingsSheetBody extends StatelessWidget {
                 '时间',
                 osd.showTime,
                 (v) => update(osd.copyWith(showTime: v)),
-              ),
-              switchLine(
-                '网速',
-                osd.showSpeed,
-                (v) => update(osd.copyWith(showSpeed: v)),
-              ),
-              switchLine(
-                '分辨率',
-                osd.showResolution,
-                (v) => update(osd.copyWith(showResolution: v)),
               ),
               switchLine(
                 '标题',

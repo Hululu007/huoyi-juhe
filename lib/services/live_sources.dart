@@ -627,11 +627,11 @@ List<LiveChannel> parseTxtList(
 class LiveSources {
   LiveSources._();
 
-  /// 原生直播行（不进站点库）：whos_lib 读用户外置女优库、没有包内
-  /// 定义可搬；bilibili 走 Dart 专用接口代码（live_api.dart），
-  /// 同样搬不动。原 23 个 m3u 清单源（含 user_m3u）与 3 个平台源
-  /// （秀果/欲火聚合/百年直播）已改由站点库供数（sqlSources），
-  /// 数据由生成器进库，本表不再保留那 26 行。
+  /// 原生直播行：whos_lib 读用户外置女优库、没有包内定义可搬；
+  /// bilibili 走 Dart 专用接口代码（live_api.dart），同样搬不动。
+  /// 23 个 m3u 清单源（含 user_m3u）与 3 个平台源（秀果/欲火聚合/
+  /// 百年直播）由新内置站 manifest 供数（manifestSources，见
+  /// services/builtin_stations.dart），本表不保留那 26 行字面定义。
   static const _nativeBuiltin = <LiveSource>[
     // 内置片库（2026-11-24 与魔蚁对齐，登记表第 1 项）：优先读本地
     // 数据库 MYTV/db/女优库.db（34 万+，全是 m3u8 直链），没库才读
@@ -651,8 +651,7 @@ class LiveSources {
     // 2026-11-22 魔蚁合入：哔哩哔哩（唯一非成人直播源，adult: false）。
     // 走 LiveProtocol.api：分类与房间列表调 B 站公开接口，播放时按
     // roomId 现取播放地址（见 lib/services/live_api.dart）。
-    // 注意：直播页整页仍由 unlockedVideo（元婴）门禁守着，bilibili
-    // 目前也随整页上锁，拆分门禁是后续待定项，见 live_REPORT.md。
+    // （2026-11-30 直播页门禁已整套取消，全部源默认可见。）
     LiveSource(
       id: 'bilibili',
       name: '哔哩哔哩',
@@ -662,17 +661,17 @@ class LiveSources {
     ),
   ];
 
-  /// 站点库供数的直播源（SiteLibraryService.load() 组装）：
+  /// manifest 供数的直播源（BuiltinStations 装载时组装）：
   /// liveM3u 行的端点是落盘后的本地文件路径，livePlatform 行按
-  /// ext JSON 还原。未导入站点库时为空表。
-  static List<LiveSource> sqlSources = <LiveSource>[];
+  /// ext JSON 还原。未装载时为空表。
+  static List<LiveSource> manifestSources = <LiveSource>[];
 
-  /// 全部内置直播源＝原生行＋站点库行。顺序保持站点库改造前的出厂序：
-  /// 内置片库第一、站点库供数的 26 源居中、哔哩哔哩殿后——默认源
-  /// （第一个非片库源）与选择器排布都不因改造变样。
+  /// 全部内置直播源＝原生行＋manifest 行。顺序保持出厂序：
+  /// 内置片库第一、manifest 供数的 26 源居中、哔哩哔哩殿后——
+  /// 默认源（第一个非片库源）与选择器排布都不因改造变样。
   static List<LiveSource> get builtin => [
     if (_nativeBuiltin.isNotEmpty) _nativeBuiltin.first,
-    ...sqlSources,
+    ...manifestSources,
     ..._nativeBuiltin.skip(1),
   ];
 
@@ -703,7 +702,7 @@ class LiveSources {
     if (endpoint.startsWith('asset://')) {
       text = await rootBundle.loadString(endpoint.substring('asset://'.length));
     } else if (endpoint.startsWith('/') || endpoint.startsWith('file://')) {
-      // 本地文件端点：站点库 liveM3u 行落盘后的代码文件路径。
+      // 本地文件端点：manifest liveM3u 行落盘后的清单文件路径。
       final path = endpoint.startsWith('file://')
           ? endpoint.substring('file://'.length)
           : endpoint;

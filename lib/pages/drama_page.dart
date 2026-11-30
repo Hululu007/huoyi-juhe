@@ -15,7 +15,6 @@ import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
-import '../services/cultivation.dart';
 import '../services/drama_channel_preferences.dart';
 import '../services/drama_feed_adult_mix.dart';
 import '../services/drama_mute_preferences.dart';
@@ -346,8 +345,7 @@ class DramaPage extends ConsumerStatefulWidget {
 
   /// 推荐 feed 混入取数加载器（测试缝）。缺省走 [fetchAdultMix]
   /// （随机活站验活重挑）；测试传假条目，断言混入卡内联起播不断言真站。
-  final Future<List<AdultMixEntry>> Function({required int xp})?
-  adultMixLoader;
+  final Future<List<AdultMixEntry>> Function()? adultMixLoader;
 
   /// 底部避让间距（主界面悬浮液态玻璃底栏），null 时按 context 动态计算。
   final double? bottomInset;
@@ -898,7 +896,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     await _inline.activateDirect(item, entry.playUrl, keyHex: entry.keyHex);
   }
 
-  /// 推荐 feed 的混入取数：只在推荐频道取，修为快照只读、门禁逻辑不动。
+  /// 推荐 feed 的混入取数：只在推荐频道取（2026-11-30 起无门禁）。
   ///
   /// `force` 为 false 时只取首轮（已取过/正在取都是 no-op）；下拉刷新
   /// 传 `force: true` 重挑一轮（随机换站换片），在飞的旧一轮回来时按
@@ -909,12 +907,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_adultMixLoaded && !force) return;
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
-    final entries = await (widget.adultMixLoader?.call(
-          xp: CultivationService.instance.snapshot.totalXp,
-        ) ??
-        fetchAdultMix(
-          xp: CultivationService.instance.snapshot.totalXp,
-        ));
+    final entries = await (widget.adultMixLoader?.call() ??
+        fetchAdultMix());
     if (!mounted || generation != _adultMixGeneration) return;
     setState(() {
       _adultMixLoading = false;
@@ -924,8 +918,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     });
   }
 
-  /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路，含成人站
-  /// 20 元宝扣费与余额不足拦截），不走番茄详情/播放器。
+  /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路），
+  /// 不走番茄详情/播放器。
   Future<void> _openAdultMixItem(MediaItem item) async {
     final entry = _adultMixById[item.id];
     if (entry == null) return;
@@ -2315,7 +2309,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
             openFullScreen: openFullScreen,
             aiGenerated: item.aiGenerated,
             // 短剧 feed 进播放器记 drama（看完一集 +300、时长记短剧）。
-            cultivationCategory: CultivationCategory.drama,
           ),
         ),
       );

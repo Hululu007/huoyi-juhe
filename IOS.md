@@ -67,7 +67,7 @@ Xcode 会把 `DEVELOPMENT_TEAM` 写回 `ios/Runner.xcodeproj/project.pbxproj`，
 下面的命令按你自己的签名脚本替换：
 
 ```bash
-BUNDLE_ID=com.fanrenxiuxianguanyingchuan IPA=/tmp/pack/fanrenxiuxian_ios_unsigned.ipa ./your-sign-script.sh
+BUNDLE_ID=com.fanren.yingshi IPA=/tmp/pack/fanrenxiuxian_ios_unsigned.ipa ./your-sign-script.sh
 ```
 
 ## iOS 专用改动（为什么需要）

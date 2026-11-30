@@ -69,7 +69,12 @@ env:
   # Round 41 replaced the signing key: builds from round 41 on carry this
   # certificate and cannot upgrade installs signed by the earlier test key
   # (the old install must be removed first).
-  RELEASE_SIGNER_SHA256: '427df431bc48146c76352851c1ba2141c9ca3f6a54ab02ac308d57c64638c732'
+  # 2026-11-30 rename （凡人修仙观影传 → 凡人影视， new applicationId
+  # com.fanren.yingshi) replaced the key again: builds from the rename
+  # release on carry the certificate below. The renamed app is a NEW
+  # applicationId, so it installs side by side with the old app rather
+  # than upgrading it.
+  RELEASE_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
   FQAPP_USE_MAVEN_MIRRORS: 'false'
   # workers.max / CMAKE_BUILD_PARALLEL_LEVEL stay at 2. Raising them to 4 was
   # measured and made things WORSE on the 4-vCPU / 16 GB runner: the release APK
@@ -636,7 +641,7 @@ jobs:
               "$release_dir/build-info.txt"
           else
             gh release create "$GITHUB_REF_NAME" \
-              --title "凡人修仙观影传 ${GITHUB_REF_NAME}" \
+              --title "凡人影视 ${GITHUB_REF_NAME}" \
               --notes "App commit: $GITHUB_SHA. Release signer SHA-256: $RELEASE_SIGNER_SHA256. 与前轮同一签名，可覆盖安装。" \
               "$release_dir/$apk_name" "$release_dir/$apk_name.sha256" \
               "$release_dir/build-info.txt"

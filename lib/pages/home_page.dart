@@ -8,19 +8,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../cloud_drive/cloud_multimedia_body.dart';
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
+import '../services/adult_site_ids.dart';
 import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_update.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/core_novel_categories.dart';
-import '../services/cultivation.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_sites.dart';
 import '../services/site_thumb_cache.dart';
-import '../services/site_library.dart';
+import '../services/builtin_stations.dart';
 import '../services/source_registry.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
@@ -77,6 +77,60 @@ import '../widgets/site_import_flow.dart';
 /// 推荐页版式按魔蚁box首页重做：顶部品牌行 + 大轮播 + 「热播推荐 / 猜你想看」
 /// 两段 3 列卡片（见 [_moyiSections]、[MoyiHeroCarousel]）；其它分类仍是
 /// 原来的书架网格。
+
+/// 首页分区页签显隐判定（用户 2026-11-30 18:42 机制，纯函数）：
+/// 影视/短剧/漫画/听书四个分区**当且仅当登记表里有 enabled 的对应
+/// 站行时才显示页签**，判定源就是登记表全集快照——APK 插件行、
+/// builtin 行、idj 插件行、用户导入行同口径计入（三桥的站一并算，
+/// 只装了 idj 站也亮影视），演员库内部借用行（internal）不算用户
+/// 分区站。推荐/小说/漫剧/网盘恒显（本体内容不依赖站表）。
+///
+/// 这是用户的安装选择驱动的显隐，**不是门禁**：只读登记/安装
+/// 状态，不读 cultivation/xp、不锁任何已装内容，装回即恢复。
+/// 判定与各分区站表同源（影视走 videoZoneSiteEntries 的
+/// internal 排除与短剧分流口径、短剧走 isShortDramaSite 判据），
+/// 保证页签与点开后的内容永不对不上账。
+bool homeZoneTabVisible(List<SourceEntry> entries, String label) {
+  const zoneByLabel = {
+    '影视': 'video',
+    '短剧': 'drama',
+    '漫画': 'comic',
+    '听书': 'audio',
+  };
+  final zone = zoneByLabel[label];
+  if (zone == null) return true;
+  for (final entry in entries) {
+    if (!entry.enabled) continue;
+    if (entry.extra['internal'] == true) continue;
+    final rowZone = entry.extra['zone'] as String?;
+    final contentType = entry.extra['contentType'] as String? ?? 'video';
+    if (zone == 'video') {
+      // 影视区站表摘短剧站（isFilmVideoSite 同判据）：纯短剧站
+      // 只点亮短剧、不点亮影视。
+      if ((rowZone == 'video' || (rowZone == null && contentType == 'video')) &&
+          !isShortDramaSite(
+            adultSiteIdForUnifiedId(entry.id),
+            entry.name,
+          )) {
+        return true;
+      }
+    } else if (zone == 'drama') {
+      if (rowZone == 'drama' ||
+          contentType == 'drama' ||
+          ((contentType == 'video' || contentType == 'mixed') &&
+              isShortDramaSite(
+                adultSiteIdForUnifiedId(entry.id),
+                entry.name,
+              ))) {
+        return true;
+      }
+    } else if (rowZone == zone || contentType == zone) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({
     super.key,
@@ -190,16 +244,15 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 影视站选择：与底部导航影视区同一把选择（`video_zone_site_id`），
   /// 站表走影视区现有的统一表（`visibleVideoZoneSites`，含午夜区站，
-  /// 按修为分档过滤，未解锁的站完全不出现）。保存过的选择若不在已解锁
-  /// 表里，回落到第一个已解锁站；一个已解锁站都没有时保持空，影视
-  /// tab 显示空态。登记表读不到也不让首页崩：失败就当没有站。
+  /// 全量可见）。保存过的选择若不在表里，回落到第一个站；一个站都
+  /// 没有时保持空，影视 tab 显示空态。登记表读不到也不让首页崩：
+  /// 失败就当没有站。
   Future<void> _loadFilmSite() async {
     String? picked;
     try {
       await SourceRegistry.instance.load();
       final saved = await currentVideoZoneSiteId();
-      final xp = CultivationService.instance.snapshot.totalXp;
-      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom, xp);
+      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom);
       picked = sites.any((site) => site.id == saved)
           ? saved
           : (sites.isEmpty ? null : sites.first.id);
@@ -245,24 +298,16 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _openFilmSiteList({
     List<String> landOnSiteIds = const [],
   }) async {
-    // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
-    // 那程没装上时在这里补装，不再整场全 0。
-    await SiteLibraryService.instance.ensureLoadedForRead();
-    await SourceRegistry.instance.syncSqlSites();
+    // 算计数前先走内置站装载＋对账：冷启那程没装上时在这里
+    // 补装，不再整场全 0。
+    await BuiltinStations.instance.syncBuiltinStations();
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
-    // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
-    // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
+    // 站点库体系已删：内置站走 manifest 注册表组表，不再有名单
+    // 兜底；全站默认可见、无境界门禁（2026-11-30 两令合流）。
     final entries = videoZoneSiteEntries(
-      await SourceRegistry.instance.customWithBundledRosterFallback(),
-      xp,
+      SourceRegistry.instance.custom,
     );
-    // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
-    // 图即可定案，不再无声全 0。
-    final loadFailureHint =
-        await SiteLibraryService.instance.bundledLoadFailureHintZh();
-    if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
       landing = entries.where((entry) => entry.id == id).firstOrNull;
@@ -272,7 +317,6 @@ class _HomePageState extends ConsumerState<HomePage> {
       context: context,
       sites: entries,
       selectedId: _filmSiteId,
-      builtinEmptyHint: loadFailureHint,
       initialZone:
           landing?.zone ??
           entries
@@ -311,8 +355,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 弹窗里删/藏了当前影视站：当前站不在可见表里就回落到首站（或空）。
   Future<void> _fallBackFilmSiteIfHidden() async {
-    final xp = CultivationService.instance.snapshot.totalXp;
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
+    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
     final resolved = resolveCurrentSiteId(
       _filmSiteId,
       [for (final entry in entries) entry.id],
@@ -574,18 +617,41 @@ class _HomePageState extends ConsumerState<HomePage> {
     return owner == state.tabIndex ? cells : const [];
   }
 
-  /// 顶栏分类：固定用本地七分类（推荐/小说/短剧/影视/漫剧/漫画/听书）。
-  ///
-  /// 2026-10-24 用户决定回退服务端 11 项方案——服务端表没有「短剧/漫剧」，
-  /// 跨媒介入口只能本地给；点击身份由 `homeProvider` 的 `usesLocalTabs`
-  /// 本地表驱动，与这里的下标一一对应。
-  List<HomeCategory> _categoriesOf(HomeState state) => homeCategories;
+  /// 顶栏分类显隐（2026-11-30 18:42 分区显隐机制）：本地分类表
+  /// （推荐/小说/短剧/影视/漫剧/漫画/听书/网盘）按登记表快照过滤
+  /// ——影视/短剧/漫画/听书无 enabled 对应站行时不出现，其余恒显。
+  /// 判定见 [homeZoneTabVisible]：只读登记/安装状态，不读修为，
+  /// 不是门禁。过滤只摘显示，下标口径仍走全表（tabIndex 不重
+  /// 排）：全表下标 → 是否可见，供分类条与横滑切换共用。
+  bool _tabIndexVisible(int tabIndex) {
+    if (tabIndex < 0 || tabIndex >= homeCategories.length) return false;
+    return homeZoneTabVisible(
+      SourceRegistry.instance.custom,
+      homeCategories[tabIndex].label,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(homeProvider);
     final palette = HomePalette.of(context);
-    final categories = _categoriesOf(state);
+    // 分区显隐（18:42 机制）：分类条只画可见下标（全表口径不重排）；
+    // 正停在被摘分区上时回落第一个可见分类（推荐恒显、恒有落点），
+    // post-frame 里复判一次再切，防构建期登记表还没加载完误切。
+    final visibleIndices = {
+      for (var i = 0; i < homeCategories.length; i++)
+        if (_tabIndexVisible(i)) i,
+    };
+    if (!visibleIndices.contains(state.tabIndex)) {
+      final fallback = visibleIndices.isEmpty
+          ? 0
+          : (visibleIndices.toList()..sort()).first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_tabIndexVisible(ref.read(homeProvider).tabIndex)) {
+          _homeTabs.select(fallback);
+        }
+      });
+    }
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     // 全页强制深紫蓝渐变底（魔蚁主题）：内层组件靠深色主题取浅色字（与
     // 影视详情魔蚁区同款做法），墨水屏不强制、保持黑白。
@@ -640,13 +706,20 @@ class _HomePageState extends ConsumerState<HomePage> {
                       );
                       return TabSwipeArea(
                         index: state.tabIndex,
-                        count: categories.length,
-                        onSelect: _homeTabs.select,
+                        count: homeCategories.length,
+                        // 横滑只落可见分类：目标被摘时不认账，内容
+                        // 按 TabSwipeArea 既有契约滑回原位。
+                        onSelect: (target) {
+                          if (_tabIndexVisible(target)) {
+                            _homeTabs.select(target);
+                          }
+                        },
                         // 拖动时把邻页真正画出来：缓存过的分类直接复用上次的
                         // sliver 树，没进过的铺骨架。没有它，移开的那一侧只能
                         // 露页面底色——深色主题下就是一块黑面板。
-                        previewBuilder: (target) =>
-                            _buildTabPreview(target, textScale: textScale),
+                        previewBuilder: (target) => _tabIndexVisible(target)
+                            ? _buildTabPreview(target, textScale: textScale)
+                            : const SizedBox.shrink(),
                         // 顶栏靠反向位移钉住，重绘边界会把它的右半截裁掉。
                         isolateChild: false,
                         child: CustomScrollView(
@@ -667,7 +740,8 @@ class _HomePageState extends ConsumerState<HomePage> {
                               delegate: HomeTabBarDelegate(
                                 selectedIndex: state.tabIndex,
                                 onSelect: _homeTabs.select,
-                                categories: categories,
+                                categories: homeCategories,
+                                visibleIndices: visibleIndices,
                                 extent: HomeTabBarDelegate.extentFor(textScale),
                                 dark: true,
                                 eink: palette.eink,
@@ -717,7 +791,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                               ),
                             // 全局「影视」区（用户 2026-11-05 令）：只在推荐页
                             // 顶部出现，核心里所有站点的视频、小说、漫画、听书
-                            // 都在这里；成人站按修仙境界解锁，未解锁的不显示。
+                            // 都在这里；全部站点默认显示（2026-11-30 门禁取消）。
                             // 放在内容区之外（不进 _contentSlivers 的缓存），
                             // 跟品牌行、分类条一样属于页面级区块。
                             if (state.tabIndex == 0)
@@ -771,9 +845,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _openSiteList({
     List<String> landOnSiteIds = const [],
   }) async {
-    // 同影视弹窗：先装载就绪＋对账，再算短剧站表。
-    await SiteLibraryService.instance.ensureLoadedForRead();
-    await SourceRegistry.instance.syncSqlSites();
+    // 同影视弹窗：先内置站装载＋对账，再算短剧站表。
+    await BuiltinStations.instance.syncBuiltinStations();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final sites = _shortDramaPickerSites();

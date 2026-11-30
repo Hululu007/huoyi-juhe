@@ -108,14 +108,14 @@ void main() {
       );
     });
 
-    test('站点夹具：station_code 在场 → siteLibrary', () async {
+    test('站点夹具：station_code 在场 → unknown（站点库导入路已随改版移除）', () async {
       final path = await writeSql('site.sql', '''
 CREATE TABLE station_code(site_id TEXT PRIMARY KEY, code_text TEXT);
 INSERT INTO stations VALUES('demo','演示站');
 ''');
       expect(
         await UnifiedImportSniffer.sniff(path),
-        UnifiedImportKind.siteLibrary,
+        UnifiedImportKind.unknown,
       );
     });
 
@@ -347,13 +347,13 @@ INSERT INTO schema_meta VALUES('format','something_else');
       expect(text, contains('测试开库失败'));
     });
 
-    test('未激活文案不再带「需带版本字段」', () async {
+    test('未导入文案不再带「需带版本字段」', () async {
       final fallback = ActressLibraryDbFallback(
         pathResolver: () async => null,
       );
       final result = await fallback.handle({'op': 'list'});
       expect(result['ok'], isFalse);
-      expect(result['error'], contains('还没激活'));
+      expect(result['error'], contains('还没导入数据库'));
       expect(result['error'], isNot(contains('版本字段')));
     });
   });
