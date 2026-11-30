@@ -7,22 +7,16 @@ import 'actress_av_style.dart';
 import 'actress_database.dart';
 import 'actress_film_library.dart';
 import 'actress_json_fallback.dart';
-import 'actress_line_reservation.dart';
 import 'actress_models.dart';
 import 'javdb_actress_merge.dart';
 import 'javdb_api.dart';
-import 'actress_online_detail.dart';
-import 'actress_online_parse.dart';
-import 'actress_online_sources.dart';
-import 'actress_py_lines.dart';
 import 'actress_tag_sheet.dart';
 import 'actress_widgets.dart';
-import '../app_page_route.dart';
 import 'actress_adapter_repository.dart';
-import '../detail_screen.dart';
 import 'actress_adapter_http.dart';
+import 'actress_library_db.dart';
+import 'actress_work_detail_page.dart';
 import 'actress_adapter_store.dart';
-import 'actress_adapter_models.dart';
 
 /// 人物详情页：头像、名、标签、作品数 + 作品卡片网格。
 ///
@@ -110,16 +104,10 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   static const _loadMoreTimeout = Duration(seconds: 15);
   var _hasMore = true;
   var _generation = 0;
-  var _playGeneration = 0;
 
-  /// 详情页正在打开（点卡已推 DetailScreen、还没弹回）：防双击
+  /// 详情页正在打开（点卡已推作品详情页、还没弹回）：防双击
   /// 连点推两个详情页。_playWork 推页前置 true，弹回后置 false。
   var _openingDetail = false;
-
-  /// 会话级已验活地址缓存：番号（归一化）→ 竞速赢过的详情。
-  /// 某番号竞速赢过一次后，下次点同一番号直接用缓存的已验活
-  /// 地址开页，不再等竞速。只活在 App 本次运行里，重启即清空。
-  static final Map<String, DramaDetail> _verifiedDetailCache = {};
 
   /// 已加载的数据库作品数（翻页 offset 用它，不用 _works.length——
   /// _works 里还混着 JavDB 补的作品，用它当 offset 会跳过数据库作品）。
@@ -176,7 +164,6 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   /// 内部工作库的影视库服务：本页自己建的时候持有，退出时关掉。
   FilmLibraryService? _filmDbService;
 
-  FeedProbeFetch get _verifyFetch => widget.verifyFetch ?? probeStreamHead;
 
   @override
   void initState() {
@@ -627,17 +614,12 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
     return null;
   }
 
-  /// 点卡秒进详情页播放（2026-11-24 用户令，2026-11-26 扩源）：
-  /// 点卡即推 DetailScreen、首条库地址立即播，不等竞速；
-  /// 四路竞速（库里地址 + who's py 链 + 123AV + PH）放后台
-  /// 跑，全部验活线路按到达顺序进换线链、赢家进会话缓存
-  /// （下次点同一番号直接用已验活地址开页）。首条地址死了
-  /// 不用重进：DetailScreen 的换线回调（nextLineOnExhausted）
-  /// 按“库里下一条 → 已验活线路到达顺序”自动换线；报错屏
-  /// 点“重试”走 onRetryProbe。库里一条地址都没有时才等竞
-  /// 速出第一条验活线路，全灭报「暂无可播线路」。
-  /// 以前是等竞速赢了才开页（A 路 3 条 × 13 秒 + B 路 43 秒，
-  /// 最坏开页要 40 多秒），现在开页不等竞速。
+  /// 点卡进作品详情页（2026-11-24 用户令的落点，整搬批切
+  /// 片 4 改接）：热换库重读后把作品交凡人作品详情页——库
+  /// 里有可播行走本地入口、没有走番号入口；竞速（库线优
+  /// 先分层）、判死换线、进页自动起播（裁决 #13）都在作
+  /// 品详情页内完成，本页不再自跑竞速（原火蚁版在本页跑
+  /// 四路竞速推宿主 DetailScreen，凡人不搬宿主页）。
   Future<void> _playWork(ActressWork work) async {
     if (_openingDetail) return;
     // 2026-11-20 热换库：播之前先看库文件变了没有——变了就关旧连接
@@ -713,605 +695,50 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
         }
       }
     }
-    final playGeneration = ++_playGeneration;
-    final cancel = Completer<void>();
-    // 竞速收集：全部验活线路按到达顺序进这张表（第一条就是
-    // 赢家），换线链与会话缓存都从它取；raceSettled 在四路
-    // 全部收尾时完成。
-    final verifiedLines = <DramaDetail>[];
-    final raceSettled = Completer<void>();
-    // 四路竞速（不堵开页）：库里地址 + who's py 链（MissAV
-    // 按番号现查）+ 123AV + PH 并行，哪边先出验活地址哪边
-    // 先赢。开页不等它——首播仍走缓存赢家/库里第一条即开即
-    // 播（早上发布那版的秒开口径），竞速负责换线与下次同番
-    // 号加速；只有库里一条地址都没有时才等竞速出第一条。
-    final raceFuture = _racePlayableDetail(
-      dbRows: dbRows,
-      code: currentWork.codeKey,
-      title: currentWork.displayTitle,
-      cancel: cancel,
-      playGeneration: playGeneration,
-      verifiedLines: verifiedLines,
-      onSettled: () {
-        if (!raceSettled.isCompleted) raceSettled.complete();
-      },
-    );
-    final cacheKey = normalizeAvCode(currentWork.codeKey);
-    unawaited(
-      raceFuture.then((winner) {
-        if (winner != null && cacheKey.isNotEmpty) {
-          _verifiedDetailCache[cacheKey] = winner;
-        }
-      }, onError: (_) {}),
-    );
-    // 首播地址（2026-11-26 23:54 修复，恢复 v67 秒开秒播）：
-    // 这番号竞速赢过就用缓存的已验活地址（115 已存货且已验
-    // 活的线路只经这一条进来——点播瞬间已就绪才优先，绝不
-    // 为等 115 阻塞首播）；没赢过时库里有地址就第一条不验
-    // 活直接开播（v67 原口径：探活不过不等于播不了，不少站
-    // 只认播放器头、探针拿不到不代表播放器播不了；真死了
-    // 播放器报错后走换线链）。竞速退回后台，只喂会话缓存
-    // 与换线链。只有库里一条地址都没有时，才等竞速出第一
-    // 条（2026-11-26 20:10 口径保留在竞速内部：115 短优先
-    // 窗、在线与本地库同尺、第一条验活起播——那是换线与
-    // 库外番号的起播序，不再做库内首播的前置门）。
-    final cached = cacheKey.isEmpty ? null : _verifiedDetailCache[cacheKey];
-    var firstDetail =
-        cached ?? (dbRows.isNotEmpty ? dbRows.first.toDramaDetail() : null);
-    if (firstDetail == null) {
-      if (!mounted) return;
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('正在搜索可播线路…'),
-          duration: Duration(seconds: 40),
-        ),
-      );
-      final winner = await raceFuture.timeout(
-        const Duration(seconds: 40),
-        onTimeout: () => null,
-      );
-      messenger.hideCurrentSnackBar();
-      if (!mounted) return;
-      if (winner == null) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              widget.database.isVideoLibrary && _works.isNotEmpty
-                  ? '库里没读出这部作品的地址，在线源也没找到可播线路（先检查数据库导入是否完整）'
-                  : '暂无可播线路：数据库里没有这部片，在线源也没搜到可播地址',
-            ),
-          ),
-        );
-        if (!cancel.isCompleted) cancel.complete();
-        return;
+    // 【整搬批切片 4 落点改接】原火蚁版在本页内跑四路竞速、
+    // 组装 DramaDetail 推其宿主 DetailScreen 播（换线链/会话
+    // 缓存都挂在那条链上）；凡人不搬宿主页（裁决 #1/#19），
+    // 作品改落凡人作品详情页：它自带同一套分层竞速（库线
+    // 优先）＋判死换线（含持久预约第二顺位）＋进页自动起
+    // 播（裁决 #13），本页只管把作品交过去——库里有可播行
+    // 走本地入口（vodId），没有走番号入口（页内反查＋在线
+    // 搜线）。原竞速/换线链/会话缓存随宿主页一并退役。
+    String? playableVodId;
+    for (final row in dbRows) {
+      if (row.playable) {
+        playableVodId = row.vodId;
+        break;
       }
-      firstDetail = winner;
     }
-    // 换线链：已试过的播放地址（首播那条已在播，换线时跳
-    // 过）。DetailScreen 在首播地址耗尽时调
-    // nextLineOnExhausted，在报错屏点“重试”时调 onRetryProbe。
-    final triedUrls = <String>{_detailPlayUrl(firstDetail)};
-    var verifiedCursor = 0;
-    // 预约线路（2026-11-30 预约切线）：用户给这部作品指定
-    // 过备选线路时，换线链先出它（见 nextLine 第 0 步）。
-    // 读取不堵开页：进页时就起跑，nextLine 真被调时才等
-    // 它落定；读不到当没预约，链行为逐字不变。
-    final reservedLineFuture = ActressLineReservation().reservationFor(
-      currentWork.codeDisplay.isNotEmpty
-          ? currentWork.codeDisplay
-          : currentWork.codeKey,
-    );
-    Future<DetailNextLine?> nextLine() async {
-      // 1. 已验活线路（竞速各路，落败方的线路也算）按到达
-      // 顺序逐条出；还没有新的就等竞速全部收尾（最多等
-      // 10 秒）。
-      if (verifiedCursor >= verifiedLines.length &&
-          !raceSettled.isCompleted) {
-        await Future.any([
-          raceSettled.future,
-          Future<void>.delayed(const Duration(seconds: 10)),
-        ]);
-      }
-      // 预约线路第一顺位（2026-11-30）：已验活线路里
-      // 有用户给这部作品指定的备选就先出它，不等上面的
-      // 到达序；没有、对不上、或已经试过，落回下面的到
-      // 达序。预约读取在本步才 await，竞速等待已在上面
-      // 走完，不额外加延迟。
-      final reserved = await reservedLineFuture;
-      final reservedIndex = reservedVerifiedLineIndex(
-        verifiedLines,
-        reservedSource: reserved?.sourceId ?? '',
-        triedUrls: triedUrls,
-        urlOf: _detailPlayUrl,
-      );
-      if (reservedIndex >= 0) {
-        final line = verifiedLines[reservedIndex];
-        triedUrls.add(_detailPlayUrl(line));
-        return (detail: line, episodeIndex: 0);
-      }
-      while (verifiedCursor < verifiedLines.length) {
-        final line = verifiedLines[verifiedCursor++];
-        final url = _detailPlayUrl(line);
-        if (url.isEmpty || triedUrls.contains(url)) continue;
-        triedUrls.add(url);
-        return (detail: line, episodeIndex: 0);
-      }
-      // 2. 库里下一条没试过的地址（未验活，只在已验活线路
-      // 耗尽后当换线兜底）。
-      for (final row in dbRows) {
-        final url = row.playUrl;
-        if (url.isEmpty || triedUrls.contains(url)) continue;
-        triedUrls.add(url);
-        return (detail: row.toDramaDetail(), episodeIndex: 0);
-      }
-      // 链耗尽：返回 null，播放器保留原错误界面。
-      return null;
-    }
-
-    Future<DetailNextLine?> retryProbe() async {
-      // 重试（用户在报错屏主动点）：清已试集合，从已验活线路
-      // 第一条重出；还没有就等竞速收尾；再没有回库里第一条
-      // （播放器原地重播同一集本就是兜底）。
-      triedUrls.clear();
-      verifiedCursor = 0;
-      if (verifiedLines.isEmpty && !raceSettled.isCompleted) {
-        await Future.any([
-          raceSettled.future,
-          Future<void>.delayed(const Duration(seconds: 10)),
-        ]);
-      }
-      while (verifiedCursor < verifiedLines.length) {
-        final line = verifiedLines[verifiedCursor++];
-        final url = _detailPlayUrl(line);
-        if (url.isEmpty) continue;
-        triedUrls.add(url);
-        return (detail: line, episodeIndex: 0);
-      }
-      if (dbRows.isNotEmpty) {
-        final first = dbRows.first.toDramaDetail();
-        final url = _detailPlayUrl(first);
-        if (url.isNotEmpty) triedUrls.add(url);
-        return (detail: first, episodeIndex: 0);
-      }
-      return null;
-    }
-
+    if (!mounted) return;
     _openingDetail = true;
     try {
-      await _openDetail(
-        firstDetail,
-        nextLineOnExhausted: nextLine,
-        onRetryProbe: retryProbe,
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: 'detail'),
+          builder: (_) => playableVodId != null
+              ? ActressWorkDetailPage.local(
+                  vodId: playableVodId,
+                  fallback: ActressLibraryDbFallback.shared,
+                  repository: widget.repository,
+                )
+              : ActressWorkDetailPage.byCode(
+                  code: currentWork.codeDisplay.isNotEmpty
+                      ? currentWork.codeDisplay
+                      : currentWork.codeKey,
+                  title: currentWork.displayTitle,
+                  poster: currentWork.coverUrl,
+                  fallback: ActressLibraryDbFallback.shared,
+                  repository: widget.repository,
+                ),
+        ),
       );
     } finally {
       _openingDetail = false;
-      if (!cancel.isCompleted) cancel.complete();
     }
-  }
-
-  /// 取详情首集的播放地址（Episode.id 即直链，见 toDramaDetail）。
-  String _detailPlayUrl(DramaDetail detail) {
-    if (detail.episodes.isEmpty) return '';
-    return detail.episodes.first.id;
-  }
-
-  /// 起播竞速（2026-11-26 20:10 用户令定版）：115（已登录
-  /// 且网盘已存该番号、取链验活通过）享短优先窗优先——窗
-  /// 口内 115 线路一到即赢；其他路（在线各源 + 本地数据库
-  /// 地址）先验活的先扣住，窗口（2 秒）结束还没等到 115
-  /// 就放扣住的第一名起播。115 没存货/未登录/验活不过时
-  /// 窗口空过，落在线与本地库两方同尺竞速，谁先验活谁先
-  /// 播；还在离线下载中的 115 不算选手（下完后由详情页
-  /// 115 区补进线路行）。全部验活线路按到达顺序收进
-  /// [verifiedLines]（落败方不丢弃，供换线链逐条补进线路
-  /// 行）；全灭返回 null。点取消或换了代次时各路都尽快收
-  /// 手（返回 null），由 _playWork 按取消处理。[onSettled]
-  /// 在各路全部收尾时回调一次。
-  Future<DramaDetail?> _racePlayableDetail({
-    required List<ActressJsonEntry> dbRows,
-    required String code,
-    required String title,
-    required Completer<void> cancel,
-    required int playGeneration,
-    required List<DramaDetail> verifiedLines,
-    void Function()? onSettled,
-  }) async {
-    final winner = Completer<DramaDetail?>();
-    // 路数：库 + who's(MissAV) + 115 共 3，Dart 直连源
-    // （123AV/PH/AV01/Jable）按 kActressLineSources，py 复
-    // 用源另加 AVDB/JavMenu/MemoJav 三路（MissAV 已在
-    // who's 路里，不重复计）。
-    var pending =
-        3 +
-        kActressLineSources.length +
-        kActressPyRaceSourceIds.length;
-    DramaDetail? held;
-    var windowOpen = true;
-    final windowTimer = Timer(const Duration(seconds: 2), () {
-      windowOpen = false;
-      if (!winner.isCompleted && held != null) {
-        winner.complete(held);
-      }
-    });
-    void offer(DramaDetail? d, {bool isPan115 = false}) {
-      if (d != null) {
-        verifiedLines.add(d);
-        if (!winner.isCompleted) {
-          if (isPan115 || !windowOpen) {
-            winner.complete(d);
-          } else {
-            held ??= d;
-          }
-        }
-      }
-      pending--;
-      if (pending == 0) {
-        windowTimer.cancel();
-        if (!winner.isCompleted) winner.complete(held);
-        onSettled?.call();
-      }
-    }
-
-    unawaited(
-      _raceDbAddresses(
-        dbRows: dbRows,
-        cancel: cancel,
-        playGeneration: playGeneration,
-      ).then(offer, onError: (_) => offer(null)),
-    );
-    unawaited(
-      _raceMissav(
-        code: code,
-        title: title,
-        cancel: cancel,
-        playGeneration: playGeneration,
-      ).then(offer, onError: (_) => offer(null)),
-    );
-    unawaited(
-      _racePan115(
-        code: code,
-        title: title,
-        cancel: cancel,
-        playGeneration: playGeneration,
-      ).then((d) => offer(d, isPan115: true), onError: (_) => offer(null)),
-    );
-    for (final source in kActressLineSources) {
-      unawaited(
-        _raceOnlineSource(
-          source: source,
-          code: code,
-          cancel: cancel,
-          playGeneration: playGeneration,
-        ).then(offer, onError: (_) => offer(null)),
-      );
-    }
-    for (final sourceId in kActressPyRaceSourceIds) {
-      unawaited(
-        _racePySource(
-          sourceId: sourceId,
-          code: code,
-          cancel: cancel,
-          playGeneration: playGeneration,
-        ).then(offer, onError: (_) => offer(null)),
-      );
-    }
-    return winner.future;
-  }
-
-  /// py 复用路（2026-11-26 六源扩线）：AVDB / JavMenu /
-  /// MemoJav 复用既有 py 蜘蛛链按番号查线路（search →
-  /// detail → playerContent 取直链），与 A/B 路同一把轻验
-  /// 活尺子验过才算线路；查不到/解析型/验不活回 null。
-  Future<DramaDetail?> _racePySource({
-    required String sourceId,
-    required String code,
-    required Completer<void> cancel,
-    required int playGeneration,
-  }) async {
-    if (code.trim().isEmpty) return null;
-    try {
-      final hit = await actressPyLineHit(
-        repository: widget.repository,
-        sourceId: sourceId,
-        code: code,
-      ).timeout(const Duration(seconds: 30));
-      if (hit == null ||
-          cancel.isCompleted ||
-          playGeneration != _playGeneration) {
-        return null;
-      }
-      final uri = Uri.tryParse(hit.plan.url.trim());
-      if (uri == null ||
-          !(uri.scheme == 'http' || uri.scheme == 'https') ||
-          uri.host.isEmpty) {
-        return null;
-      }
-      final response = await _verifyFetch(
-        hit.plan.url,
-        hit.plan.headers,
-        const Duration(seconds: 5),
-      );
-      if (!feedProbePlayable(uri, response)) return null;
-      return hit.detail;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// C/D 路：123AV / PH 按番号直连搜索 → 命中校验（123AV 比
-  /// 番号、PH 只认标题含番号，对不上不算找到）→ 取流 → 与
-  /// A/B 路同一把轻验活尺子（probeStreamHead +
-  /// feedProbePlayable，只拉播放列表/首段快验）验过才算线
-  /// 路。取不到/对不上/验不活都返回 null，不编线路；全程纯
-  /// HTTP 解析取链，不经网页播放（2026-11-26 16:59 令）。
-  Future<DramaDetail?> _raceOnlineSource({
-    required ActressOnlineSource source,
-    required String code,
-    required Completer<void> cancel,
-    required int playGeneration,
-  }) async {
-    if (code.trim().isEmpty) return null;
-    final fetch = ActressOnlineClient().get;
-    try {
-      final cards = await source
-          .fetchCards(
-            primaryId: source.defaultPrimaryId,
-            secondaryId: source.defaultSecondaryId,
-            query: code,
-            page: 1,
-            fetch: fetch,
-          )
-          .timeout(const Duration(seconds: 25));
-      if (cancel.isCompleted || playGeneration != _playGeneration) {
-        return null;
-      }
-      OnlineVideoCard? hit;
-      for (final card in cards) {
-        if (actressOnlineCardMatches(
-          source: source,
-          card: card,
-          code: code,
-        )) {
-          hit = card;
-          break;
-        }
-      }
-      if (hit == null) return null;
-      final play = await source.resolvePlay(hit, fetch: fetch);
-      if (cancel.isCompleted || playGeneration != _playGeneration) {
-        return null;
-      }
-      final uri = Uri.tryParse(play.streamUrl.trim());
-      if (uri == null ||
-          !(uri.scheme == 'http' || uri.scheme == 'https') ||
-          uri.host.isEmpty) {
-        return null;
-      }
-      final response = await _verifyFetch(
-        play.streamUrl,
-        play.headers,
-        const Duration(seconds: 5),
-      );
-      if (!feedProbePlayable(uri, response)) return null;
-      return actressOnlinePlayDetail(
-        source: source,
-        card: hit,
-        play: play,
-      ).detail;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// A 路：库里地址逐条 resolve + 验活，首条活的返回它的详情。
-  ///（来源就是条目自己的站，parse=0 直链 + 该站的头）；最多试 3 条，
-  /// 点取消立即停。
-  Future<DramaDetail?> _raceDbAddresses({
-    required List<ActressJsonEntry> dbRows,
-    required Completer<void> cancel,
-    required int playGeneration,
-  }) async {
-    for (final entry in dbRows.take(3)) {
-      if (cancel.isCompleted || playGeneration != _playGeneration) {
-        return null;
-      }
-      final detail = entry.toDramaDetail();
-      try {
-        final plan = await widget.repository
-            .resolve(detail.drama, detail.episodes.first)
-            .timeout(const Duration(seconds: 8));
-        if (cancel.isCompleted || playGeneration != _playGeneration) {
-          return null;
-        }
-        // 解析型计划验不了活：不冒进，算这条库里地址不可直播。
-        if (plan.needsParse) continue;
-        final uri = Uri.tryParse(plan.url.trim());
-        if (uri == null ||
-            !(uri.scheme == 'http' || uri.scheme == 'https') ||
-            uri.host.isEmpty) {
-          continue;
-        }
-        // 验活尺子（2026-11-26 23:54 配套修复，只限库地址
-        // 腿）：预算 15 秒 + 超时不算死——who's 直链首字节
-        // 实测 11.6–14.2 秒，原 5 秒硬尺让库地址永远验不
-        // 过、竞速缓存永远建不起来。对齐 2026-11-25 定版
-        // 口径（filmProbeBlocksPlayback：只有明确死的才
-        // 拦，超时放行、播放器自己拉流定生死）。明确死的
-        // （非 2xx、回了错内容）仍跳下一条。
-        FeedProbeResponse response;
-        try {
-          response = await _verifyFetch(
-            plan.url,
-            plan.headers,
-            const Duration(seconds: 15),
-          );
-        } on TimeoutException {
-          return detail;
-        }
-        if (!_dbLegPlayable(uri, response)) continue;
-        return detail;
-      } catch (_) {
-        // 这条死了：换库里下一条地址。
-        continue;
-      }
-    }
-    return null;
-  }
-
-  /// 库地址腿的验活判定：通用尺子判活即活；2xx 已回但首段
-  /// 字节没到齐（慢首字节被探针自己的分段超时截断）属没验
-  /// 死、不是明确死，按「超时不算死」放行；其余（非 2xx、
-  /// 回了 HTML 错误页等错内容）才是明确死。
-  bool _dbLegPlayable(Uri uri, FeedProbeResponse response) {
-    if (feedProbePlayable(uri, response)) return true;
-    final status = response.statusCode;
-    return status >= 200 && status < 300 && response.headBytes.isEmpty;
-  }
-
-  /// B 路：MissAV 按番号现查。detailContent('/cn/<番号小写>') 取回
-  /// 详情（首集就是 m3u8 直链），resolve 拿播放计划（parse=0 直链
-  /// + MissAV 头），验活通过返回该详情；查不到、解析型、验不活
-  /// 都返回 null。番号为空时不查（MissAV 按番号取流，没番号没法查）。
-  Future<DramaDetail?> _raceMissav({
-    required String code,
-    required String title,
-    required Completer<void> cancel,
-    required int playGeneration,
-  }) async {
-    final normalized = code.trim();
-    if (normalized.isEmpty) return null;
-    try {
-      final drama = Drama(id: normalized, source: 'missav', title: title);
-      final detail = await widget.repository
-          .detail(drama)
-          .timeout(const Duration(seconds: 30));
-      if (cancel.isCompleted || playGeneration != _playGeneration) {
-        return null;
-      }
-      if (detail.episodes.isEmpty) return null;
-      final plan = await widget.repository
-          .resolve(drama, detail.episodes.first)
-          .timeout(const Duration(seconds: 8));
-      if (cancel.isCompleted || playGeneration != _playGeneration) {
-        return null;
-      }
-      if (plan.needsParse) return null;
-      final uri = Uri.tryParse(plan.url.trim());
-      if (uri == null ||
-          !(uri.scheme == 'http' || uri.scheme == 'https') ||
-          uri.host.isEmpty) {
-        return null;
-      }
-      final response = await _verifyFetch(
-        plan.url,
-        plan.headers,
-        const Duration(seconds: 5),
-      );
-      if (!feedProbePlayable(uri, response)) return null;
-      return detail;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// E 路（兜底，2026-11-26 用户令）：115 网盘已存该番号文件
-  /// 才参与竞速——按番号搜网盘命中文件 → 取直链 → 同一把轻
-  /// 验活尺子验过才算线路。未登录/没存/取链失败/验不活都回
-  /// null，不编线路；没存的走详情页 115 区的自动离线，不在
-  /// 竞速里提交。
-  Future<DramaDetail?> _racePan115({
-    required String code,
-    required String title,
-    required Completer<void> cancel,
-    required int playGeneration,
-  }) async {
-    final normalized = code.trim();
-    if (normalized.isEmpty) return null;
-    final gateway = actressPan115GatewayOf(widget.repository);
-    if (gateway == null) return null;
-    try {
-      final file = await gateway
-          .findFileByCode(normalized)
-          .timeout(const Duration(seconds: 20));
-      if (file == null ||
-          cancel.isCompleted ||
-          playGeneration != _playGeneration) {
-        return null;
-      }
-      final link = await gateway
-          .directLink(file)
-          .timeout(const Duration(seconds: 15));
-      if (link == null ||
-          cancel.isCompleted ||
-          playGeneration != _playGeneration) {
-        return null;
-      }
-      final uri = Uri.tryParse(link.url.trim());
-      if (uri == null ||
-          !(uri.scheme == 'http' || uri.scheme == 'https') ||
-          uri.host.isEmpty) {
-        return null;
-      }
-      final response = await _verifyFetch(
-        link.url,
-        link.headers,
-        const Duration(seconds: 5),
-      );
-      if (!feedProbePlayable(uri, response)) return null;
-      return DramaDetail(
-        Drama(
-          id: 'pan115:${file.id}',
-          source: 'pan115',
-          sourceId: file.id,
-          title: title,
-          tags: [normalized],
-        ),
-        [
-          Episode({
-            'id': link.url,
-            'title': '正片',
-            'direct': true,
-            'headers': link.headers,
-          }, 1),
-        ],
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// 库里地址直进详情页：首选线路进页即播（initialDetail 带进去：
-  /// 站点详情取回是空的时就用它播）。不接探活链——无链可续，
-  /// 播耗尽时详情页只按自身线路走。
-  /// 推详情页并立即播首集。换线回调由点卡流程注入：
-  /// 首播地址耗尽时 DetailScreen 调 nextLineOnExhausted 要下一条，
-  /// 报错屏点“重试”时调 onRetryProbe 重探。不传时行为与此前一字不差。
-  Future<void> _openDetail(
-    DramaDetail detail, {
-    Future<DetailNextLine?> Function()? nextLineOnExhausted,
-    Future<DetailNextLine?> Function()? onRetryProbe,
-  }) async {
-    await Navigator.of(context).push(
-      appPageRoute<void>(
-        settings: const RouteSettings(name: 'detail'),
-        builder: (_) => DetailScreen(
-          drama: detail.drama,
-          repository: widget.repository,
-          store: widget.store,
-          pan115Gateway: actressPan115GatewayOf(widget.repository),
-          autoPlayOnOpen: true,
-          autoPlayEpisodeIndex: 0,
-          // 候选那条的集数（数据库里存的直链）带进去：站点详情取回
-          // 是空的时就用它播，不显示“该站未返回详情”就没得播。
-          initialDetail: detail,
-          nextLineOnExhausted: nextLineOnExhausted,
-          onRetryProbe: onRetryProbe,
-        ),
-      ),
-    );
     if (mounted) setState(() {});
   }
+
 
   @override
   Widget build(BuildContext context) {

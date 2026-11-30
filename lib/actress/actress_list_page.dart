@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -22,6 +22,7 @@ import 'actress_nvku_cache.dart';
 import 'actress_sql_import.dart';
 import 'actress_sql_import_controller.dart';
 import 'actress_sql_import_section.dart';
+import 'actress_db_import.dart';
 import 'actress_db_kind.dart';
 import 'actress_db_manage_page.dart';
 import 'missav_categories.dart';
@@ -617,39 +618,43 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 不再要求先绑定 MYTV：导入直接落到内部工作库。
   Future<void> _startSqlImport() async {
     if (_sqlImportRunning) return;
-    List<PlatformFile> files;
+    // 【整搬批切片 4 改接】选文件换凡人路：pubspec 没有
+    // file_picker，凡人全 App 用 file_selector（站源管理页
+    // 统一导入同款）。不按扩展名先筛（安卓上会变成 MIME
+    // 过滤、.sql 没有公认 MIME 会被藏掉），放行全部文件，
+    // 选完在下面按扩展名验、选错有明确提示。选择器给的路
+    // 径在容器里不一定是真文件路径，先流式拷进收件文件再
+    // 走识别/导入（同站源管理页口径）。
+    XFile? picked;
     try {
-      // file_picker 13.1.0：pickFiles 直接回 List<PlatformFile>。
-      // 选文件调用包进 try/catch：卓易通容器里选择器一抛错就地报，
-      // 不静默（2026-11-25 统一导入入口同款修法）。
-      // 不让系统选择器按扩展名先筛（安卓兼容批 2026-11-26）：
-      // FileType.custom 在安卓上会变成按 MIME 类型过滤，.sql
-      // 没有公认 MIME，很多机型/文件管理器（鸿蒙容器里的更是
-      // 另一套）会把 .sql 文件直接藏掉、用户选不到。放行全部
-      // 文件，选完在下面按扩展名验、选错有明确提示；导入器
-      // 本身还会再验一次。与导入中心的 FileType.any 同口径。
-      files = await FilePicker.pickFiles(type: FileType.any);
+      picked = await openFile(
+        acceptedTypeGroups: const [XTypeGroup(label: '全部文件')],
+      );
     } catch (e) {
       if (!mounted) return;
-      // 插件把所选文件拷进应用缓存失败时报 unknown_path（多半
-      // 是文件不在本机、空间不足或容器中转失败），别把英文
-      // 异常原文直接糊给用户。
-      final message =
-          e is PlatformException && e.code == 'unknown_path'
-          ? '没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次'
-          : '打不开文件选择器：${e.toString().split('\n').first}';
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('打不开文件选择器：${e.toString().split('\n').first}'),
+        ),
+      );
       return;
     }
-    if (files.isEmpty) return; // 用户取消选择。
-    final pickedPath = files.first.path;
-    if (pickedPath == null || pickedPath.isEmpty) {
+    if (picked == null) return; // 用户取消选择。
+    final String pickedPath;
+    try {
+      final inbox = await ActressDbImportService().inboxFileFor(picked.name);
+      final sink = inbox.openWrite();
+      try {
+        await sink.addStream(picked.openRead());
+      } finally {
+        await sink.close();
+      }
+      pickedPath = inbox.path;
+    } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('选不到文件路径，请重选一次')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次')),
+      );
       return;
     }
     final lower = pickedPath.toLowerCase();
