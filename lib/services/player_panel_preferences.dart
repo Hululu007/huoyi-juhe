@@ -1,7 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'player_style_config.dart';
-
 /// 更多面板里「需要落盘」的那几项的官方存储语义。
 ///
 /// 官方有两套完全不同的做法，这里逐项照搬（`ShortSeriesMorePanelDialogV2`
@@ -10,6 +8,9 @@ import 'player_style_config.dart';
 ///   默认值 `!short_video_setting_opt_v679.default_video_size_aspect_fit`，
 ///   并且**只在竖屏**（`sb4.e.q()`）时该默认值生效，其余情况缺省 false
 ///   （`FillScreenDataManager.java:27-37`）
+///   **偏离官方（用户令，2026-11-30 镜像批补令一）**：未存过值时
+///   一律默认铺满（恒 true），不再走官方的竖屏 false／配置推导；
+///   存过的值仍优先，用户在播放器里切回完整画面后以存值为准。
 /// - **默认静音**：官方**不落盘**，只有 `tm3.b` 的静态字段
 ///   （`tm3/b.java:17-21`：`b/c/d/e/f` 均无初始化器，JVM 缺省全 false；
 ///   `m()` 开静音、`a()` 关静音、`g()` 启动时设置检查），
@@ -36,19 +37,18 @@ class PlayerPanelPreferences {
 
   static void setDefaultMute(bool enabled) => _defaultMute = enabled;
 
-  /// 官方读取（`FillScreenDataManager.a()`）：
+  /// 读取：有 SP 值就用 SP 值；没存过值时**恒 true（默认铺满）**。
   ///
-  /// 有 SP 值就用 SP 值；没有 SP 值时**竖屏直接 false**，
-  /// 其余情况才用 `!default_video_size_aspect_fit`——
-  /// 这个分支是官方源码里显式的：
-  /// `if (e.q() && !sp.contains(KEY)) return false;`
-  /// `return sp.getBoolean(KEY, !config.defaultVideoSizeAspectFit);`
+  /// 官方原口径（`FillScreenDataManager.a()`）是没存值时竖屏直接
+  /// false、其余才用 `!default_video_size_aspect_fit`；2026-11-30
+  /// 用户令「播放画面默认铺满画框」后改为恒 true（见文件头偏离
+  /// 说明）。[portrait] 参数保留只为既有调用方签名不变，不再参与
+  /// 判定。
   static Future<bool> loadFillScreen({bool portrait = true}) async {
     final preferences = await SharedPreferences.getInstance();
     final saved = preferences.getBool(fillScreenKey);
     if (saved != null) return saved;
-    if (portrait) return false;
-    return !PlayerStyleConfig.instance.defaultVideoSizeAspectFit;
+    return true;
   }
 
   static Future<void> saveFillScreen(bool enabled) async {

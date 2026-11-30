@@ -17,11 +17,18 @@ class PanScrapeCacheRecord {
     required this.identityKey,
     this.meta,
     this.archivedCategory = '',
+    this.fileName = '',
   });
 
   final int atMs;
   final String identityKey;
   final PanScrapedMeta? meta;
+
+  /// 原始文件名（2026-11-30 镜像批件①）：海报墙点卡直达
+  /// 靠它给引擎种条目（引擎详情/播放只认文件名重建的条
+  /// 目）。老记录没有这个字段、读回为空串，点卡时如实提
+  /// 示、进文件夹打开一次即由重刮补上。
+  final String fileName;
 
   /// 归档标记（2026-11-28 补移动批）：本条目已被真实移动
   /// 归入的分类 id；空 = 未归档。归档幂等靠它：标记与目
@@ -36,6 +43,7 @@ class PanScrapeCacheRecord {
         identityKey: identityKey,
         meta: meta,
         archivedCategory: categoryId,
+        fileName: fileName,
       );
 
   Map<String, dynamic> toJson() => {
@@ -43,6 +51,7 @@ class PanScrapeCacheRecord {
     'idk': identityKey,
     'meta': meta?.toJson(),
     if (archivedCategory.isNotEmpty) 'arc': archivedCategory,
+    if (fileName.isNotEmpty) 'fn': fileName,
   };
 
   factory PanScrapeCacheRecord.fromJson(Map<String, dynamic> json) {
@@ -54,6 +63,7 @@ class PanScrapeCacheRecord {
           ? PanScrapedMeta.fromJson(rawMeta)
           : null,
       archivedCategory: json['arc']?.toString() ?? '',
+      fileName: json['fn']?.toString() ?? '',
     );
   }
 }
@@ -66,7 +76,15 @@ abstract class PanScrapeCache {
   /// 全部记录快照（条目键 → 记录），只读。媒体库海报墙
   /// 枚举刮削成果组墙用；不改任何既有读写语义。
   Future<Map<String, PanScrapeCacheRecord>> allRecords();
-  Future<void> put(String itemKey, String identityKey, PanScrapedMeta? meta);
+
+  /// 写一条记录。[fileName] 是原始文件名（海报墙直达种子
+  /// 用）；为空时保留旧记录已有的文件名，不冲掉。
+  Future<void> put(
+    String itemKey,
+    String identityKey,
+    PanScrapedMeta? meta, {
+    String fileName = '',
+  });
 
   /// 给条目打归档标记（记录不存在时不动）。同一条目重复
   /// 刮削（put 覆盖）时，只要识别钥匙没变，标记保留——
@@ -163,8 +181,9 @@ class PanScrapePrefsCache implements PanScrapeCache {
   Future<void> put(
     String itemKey,
     String identityKey,
-    PanScrapedMeta? meta,
-  ) async {
+    PanScrapedMeta? meta, {
+    String fileName = '',
+  }) async {
     await _ensureLoaded();
     final previous = _items![itemKey];
     _items![itemKey] = PanScrapeCacheRecord(
@@ -177,6 +196,7 @@ class PanScrapePrefsCache implements PanScrapeCache {
           previous != null && previous.identityKey == identityKey
           ? previous.archivedCategory
           : '',
+      fileName: fileName.isNotEmpty ? fileName : (previous?.fileName ?? ''),
     );
     if (identityKey.isNotEmpty) _identityIndex![identityKey] = itemKey;
     while (_items!.length > maxEntries) {
@@ -237,8 +257,9 @@ class PanScrapeMemoryCache implements PanScrapeCache {
   Future<void> put(
     String itemKey,
     String identityKey,
-    PanScrapedMeta? meta,
-  ) async {
+    PanScrapedMeta? meta, {
+    String fileName = '',
+  }) async {
     final previous = _items[itemKey];
     _items[itemKey] = PanScrapeCacheRecord(
       atMs: _nowMs(),
@@ -248,6 +269,7 @@ class PanScrapeMemoryCache implements PanScrapeCache {
           previous != null && previous.identityKey == identityKey
           ? previous.archivedCategory
           : '',
+      fileName: fileName.isNotEmpty ? fileName : (previous?.fileName ?? ''),
     );
     if (identityKey.isNotEmpty) _identityIndex[identityKey] = itemKey;
   }

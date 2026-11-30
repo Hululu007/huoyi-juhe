@@ -212,6 +212,46 @@ void main() {
     expect(find.text('1/1'), findsOneWidget);
   });
 
+  testWidgets('休息态：显防封控文案＋已完成计数、普通文字色不报错色', (tester) async {
+    final listerGate = Completer<void>();
+    final scrapeGate = Completer<PanScrapedMeta?>();
+    final queue = _queue(listerGate: listerGate, scrapeGate: scrapeGate);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PanScrapeProgressBar(queue: queue, focusProviderId: 'pan115'),
+        ),
+      ),
+    );
+    // 直接喂一帧休息快照（队列真计数口径：任一家休息即休息）。
+    queue.progress.value = const PanScrapeProgressSnapshot({
+      'pan115': PanScrapeProviderProgress(
+        providerId: 'pan115',
+        discovering: true,
+        discoveryCapped: false,
+        discovered: 7,
+        scrapeDone: 3,
+        scrapeTotal: 7,
+        disposing: 0,
+        resting: true,
+        restUntilMs: 3300000,
+        restMinutes: 5,
+      ),
+    });
+    await tester.pump();
+    expect(find.byKey(const ValueKey('pan-scrape-progress-bar')), findsOneWidget);
+    expect(find.text('115网盘 已暂停 5 分钟防封控'), findsOneWidget);
+    expect(find.text('已完成 3/7'), findsOneWidget);
+    // 不是故障：文案颜色是普通副文字色，不是报错色。
+    final context = tester.element(find.byKey(const ValueKey('pan-scrape-progress-bar')));
+    final theme = Theme.of(context);
+    final label = tester.widget<Text>(find.text('115网盘 已暂停 5 分钟防封控'));
+    expect(label.style?.color, theme.colorScheme.onSurfaceVariant);
+    expect(label.style?.color, isNot(theme.colorScheme.error));
+    listerGate.complete();
+    scrapeGate.complete(null);
+  });
+
   testWidgets('聚焦某家时只报那家', (tester) async {
     final listerGate = Completer<void>();
     final scrapeGate = Completer<PanScrapedMeta?>();

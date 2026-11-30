@@ -480,8 +480,17 @@ void main() {
       await rig.queue.restore();
       rig.queue.onLoggedInProviders({'pan115'});
       await settle();
-      // txt 没进刮削（只刮了文件夹与视频），且已被真移
-      expect(rig.adapter.calls, 2);
+      // txt 没进刮削（只刮了文件夹与视频），且已被真移。
+      // 注（2026-11-30 镜像批件①）：页单位串行化后，文件夹
+      // 任务先办完并落了身份缓存，视频任务按同一番号命中
+      // 身份缓存、不重复打站（服务既有去重口径），适配器
+      // 只真打 1 次；原断言 calls==2 钉的是旧时序下的竞态
+      // 结果。语义等价断言：适配器 1 次＋文件夹与视频都记
+      // 刮完（scrapeDone 2/2）。
+      expect(rig.adapter.calls, 1);
+      final progress = rig.queue.progress.value['pan115']!;
+      expect(progress.scrapeDone, 2);
+      expect(progress.scrapeTotal, 2);
       expect(rig.moverCalls, ['pan115|t1']);
       final records = await rig.disposalStore.all();
       expect(records, hasLength(1));
@@ -661,6 +670,234 @@ void main() {
         expect(rig.queue.progress.value[providerId]!.scrapeDone, 1);
       });
     }
+  });
+
+  group('封控节奏（镜像批件①：页单位＋5 分钟休息＋限流整段休息）', () {
+    // 本组自带试验台：假时钟随 sleeper 推进（睡多久钟走多久），
+    // 事件序（列取/刮削/休息）全记账，断言页单位与休息的先后。
+    PanScrapeAutoQueue pacingQueue({
+      required List<String> events,
+      required PanScrapePacingStore pacingStore,
+      required Future<({List<CloudDriveFile> files, bool hasMore})> Function(
+        String folderId,
+        int page,
+      )
+      listerImpl,
+      Future<void> Function(Duration duration)? sleeperImpl,
+      required int Function() nowMs,
+      void Function(Duration duration)? onSleep,
+    }) {
+      final adapter = FakeAdapter((ctx) async {
+        events.add('scrape:${ctx.identity.rawName}');
+        return metaOk;
+      });
+      return PanScrapeAutoQueue(
+        service: buildService(adapter),
+        lister: (providerId, folderId, page) {
+          events.add('list:$folderId:$page');
+          return listerImpl(folderId, page);
+        },
+        rootFolderIdOf: (_) => 'root',
+        disposalStore: PanAdDisposalMemoryStore(),
+        stateStore: PanAutoQueueMemoryStore(),
+        adMover: ({required providerId, required fileId}) async => true,
+        adRestorer:
+            ({required providerId, required fileId, required targetFolderId}) async =>
+                true,
+        sleeper: (duration) async {
+          onSleep?.call(duration);
+          if (sleeperImpl != null) await sleeperImpl(duration);
+        },
+        nowMs: nowMs,
+        pageDelay: Duration.zero,
+        pageRetryDelay: const Duration(seconds: 2),
+        pageRestDuration: const Duration(minutes: 5),
+        pacingStore: pacingStore,
+      );
+    }
+
+    test('限流判定：太频繁/429/rate limit/too many requests 命中、普通错误不命中', () {
+      expect(isScrapeRateLimitError(Exception('请求太频繁')), isTrue);
+      expect(isScrapeRateLimitError(Exception('HTTP 429')), isTrue);
+      expect(isScrapeRateLimitError(Exception('Rate Limit Exceeded')), isTrue);
+      expect(isScrapeRateLimitError(Exception('Too Many Requests')), isTrue);
+      expect(isScrapeRateLimitError(Exception('网络超时')), isFalse);
+      expect(isScrapeRateLimitError(StateError('文件不存在')), isFalse);
+    });
+
+    test('页单位完成前不发下一页请求；单位完成后先休息（快照＋落盘）才发下一页', () async {
+      final events = <String>[];
+      final pacingStore = PanScrapePacingMemoryStore();
+      var now = 1000000;
+      Completer<void>? restGate;
+      PanScrapeProgressSnapshot? duringRest;
+      late PanScrapeAutoQueue queue;
+      queue = pacingQueue(
+        events: events,
+        pacingStore: pacingStore,
+        nowMs: () => now,
+        listerImpl: (folderId, page) async {
+          if (page == 1) {
+            return (files: [file('v1', 'IPX-001.mp4')], hasMore: true);
+          }
+          return (files: [file('v2', 'IPX-002.mp4')], hasMore: false);
+        },
+        onSleep: (duration) {
+          if (duration == const Duration(minutes: 5)) {
+            events.add('rest');
+            duringRest = queue.progress.value;
+          }
+        },
+        sleeperImpl: (duration) async {
+          if (duration == const Duration(minutes: 5)) {
+            restGate = Completer<void>();
+            await restGate!.future;
+            now += duration.inMilliseconds;
+          }
+        },
+      );
+      await queue.restore();
+      queue.onLoggedInProviders({'pan115'});
+      await settle();
+      // 第 1 页单位（刮 v1）办完 → 进休息；休息没完不许发第 2 页。
+      expect(events, ['list:root:1', 'scrape:IPX-001.mp4', 'rest']);
+      final resting = duringRest!['pan115']!;
+      expect(resting.resting, isTrue);
+      expect(resting.restUntilMs, 1000000 + 5 * 60 * 1000);
+      expect(resting.restMinutes, 5);
+      // 休息截止时刻已落盘。
+      expect(pacingStore.rests['pan115'], 1000000 + 5 * 60 * 1000);
+      restGate!.complete();
+      await settle();
+      // 休完才发第 2 页；第 2 页是最后一页，页后不再休息。
+      expect(events, [
+        'list:root:1',
+        'scrape:IPX-001.mp4',
+        'rest',
+        'list:root:2',
+        'scrape:IPX-002.mp4',
+      ]);
+      expect(queue.progress.value['pan115']!.resting, isFalse);
+      expect(pacingStore.rests, isEmpty); // 休完清账
+    });
+
+    test('撞限流：整段休息后重试同一页，普通重试额度未耗（无 2 秒重试等待）', () async {
+      final events = <String>[];
+      final pacingStore = PanScrapePacingMemoryStore();
+      var now = 2000000;
+      var listCalls = 0;
+      final queue = pacingQueue(
+        events: events,
+        pacingStore: pacingStore,
+        nowMs: () => now,
+        listerImpl: (folderId, page) async {
+          listCalls++;
+          if (listCalls == 1) {
+            throw Exception('请求太频繁，请稍后再试');
+          }
+          return (files: [file('v1', 'IPX-001.mp4')], hasMore: false);
+        },
+        onSleep: (duration) {
+          if (duration == const Duration(minutes: 5)) events.add('rest');
+          if (duration == const Duration(seconds: 2)) {
+            events.add('retry-wait');
+          }
+        },
+        sleeperImpl: (duration) async {
+          now += duration.inMilliseconds;
+        },
+      );
+      await queue.restore();
+      queue.onLoggedInProviders({'pan115'});
+      await settle();
+      // 限流 → 先整段休息 → 重试同一页（root 第 1 页列了两次）→ 刮成。
+      expect(events, [
+        'list:root:1',
+        'rest',
+        'list:root:1',
+        'scrape:IPX-001.mp4',
+      ]);
+      expect(events, isNot(contains('retry-wait')));
+      expect(queue.progress.value['pan115']!.scrapeDone, 1);
+    });
+
+    test('登出清休息：内存休息态与落盘记录全清', () async {
+      final events = <String>[];
+      final pacingStore = PanScrapePacingMemoryStore();
+      var now = 3000000;
+      Completer<void>? restGate;
+      late PanScrapeAutoQueue queue;
+      queue = pacingQueue(
+        events: events,
+        pacingStore: pacingStore,
+        nowMs: () => now,
+        listerImpl: (folderId, page) async {
+          if (page == 1) {
+            return (files: [file('v1', 'IPX-001.mp4')], hasMore: true);
+          }
+          return (files: const <CloudDriveFile>[], hasMore: false);
+        },
+        sleeperImpl: (duration) async {
+          if (duration == const Duration(minutes: 5)) {
+            restGate = Completer<void>();
+            await restGate!.future;
+            now += duration.inMilliseconds;
+          }
+        },
+      );
+      await queue.restore();
+      queue.onLoggedInProviders({'pan115'});
+      await settle();
+      expect(pacingStore.rests['pan115'], isNotNull); // 休息已落盘
+      expect(queue.progress.value['pan115']!.resting, isTrue);
+      queue.onLoggedInProviders({});
+      await settle();
+      expect(pacingStore.rests, isEmpty);
+      expect(queue.progress.value['pan115'], isNull);
+      restGate?.complete();
+      await settle();
+    });
+
+    test('新队列同 store 起轮：先休余量再发第一次列表调用', () async {
+      final events = <String>[];
+      final pacingStore = PanScrapePacingMemoryStore();
+      var now = 4000000;
+      // 上一程落盘的休息还剩 2 分钟。
+      pacingStore.rests['pan115'] = now + 2 * 60 * 1000;
+      Completer<void>? restGate;
+      PanScrapeProgressSnapshot? duringRest;
+      late PanScrapeAutoQueue queue;
+      queue = pacingQueue(
+        events: events,
+        pacingStore: pacingStore,
+        nowMs: () => now,
+        listerImpl: (folderId, page) async =>
+            (files: [file('v1', 'IPX-001.mp4')], hasMore: false),
+        onSleep: (duration) {
+          if (duration == const Duration(minutes: 2)) {
+            events.add('rest-resume');
+            duringRest = queue.progress.value;
+          }
+        },
+        sleeperImpl: (duration) async {
+          if (duration == const Duration(minutes: 2)) {
+            restGate = Completer<void>();
+            await restGate!.future;
+            now += duration.inMilliseconds;
+          }
+        },
+      );
+      await queue.restore();
+      queue.onLoggedInProviders({'pan115'});
+      await settle();
+      // 还在休余量：一次列表调用都没发。
+      expect(events, ['rest-resume']);
+      expect(duringRest!['pan115']!.resting, isTrue);
+      expect(duringRest!['pan115']!.restMinutes, 2);
+      restGate!.complete();
+      await settle();
+      expect(events, ['rest-resume', 'list:root:1', 'scrape:IPX-001.mp4']);
+    });
   });
 
   // 竞态自查探针（2026-11-30）：对火蚁 scrape_verify 在同源运行器里

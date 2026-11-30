@@ -47,6 +47,11 @@ class DramaPlaySource {
   /// 播放链不读它。
   final String originalUrl;
 
+  /// 该文件必须用 MPV 内核播（网盘引擎对光盘镜像/ISO/VOB 组给的
+  /// PlaybackPlan.forceMpv）：随源透传到播放门面强制选核（镜像批
+  /// 件③），EXO 解不了这类文件、送错核必败。普通源恒 false。
+  final bool forceMpv;
+
   const DramaPlaySource({
     required this.url,
     this.keyHex = '',
@@ -54,12 +59,14 @@ class DramaPlaySource {
     this.headers = const {},
     this.subs = const [],
     this.originalUrl = '',
+    this.forceMpv = false,
   });
 
   Map<String, dynamic> toResponse() => {
     'video_url': url,
     'key_hex': keyHex,
     'variants': [for (final variant in variants) variant.toMap()],
+    if (forceMpv) 'force_mpv': true,
     if (subs.isNotEmpty)
       'subs': [for (final sub in subs) sub.toJson()],
     // 播放地址弹窗（照录屏改造批）：请求头与原始链接随响应带到播放页

@@ -26,9 +26,9 @@
 /// synopsis、选集为空，不编数据。
 ///
 /// 播放：engine.resolve 的 PlaybackPlan 映射成 [DramaPlaySource]
-/// （url + headers）。PlaybackPlan.forceMpv（光盘/ISO 强制 mpv）
-/// 在 DramaPlaySource 里没有对应字段，如实丢弃——这类文件在
-/// 修仙版播放器路由里走缺省核，能不能播以真机为准（见交付笔记）。
+/// （url + headers + forceMpv）。PlaybackPlan.forceMpv（光盘/ISO
+/// 强制 mpv）随源透传（镜像批件③）：起播时播放门面据此强制
+/// MPV 并给出提示，不再丢弃后把这类文件送错核必败。
 /// 图片文件引擎已按约定回 `pics://` 地址，原样透传给现有
 /// pics 浏览链路（drama_site_play 对 pics:// 有现成处理）。
 library;
@@ -39,6 +39,7 @@ import '../services/drama_sites.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
 import 'cloud_drive_models.dart';
+import 'cloud_drive_types.dart';
 
 /// 引擎接缝：客户端只依赖这三个方法，单测注入假实现，
 /// 不把网络打进测试。
@@ -53,6 +54,15 @@ abstract class CloudCatalogGateway {
   Future<DramaDetail> detail(Drama drama);
 
   Future<PlaybackPlan> resolve(Drama drama, Episode episode);
+
+  /// 预置一条文件条目（海报墙点卡直达种子）：已有真身不
+  /// 覆盖、只补缺口，返回是否就绪。缺省实现（测试假网关
+  /// 等无引擎的接缝）回 false——种子没种上，调用方留在
+  /// 原地给原因，不硬跳详情。
+  Future<bool> seedFileEntry({
+    required String providerId,
+    required CloudDriveFile file,
+  }) async => false;
 }
 
 /// 真引擎的接缝适配（引擎单例经 [CloudDriveFactory] 懒建）。
@@ -87,6 +97,15 @@ class EngineCloudCatalogGateway implements CloudCatalogGateway {
   Future<PlaybackPlan> resolve(Drama drama, Episode episode) async {
     final engine = await _engineFuture;
     return engine.resolve(drama, episode);
+  }
+
+  @override
+  Future<bool> seedFileEntry({
+    required String providerId,
+    required CloudDriveFile file,
+  }) async {
+    final engine = await _engineFuture;
+    return engine.seedFileEntry(providerId, file);
   }
 }
 
@@ -206,6 +225,34 @@ class CloudDriveContentClient implements DramaSiteContentClient {
     );
   }
 
+  /// 海报墙点卡直达种子（2026-11-30 镜像批件①）：凭刮削
+  /// 记录里的原始文件名，按引擎 dramaId 约定
+  /// （`<网盘>:<文件id>`，与 [detail] 的 seriesId 同形）
+  /// 拼一条 [CloudDriveFile] 种进引擎卡片缓存，详情/播
+  /// 放冷开即可命中，不再依赖实时列表回填。kind 按文件
+  /// 名扩展名定（[classifyCloudFile] 现成口径）；文件名
+  /// 为空回 false；网盘未登录/provider 未知由引擎与网
+  /// 关如实回 false，调用方留在墙面给原因。
+  Future<bool> seedFileEntry({
+    required String fileId,
+    required String fileName,
+  }) async {
+    if (fileId.isEmpty || fileName.isEmpty) return false;
+    try {
+      return await _gateway.seedFileEntry(
+        providerId: providerId,
+        file: CloudDriveFile(
+          id: fileId,
+          name: fileName,
+          isFolder: false,
+          kind: classifyCloudFile(name: fileName, isFolder: false),
+        ),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 按 id 重建 Drama：先查 [_seen] 缓存；没有就拼最小 Drama
   /// （见文件头说明）。
   Drama _dramaFor(String seriesId) {
@@ -264,8 +311,11 @@ class CloudDriveContentClient implements DramaSiteContentClient {
       1,
     );
     final plan = await _gateway.resolve(drama, engineEpisode);
-    // forceMpv 无对应字段，如实丢弃（见文件头）。
-    return DramaPlaySource(url: plan.url, headers: plan.headers);
+    return DramaPlaySource(
+      url: plan.url,
+      headers: plan.headers,
+      forceMpv: plan.forceMpv,
+    );
   }
 
   @override

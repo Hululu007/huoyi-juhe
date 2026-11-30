@@ -309,6 +309,8 @@ Future<void> _initializeLocalData() async {
   unawaited(PlayerPreferences.loadPipAutoEnter());
   // 播放器内核选择（多内核批）：异步读取，失败退化为默认 EXO。
   unawaited(PlayerPreferences.loadKernel());
+  // EXO 渲染方式（表面/纹理）：异步读取，失败退化为默认表面。
+  unawaited(PlayerPreferences.loadRenderMode());
   // 离线缓存的网络门（官方 onNetChangeCheck）：断网/只剩计费链路时
   // 自动暂停下载队列，半成品保留。监听失败只退化为「无自动暂停」。
   try {

@@ -98,16 +98,18 @@ class PlayerVideoLayout {
 
   /// The fit the surface should actually use.
   ///
-  /// 官方 `cq3/o.d()`：wide screen 时强制 `DISPLAY_MODE_ASPECT_FIT`(mode 3)，
-  /// 于是横屏全屏**永远**是居中完整显示——即使竖屏里开着「画面撑满」
-  /// (`is_fill_screen`) 也一样。竖版片源在横屏里因此两侧留黑边，不会被放大
-  /// 裁切（issue #59 复测：撑满带进横屏会把 720P 放大成一片糊）。
-  ///
-  /// Note: .agents/notes/implemented/bug-fix/2026-10-19-fullscreen-landscape-alignment.md
+  /// **偏离官方（用户令，2026-11-30 镜像批补令一）**：官方
+  /// `cq3/o.d()` 在 wide screen 时强制 `DISPLAY_MODE_ASPECT_FIT`
+  /// (mode 3)，横屏全屏永远居中完整显示；用户令「播放画面默认
+  /// 铺满画框、扩展到上下灰白区」后改为**只看 [fillScreen]**：
+  /// 撑满开（含默认）就全屏也铺满裁切，撑满关才完整显示。
+  /// [fullScreen] 参数保留只为既有调用方签名不变，不再参与判定；
+  /// 官方 #59 的糊化顾虑由用户令覆盖，用户可随时在播放器里切回
+  /// 完整画面（存值优先）。
   static VideoFit fitFor({
     required bool fillScreen,
     required bool fullScreen,
-  }) => !fillScreen || fullScreen ? VideoFit.contain : VideoFit.fillFrame;
+  }) => fillScreen ? VideoFit.fillFrame : VideoFit.contain;
 
   /// 面板展开时占整窗的比例。未知尺寸按 16:9 占位，所以跟横版一样给 .64。
   static double panelFractionFor(Size videoSize) =>
