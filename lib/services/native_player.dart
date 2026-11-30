@@ -461,6 +461,10 @@ class NativePlayer {
             // 解码器偏好必须是**已解析的值**：create 在起播关键路径上，await 读盘会让没有
             // 初始化插件的测试与冷启动挂住；由 `DecoderPreferenceCache` 在启动/变更时维护。
             'videoDecoder': DecoderPreferenceCache.current.name,
+            // 渲染方式（表面/纹理）同样是已解析的内存值：偏好在启动时
+            // load、菜单切换时同步更新，起播路径不 await 读盘；原生按
+            // 此值分流 SurfaceProducer／SurfaceTexture 两条真路径。
+            'renderMode': PlayerPreferences.renderMode.value.id,
             // 纯音频播放器才带上变速引擎：视频用内建 Sonic（音频与视频必须同步计时），
             // 只有听书能选系统混音器变速（issue #129）。值同样取内存里的偏好（启动时
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。
