@@ -792,21 +792,8 @@ void main() {
       expect(counts, {'巨乳': 2, '中文字幕': 2, '熟女': 1});
     });
 
-    test('源码不变量：原生层瘦身分支形状钉住', () {
-      final source = File(
-        'lib/actress/actress_database.dart',
-      ).readAsStringSync();
-      // 瘦身模式由 _openDbAt 探、close 清。
-      expect(source, contains('_slimLibraryMode = await isSlimLibraryDb(db)'));
-      // 名单汇总瘦身段：按 cate_id 定序、无 rowid 依赖。
-      expect(source, contains("FROM actresses ORDER BY cate_id"));
-      // 作品列表瘦身段：窗口序号合成 id。
-      expect(source, contains('ROW_NUMBER() OVER (ORDER BY v.vod_id ASC)'));
-      // 标签谓词在原生层有实现（不是落回 video_tag）。
-      expect(source, contains('_slimTagsTextPredicate'));
-      // personById 与关联键反查走汇总路。
-      expect(source, contains('person.firstRowid == localId'));
-    });
+    // 用例「源码不变量：原生层瘦身分支形状钉住」已删除（2026-11-30 整搬批测试处置）：它钉的是凡人基点原生层的源码字面形状，整搬后实现换代（火蚁版读层），形状不变量随实现退役；瘦身读行为由本文件其余等价 SQL 模型与真文件用例覆盖。
+
   });
 
   group('影视库结构判定', () {

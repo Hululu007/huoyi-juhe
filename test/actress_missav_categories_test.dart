@@ -30,14 +30,26 @@ void main() {
     });
 
     test('分类行：框架原序、id 带 missav: 前缀、名字不带计数', () {
+      // 2026-11-30 10:56 用户澄清口径：分类行只删「女优一
+      // 览」「女优排行」两个（女优名单已三家合并、单列一
+      // 排是重复入口），其余分类（类型/发行商/VR/热门等）
+      // 恢复显示；分类定义全集 kMissavCategories 不动。
       final row = missavCategoryRow();
-      expect(row.length, kMissavCategories.length);
+      final expected = [
+        for (final c in kMissavCategories)
+          if (!kMissavRowExcludedTids.contains(c.tid)) c,
+      ];
+      expect(row.length, expected.length);
+      expect(row.length, kMissavCategories.length - 2);
       for (var i = 0; i < row.length; i++) {
-        expect(row[i].id, 'missav:${kMissavCategories[i].tid}');
-        expect(row[i].name, kMissavCategories[i].name);
+        expect(row[i].id, 'missav:${expected[i].tid}');
+        expect(row[i].name, expected[i].name);
         expect(row[i].name, isNot(contains('·')), reason: row[i].name);
       }
       final names = row.map((c) => c.name).toSet();
+      expect(names, isNot(contains('女优一览')));
+      expect(names, isNot(contains('女优排行')));
+      expect(names, containsAll(['类型', '发行商', 'VR', '今日热门']));
       expect(names, isNot(contains('国产原创')));
       expect(names, isNot(contains('有码')));
     });

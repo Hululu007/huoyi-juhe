@@ -630,7 +630,19 @@ class SqfliteMagnetLibraryStore implements MagnetLibraryStore {
   Future<MagnetAutoRegisterResult> ensureAutoRegistered({
     required String sourceName,
   }) async {
-    for (final table in ['videos', 'video_play_urls', 'video_category']) {
+    // 瘦身结构（双边共用库口径）：没有 video_category 表、
+    // 分类在 videos.category 行内列——走瘦身分支按行内列
+    // 切片（凡人基点同口径，整搬批定性补回：移植版只认标
+    // 准表时瘦身库永远登记不上）。
+    var slim = false;
+    if (!await _tableExists(_db, 'video_category')) {
+      final cols = await _db.rawQuery("PRAGMA table_info('videos')");
+      slim = cols.any((row) => row['name'] == 'category');
+      if (!slim) {
+        return const MagnetAutoRegisterResult(skippedReason: '标准表不全');
+      }
+    }
+    for (final table in ['videos', 'video_play_urls']) {
       if (!await _tableExists(_db, table)) {
         return const MagnetAutoRegisterResult(skippedReason: '标准表不全');
       }
@@ -642,22 +654,41 @@ class SqfliteMagnetLibraryStore implements MagnetLibraryStore {
     if (((magnetRows.first['c'] as num?)?.toInt() ?? 0) == 0) {
       return const MagnetAutoRegisterResult(skippedReason: '没有磁力线路');
     }
-    final categoryRows = await _db.rawQuery(
-      'SELECT main_category FROM video_category '
-      "WHERE TRIM(COALESCE(main_category, '')) <> '' "
-      'GROUP BY main_category ORDER BY main_category',
-    );
-    final realCategories = [
-      for (final row in categoryRows) row['main_category'].toString(),
-    ];
-    final uncategorizedRows = await _db.rawQuery(
-      'SELECT COUNT(*) AS c FROM videos v '
-      'WHERE EXISTS (SELECT 1 FROM video_play_urls u '
-      'WHERE u.vod_id = v.vod_id AND $scope) '
-      'AND NOT EXISTS (SELECT 1 FROM video_category c '
-      "WHERE c.vod_id = v.vod_id "
-      "AND TRIM(COALESCE(c.main_category, '')) <> '')",
-    );
+    final List<String> realCategories;
+    final List<Map<String, Object?>> uncategorizedRows;
+    if (slim) {
+      final categoryRows = await _db.rawQuery(
+        'SELECT category FROM videos '
+        "WHERE TRIM(COALESCE(category, '')) <> '' "
+        'GROUP BY category ORDER BY category',
+      );
+      realCategories = [
+        for (final row in categoryRows) row['category'].toString(),
+      ];
+      uncategorizedRows = await _db.rawQuery(
+        'SELECT COUNT(*) AS c FROM videos v '
+        'WHERE EXISTS (SELECT 1 FROM video_play_urls u '
+        'WHERE u.vod_id = v.vod_id AND $scope) '
+        "AND TRIM(COALESCE(v.category, '')) = ''",
+      );
+    } else {
+      final categoryRows = await _db.rawQuery(
+        'SELECT main_category FROM video_category '
+        "WHERE TRIM(COALESCE(main_category, '')) <> '' "
+        'GROUP BY main_category ORDER BY main_category',
+      );
+      realCategories = [
+        for (final row in categoryRows) row['main_category'].toString(),
+      ];
+      uncategorizedRows = await _db.rawQuery(
+        'SELECT COUNT(*) AS c FROM videos v '
+        'WHERE EXISTS (SELECT 1 FROM video_play_urls u '
+        'WHERE u.vod_id = v.vod_id AND $scope) '
+        'AND NOT EXISTS (SELECT 1 FROM video_category c '
+        "WHERE c.vod_id = v.vod_id "
+        "AND TRIM(COALESCE(c.main_category, '')) <> '')",
+      );
+    }
     final hasUncategorized =
         ((uncategorizedRows.first['c'] as num?)?.toInt() ?? 0) > 0;
     var existingNames = <String>{};
@@ -697,19 +728,32 @@ class SqfliteMagnetLibraryStore implements MagnetLibraryStore {
           'imported_at': importedAt,
         });
         final absorb = plan.absorbUncategorized.contains(slice);
-        await txn.execute(
-          'INSERT OR IGNORE INTO magnet_library_works '
-          '(library_id, vod_id, was_existing) '
-          'SELECT ?, v.vod_id, 1 FROM videos v '
-          'WHERE EXISTS (SELECT 1 FROM video_play_urls u '
-          'WHERE u.vod_id = v.vod_id AND $scope) '
-          'AND (v.vod_id IN (SELECT vod_id FROM video_category '
-          'WHERE main_category = ?)'
-          '${absorb ? ' OR NOT EXISTS (SELECT 1 FROM video_category c '
-                    'WHERE c.vod_id = v.vod_id '
-                    "AND TRIM(COALESCE(c.main_category, '')) <> '')" : ''})',
-          [libraryId, slice],
-        );
+        if (slim) {
+          await txn.execute(
+            'INSERT OR IGNORE INTO magnet_library_works '
+            '(library_id, vod_id, was_existing) '
+            'SELECT ?, v.vod_id, 1 FROM videos v '
+            'WHERE EXISTS (SELECT 1 FROM video_play_urls u '
+            'WHERE u.vod_id = v.vod_id AND $scope) '
+            'AND (v.category = ?'
+            '${absorb ? " OR TRIM(COALESCE(v.category, '')) = ''" : ''})',
+            [libraryId, slice],
+          );
+        } else {
+          await txn.execute(
+            'INSERT OR IGNORE INTO magnet_library_works '
+            '(library_id, vod_id, was_existing) '
+            'SELECT ?, v.vod_id, 1 FROM videos v '
+            'WHERE EXISTS (SELECT 1 FROM video_play_urls u '
+            'WHERE u.vod_id = v.vod_id AND $scope) '
+            'AND (v.vod_id IN (SELECT vod_id FROM video_category '
+            'WHERE main_category = ?)'
+            '${absorb ? ' OR NOT EXISTS (SELECT 1 FROM video_category c '
+                      'WHERE c.vod_id = v.vod_id '
+                      "AND TRIM(COALESCE(c.main_category, '')) <> '')" : ''})',
+            [libraryId, slice],
+          );
+        }
         await txn.execute(
           'INSERT OR IGNORE INTO magnet_library_play_urls '
           '(library_id, vod_id, play_url, was_existing) '
@@ -731,14 +775,26 @@ class SqfliteMagnetLibraryStore implements MagnetLibraryStore {
             [libraryId, libraryId],
           );
         }
-        await txn.execute(
-          'INSERT OR IGNORE INTO magnet_library_categories '
-          '(library_id, vod_id, main_category, was_existing) '
-          'SELECT ?, c.vod_id, c.main_category, 1 FROM video_category c '
-          'JOIN magnet_library_works w '
-          'ON w.library_id = ? AND w.vod_id = c.vod_id',
-          [libraryId, libraryId],
-        );
+        if (slim) {
+          await txn.execute(
+            'INSERT OR IGNORE INTO magnet_library_categories '
+            '(library_id, vod_id, main_category, was_existing) '
+            'SELECT ?, v.vod_id, v.category, 1 FROM videos v '
+            'JOIN magnet_library_works w '
+            'ON w.library_id = ? AND w.vod_id = v.vod_id '
+            "WHERE TRIM(COALESCE(v.category, '')) <> ''",
+            [libraryId, libraryId],
+          );
+        } else {
+          await txn.execute(
+            'INSERT OR IGNORE INTO magnet_library_categories '
+            '(library_id, vod_id, main_category, was_existing) '
+            'SELECT ?, c.vod_id, c.main_category, 1 FROM video_category c '
+            'JOIN magnet_library_works w '
+            'ON w.library_id = ? AND w.vod_id = c.vod_id',
+            [libraryId, libraryId],
+          );
+        }
         final sliceWorks = await _countWhere(
           txn,
           'magnet_library_works',

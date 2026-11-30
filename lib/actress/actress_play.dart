@@ -237,11 +237,14 @@ class ActressPlayChain {
       if (store.profileEpoch != profileEpoch) return null;
       if (_next < _candidates.length) {
         final candidate = _candidates[_next++];
-        // 源门禁已整体删除（2026-11-27 用户令）：候选不再按
-        // source 准入过滤，只保留身份代际校验（切身份即停）。
-        // 预检耗时计入候选测速（探活耗时 + 预检耗时，见
-        // ActressPlayCandidate.probeMs）：详情页按总耗时排
-        // 速度序，最快的先播。
+        // 凡人口径（整搬批定版恢复）：候选先过
+        // LocalStore.allowsSource 源准入（与身份/可见源绑
+        // 定，不允许的站源直接跳过、不预检不解址），再校验
+        // 身份代际；移植版注里「源门禁整体删除」是火蚁侧口
+        // 径，不适用凡人。预检耗时计入候选测速（探活耗时 +
+        // 预检耗时，见 ActressPlayCandidate.probeMs）：详情
+        // 页按总耗时排序，最快的先播。
+        if (!store.allowsSource(candidate.detail.drama.source)) continue;
         final resolveWatch = Stopwatch()..start();
         if (await _resolves(candidate, profileEpoch)) {
           final totalMs =

@@ -551,9 +551,9 @@ void main() {
       await _until(tester, () => sectionsProbe.avdbCalls >= 2);
       expect(sectionsProbe.avdbCalls, greaterThanOrEqualTo(2));
       await _until(tester, () => true, rounds: 6);
-      // 点海报：竞速起播 123AV（跨站线解址被仓储门控住、本地
-      // 按番号反查无命中、PH 还在搜——都不挡 123AV 先播）。
-      await tester.tap(find.byKey(const ValueKey('work-detail-poster-play')));
+      // 进页自动起播（裁决 #13）：竞速起播 123AV（跨站线解
+      // 址被仓储门控住、本地按番号反查无命中、PH 还在搜——
+      // 都不挡 123AV 先播），不再等点海报键。
       await _until(
         tester,
         () => players.any(

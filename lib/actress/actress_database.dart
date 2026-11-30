@@ -4347,18 +4347,19 @@ class MemoryActressDatabase implements ActressDatabase {
     return filtered;
   }
 
-  /// 内存库的分类清单：名册模式下 listPersons 的 tag 筛选
-  /// 按人标签走，分类行就按人标签聚合（与该模式的筛选同
-  /// 一维，行里摆的都筛得出来）；数量按人数倒序。
+  /// 内存库的分类清单：按作品分类聚合计数（与 SQL 版同
+  /// 一口径——video_category/videos.category 按作品数；
+  /// 名单页 categoryNames 筛人也是按作品分类筛，facets 与
+  /// 筛选必须同一维，行里摆的都筛得出来）；数量按作品数
+  /// 倒序。（整搬批定性修正：移植版曾按人标签聚合，与筛
+  /// 选维度脱节、分类映射输入缺项，现改回作品分类口径。）
   @override
   Future<List<({String name, int count})>> mainCategoryFacets() async {
     final counts = <String, int>{};
-    for (final person in _persons.values) {
-      for (final tag in person.tags) {
-        final name = tag.trim();
-        if (name.isEmpty) continue;
-        counts[name] = (counts[name] ?? 0) + 1;
-      }
+    for (final work in _works.values) {
+      final name = work.category.trim();
+      if (name.isEmpty) continue;
+      counts[name] = (counts[name] ?? 0) + 1;
     }
     final out = [
       for (final entry in counts.entries)

@@ -189,11 +189,15 @@ Future<void> _settleReal(
 
 void main() {
   group('NvkuEntryCache 本体', () {
-    test('dbStamp：不存在的文件回空串', () {
+    test('dbStamp：不存在的文件回缺失哨兵', () {
+      // 移植版哨兵形态：空路径回空串，缺失文件回
+      // '0|-1|0'（长度 0、mtime -1、wal 0 的拼串）——同为
+      // 稳定缺失标记，文件出现后戳必变（凡人基点回空串，
+      // 形态随实现换代，语义不变）。
       expect(NvkuEntryCache.dbStamp(''), '');
       expect(
         NvkuEntryCache.dbStamp('/no/such/file/女优库.db'),
-        '',
+        '0|-1|0',
       );
     });
 
@@ -415,7 +419,7 @@ void main() {
 
       // 底部 tab 用图标点：列表页里另有一颗“女优”性别胶囊，
       // 文案定位会撞上两个 widget。
-      await tester.tap(find.byIcon(Icons.face_retouching_natural));
+      await tester.tap(find.byIcon(Icons.face_retouching_natural_outlined));
       await _settleReal(tester);
       // 切走后列表页藏在 IndexedStack 里（offstage、仍挂着），
       // 默认查找器会跳过藏起来的 widget，必须加 skipOffstage: false
@@ -431,7 +435,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.grid_view_rounded));
       await _settleReal(tester);
       expect(listKey, findsOneWidget);
-      await tester.tap(find.byIcon(Icons.face_retouching_natural));
+      await tester.tap(find.byIcon(Icons.face_retouching_natural_outlined));
       await _settleReal(tester);
       expect(listKey, findsOneWidget);
       final secondState = tester.state(listKey);

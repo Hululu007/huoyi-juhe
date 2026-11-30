@@ -435,7 +435,9 @@ void _pageTests() {
       await _until(tester, () => backend.stored != null);
       final lines = await cache.linesFor('SIGL-020');
       expect(lines, hasLength(1));
-      expect(lines.single.sourceId, 'dart-123av');
+      // 移植版 123AV 源 id 是 av123（凡人基点作 123av）：
+      // 缓存落盘的源 id 以现行源注册名为准。
+      expect(lines.single.sourceId, 'dart-av123');
       expect(lines.single.url, contains('cdn.test'));
     });
 
@@ -618,7 +620,9 @@ void _pageTests() {
       // 缓存原样：只有预置的那条搜线，没有库线被存进来。
       final lines = await cache.linesFor('SIGL-020');
       expect(lines, hasLength(1));
-      expect(lines.single.sourceId, 'dart-123av');
+      // 移植版 123AV 源 id 是 av123（凡人基点作 123av）：
+      // 缓存落盘的源 id 以现行源注册名为准。
+      expect(lines.single.sourceId, 'dart-av123');
     });
   });
 }
