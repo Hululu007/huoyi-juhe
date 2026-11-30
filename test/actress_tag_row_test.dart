@@ -149,6 +149,17 @@ void main() {
         ),
       );
       expect(find.text('黒'), findsOneWidget);
+      // 整搬后 ActressAvatar 带 JavDB 补图链（空头像按名
+      // 补图、请求带 20 秒超时定时器）：给真异步几轮让请
+      // 求落定（测试 HTTP 恒 400、链自己收尾取消定时
+      // 器），再推进假时钟兜底。
+      for (var i = 0; i < 4; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pump(const Duration(seconds: 21));
     });
   });
 }

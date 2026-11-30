@@ -278,17 +278,30 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   String? _worksScope;
   var _mountsStamp = '';
 
-  Future<String> _cacheScope() async {
-    final memo = _worksScope;
-    if (memo != null) return memo;
+  Future<String> _loadMountsStamp() async {
     try {
       final entries = await MountedLibraryStore.instance.load();
-      _mountsStamp = [
+      return [
         for (final e in entries) '${e.path}|${e.sizeBytes}|${e.mountedAtMs}',
       ].join(';');
     } catch (_) {
-      _mountsStamp = '';
+      return '';
     }
+  }
+
+  Future<String>? _mountsStampFuture;
+
+  Future<String> _cacheScope() async {
+    final memo = _worksScope;
+    if (memo != null) return memo;
+    // 挂载戳走平台通道（应用文档目录）：真机毫秒级回，
+    // 但首屏取数不能被它拖住——300ms 没回就按无挂载戳
+    // 算（挂载增删的失效另有管理页返回全清兜底）。
+    _mountsStamp = await (_mountsStampFuture ??= _loadMountsStamp())
+        .timeout(
+          const Duration(milliseconds: 300),
+          onTimeout: () => '',
+        );
     return _worksScope = '$_dbStamp|$_mountsStamp';
   }
 
