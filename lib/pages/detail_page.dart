@@ -46,7 +46,7 @@ import 'audio_page.dart';
 import 'author_page.dart';
 import 'cached_book_reader.dart';
 import 'comic_reader_page.dart';
-import 'player_page.dart';
+import 'kernel_player_page.dart';
 import 'reader_page.dart';
 import 'shuqi_detail_page.dart';
 
@@ -1503,7 +1503,7 @@ class _DetailPageState extends State<DetailPage> {
     final index = _allChapters.indexWhere((c) => c.itemId == chapter.itemId);
     final startIndex = index < 0 ? 0 : index;
     final page = switch (widget.item.kind) {
-      'video' || 'manju' || 'film' => PlayerPage(
+      'video' || 'manju' || 'film' => KernelPlayerPage(
         bookId: _contentId,
         kind: widget.item.kind,
         title: widget.item.title,

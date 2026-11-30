@@ -54,7 +54,7 @@ import 'detail_page.dart';
 import 'drama_download_sheet.dart';
 import 'home_provider.dart';
 import 'listen_mode_page.dart';
-import 'player_page.dart';
+import 'kernel_player_page.dart';
 import 'search_page.dart';
 import 'series_detail_page.dart';
 import 'series_pager_physics.dart';
@@ -2292,7 +2292,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
-          builder: (_) => PlayerPage(
+          builder: (_) => KernelPlayerPage(
             bookId: contentId,
             kind: item.kind,
             title: item.title,

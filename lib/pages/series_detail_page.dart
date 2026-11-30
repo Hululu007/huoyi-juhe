@@ -47,7 +47,7 @@ import '../widgets/series_detail/film_inline_player.dart';
 import '../widgets/series_detail/film_stills_gallery.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'detail_page.dart' show openBookDetail;
-import 'player_page.dart' show PlayerPage;
+import 'kernel_player_page.dart' show KernelPlayerPage;
 
 /// 影视区（外站）详情数据：从 `DramaSiteDetail` 直译过来，不经过短剧的
 /// `SeriesDetail`（短剧详情接口没有站原字段）。
@@ -962,7 +962,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     final push = Navigator.push(
       context,
       MaterialPageRoute<void>(
-        builder: (_) => PlayerPage(
+        builder: (_) => KernelPlayerPage(
           bookId: widget.seriesId,
           kind: widget.kind,
           title: _titleText.isEmpty ? '第${target + 1}集' : _titleText,

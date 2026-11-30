@@ -2757,6 +2757,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         unawaited(PlayerPreferences.setPipAutoEnter(value));
         setState(() {});
       },
+      kernel: PlayerPreferences.kernel.value,
+      onKernelChanged: (value) {
+        unawaited(PlayerPreferences.setKernel(value));
+        setState(() {});
+      },
       mutedDefault: _defaultMute,
       onMutedDefaultChanged: _setDefaultMute,
       adBlockEnabled: AdBlockPreference.enabledListenable.value,

@@ -17,7 +17,7 @@ import '../cloud_drive/magnet_offline.dart';
 import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart' show Chapter;
 import '../pages/hongguo_login_page.dart';
-import '../pages/player_page.dart' show PlayerPage;
+import '../pages/kernel_player_page.dart' show KernelPlayerPage;
 import '../services/cultivation.dart' show CultivationCategory;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
@@ -2116,7 +2116,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     setState(() => _playingUrl = null);
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => PlayerPage(
+        builder: (_) => KernelPlayerPage(
           bookId: bookId,
           kind: 'video',
           title: title,

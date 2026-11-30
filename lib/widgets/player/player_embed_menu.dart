@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import '../../services/episode_source_cache.dart';
 import '../../services/native_player.dart';
 import '../../services/playback_fallback.dart';
+import '../../services/player_kernel.dart';
 import '../../services/player_layout_preferences.dart';
 import '../../services/player_menu_preferences.dart';
 import '../../services/player_preferences.dart';
@@ -38,6 +39,8 @@ class PlayerEmbedPageActions {
     required this.onBackgroundPlayChanged,
     this.pipAutoEnter = false,
     this.onPipAutoEnterChanged,
+    this.kernel,
+    this.onKernelChanged,
     required this.mutedDefault,
     required this.onMutedDefaultChanged,
     required this.adBlockEnabled,
@@ -92,6 +95,12 @@ class PlayerEmbedPageActions {
   /// 这项能力，菜单不摆这一行（与其它可选项同一口径）。
   final bool pipAutoEnter;
   final ValueChanged<bool>? onPipAutoEnterChanged;
+
+  /// 播放器内核选择（多内核批）。回调为空 = 当前形态不摆这一行
+  /// （内嵌面恒走 EXO、不摆；只有全屏播放页摆）。切换只改偏好，
+  /// 下次打开视频时生效，不打断正在播的这一集。
+  final PlaybackKernel? kernel;
+  final ValueChanged<PlaybackKernel>? onKernelChanged;
   final bool mutedDefault;
   final ValueChanged<bool> onMutedDefaultChanged;
   final bool adBlockEnabled;
@@ -315,6 +324,7 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
   late bool _mirrorV = widget.mirrorV;
   late bool _backgroundPlay = widget.pageActions.backgroundPlay;
   late bool _pipAutoEnter = widget.pageActions.pipAutoEnter;
+  late PlaybackKernel? _kernel = widget.pageActions.kernel;
   late bool _mutedDefault = widget.pageActions.mutedDefault;
   late bool _adBlock = widget.pageActions.adBlockEnabled;
   late bool? _danmakuEnabled = widget.danmakuEnabled;
@@ -674,6 +684,14 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
           value: _layoutMode.label,
           onTap: () => _pickLayoutMode(context),
         ),
+        if (_actions.onKernelChanged != null && _kernel != null)
+          _navRow(
+            key: const ValueKey('embed-menu-kernel'),
+            icon: Icons.memory_outlined,
+            label: '播放器内核',
+            value: _kernel!.label,
+            onTap: () => _pickKernel(context),
+          ),
         if (_actions.onOpenListenMode != null)
           _navRow(
             key: const ValueKey('embed-menu-listen'),
@@ -790,6 +808,21 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
     if (picked == null) return;
     setState(() => _layoutMode = picked);
     _actions.onLayoutModeChanged(picked);
+  }
+
+  Future<void> _pickKernel(BuildContext context) async {
+    final picked = await showEmbedRadioSheet<PlaybackKernel>(
+      context,
+      title: '播放器内核（下次打开视频时生效）',
+      options: [
+        for (final kernel in PlaybackKernel.values)
+          (kernel, kernel.label, kernel.description),
+      ],
+      current: _kernel ?? PlaybackKernel.exo,
+    );
+    if (picked == null) return;
+    setState(() => _kernel = picked);
+    _actions.onKernelChanged!(picked);
   }
 
   Widget _section(String title) => Padding(

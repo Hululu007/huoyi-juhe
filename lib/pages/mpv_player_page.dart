@@ -1,0 +1,906 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart' as mk;
+import 'package:media_kit_video/media_kit_video.dart' as mkv;
+
+import '../models/media_item.dart';
+import '../services/api_client.dart';
+import '../services/app_log.dart';
+import '../services/drama_download_store.dart';
+import '../services/episode_source_cache.dart';
+import '../services/library_store.dart';
+import '../services/loopback_preheat.dart';
+import '../services/mpv_subtitle_delivery.dart';
+import '../services/playback_resume.dart';
+import '../services/player_history.dart';
+import '../services/player_kernel.dart';
+import '../services/player_preferences.dart';
+import '../services/player_tracks.dart';
+
+/// MPV 内核的全屏播放页（多内核批）：经 [KernelPlayerPage] 在
+/// 用户选了 MPV 内核时构建，与 EXO 的 PlayerPage 并列。
+///
+/// 与 PlayerPage 对齐的契约（逐项同口径，不另起一套）：
+/// - 取源：同一个 EpisodeSourceCache loader（contentLoader 优先、
+///   缺省 ApiClient.content）＋离线下载优先；只是不做 EXO 的
+///   .sub→SRT 转换，字幕走 prepareMpvSubtitles 原样递交。
+/// - 记忆播放：同一个 PlayerHistory 条目形状、同一套
+///   PlaybackResume 位置判定；保存时机同为暂停／切集／完播／退出
+///   ＋5 秒心跳。
+/// - 回环预热：起播前同样过 LoopbackPreheat.ensureForUrl。
+/// - 自动连播：完播后按 PlayerPreferences 的自动连播偏好进下一集。
+///
+/// 本页不承载的 EXO 页能力（弹幕／热评／跳片头片尾／画中画／
+/// 悬浮窗／预热下一集等）见本批报告能力差表；遇到 MPV 播不了
+/// 的内容（加密离线文件、内核起不来、开流失败）一律给中文原因
+/// ＋「切回 EXO」入口，经 [onFallbackToExo] 由门面以全量参数
+/// 重建 PlayerPage，不丢 contentLoader 等注入。
+class MpvPlayerPage extends StatefulWidget {
+  const MpvPlayerPage({
+    super.key,
+    required this.bookId,
+    this.kind = 'video',
+    required this.title,
+    this.cover = '',
+    required this.eps,
+    required this.startIndex,
+    this.startPosition,
+    this.contentLoader,
+    this.historyStore,
+    this.store,
+    this.shortSeries = false,
+    required this.onFallbackToExo,
+  });
+
+  final String bookId;
+  final String kind;
+  final String title;
+  final String cover;
+  final List<Chapter> eps;
+  final int startIndex;
+  final Duration? startPosition;
+  final Future<Map<String, dynamic>> Function(Chapter)? contentLoader;
+  final ReaderStore? historyStore;
+  final DramaDownloadStore? store;
+  final bool shortSeries;
+
+  /// 切回 EXO：参数为当前集下标与当前播放位置，门面据此以全量
+  /// 原始参数重建 PlayerPage 替换本页。
+  final void Function(int episodeIndex, Duration? position) onFallbackToExo;
+
+  @override
+  State<MpvPlayerPage> createState() => _MpvPlayerPageState();
+}
+
+class _MpvPlayerPageState extends State<MpvPlayerPage>
+    with WidgetsBindingObserver {
+  late final EpisodeSourceCache _sources;
+  late final PlayerHistory _history;
+  DramaDownloadStore get _downloadStore =>
+      widget.store ?? HiveDramaDownloadStore.instance;
+
+  mk.Player? _player;
+  mkv.VideoController? _controller;
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+  Timer? _progressTimer;
+  Timer? _hideTimer;
+
+  late int _index;
+  bool _loading = true;
+  bool _playing = false;
+  bool _buffering = true;
+  bool _started = false;
+  bool _completed = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  String? _errorText;
+  bool _errorSuggestsExo = false;
+  List<ExternalSubtitle> _externalSubs = const [];
+  bool _defaultSubApplied = false;
+  String _subtitleLabel = '关闭';
+  double _rate = 1.0;
+  bool _controlsVisible = true;
+  Map<String, dynamic>? _saved;
+  double _watchedSeconds = 0;
+  DateTime? _lastProgressTick;
+  int _loadGeneration = 0;
+  bool _disposed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.eps.isEmpty
+        ? 0
+        : widget.startIndex.clamp(0, widget.eps.length - 1);
+    _sources = EpisodeSourceCache(
+      loader: (episode) async => EpisodeSource.fromResponse(
+        await (widget.contentLoader?.call(episode) ??
+            ApiClient.instance.content(
+              episode.itemId,
+              tab: '短剧',
+              mode: 'stream',
+            )),
+      ),
+    );
+    _history = PlayerHistory(widget.historyStore ?? LibraryStore.instance);
+    WidgetsBinding.instance.addObserver(this);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      _onProgressTick();
+    });
+    unawaited(_bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    try {
+      _saved = await _history.load(widget.bookId);
+    } catch (_) {
+      // 本机历史读不到不挡起播（与 PlayerPage 同口径）。
+      _saved = null;
+    }
+    if (_disposed) return;
+    if (widget.eps.isEmpty) {
+      setState(() {
+        _loading = false;
+        _errorText = '没有可播放的集数';
+      });
+      return;
+    }
+    await _loadEpisode(_index);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // MPV 页本批不做后台播放：切后台即暂停（EXO 页的悬浮窗／
+    // 后台播放能力不随内核切换带过来，见报告能力差表）。
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      unawaited(_player?.pause());
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _loadGeneration++;
+    unawaited(_persistProgress());
+    _progressTimer?.cancel();
+    _hideTimer?.cancel();
+    for (final sub in _subscriptions) {
+      unawaited(sub.cancel());
+    }
+    WidgetsBinding.instance.removeObserver(this);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    final player = _player;
+    _player = null;
+    if (player != null) unawaited(player.dispose());
+    super.dispose();
+  }
+
+  // ── 取源与起播 ─────────────────────────────────────────────
+
+  Future<EpisodeSource?> _offlineSource(Chapter episode) async {
+    final store = _downloadStore;
+    if (!store.isReady) return null;
+    try {
+      final cached = await store.episode(episode.itemId);
+      if (cached == null) return null;
+      if (!File(cached.filePath).existsSync()) return null;
+      return cached.toSource();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadEpisode(int index) async {
+    if (index < 0 || index >= widget.eps.length) return;
+    final generation = ++_loadGeneration;
+    await _persistProgress();
+    if (_disposed || generation != _loadGeneration) return;
+    setState(() {
+      _index = index;
+      _loading = true;
+      _buffering = true;
+      _started = false;
+      _completed = false;
+      _errorText = null;
+      _errorSuggestsExo = false;
+      _position = Duration.zero;
+      _duration = Duration.zero;
+      _externalSubs = const [];
+      _defaultSubApplied = false;
+      _subtitleLabel = '关闭';
+    });
+    final episode = widget.eps[index];
+    try {
+      final offline = await _offlineSource(episode);
+      final source = offline ?? await _sources.request(episode).future;
+      if (_disposed || generation != _loadGeneration) return;
+      if (offline != null && source.keyHex.isNotEmpty) {
+        // 离线缓存是加密字节，解密在 EXO 宿主里，libmpv 读不了。
+        setState(() {
+          _loading = false;
+          _errorText = '这集是加密保存的离线文件，MPV 内核暂时解不了，请切回 EXO 播放';
+          _errorSuggestsExo = true;
+        });
+        return;
+      }
+      await LoopbackPreheat.instance.ensureForUrl(source.url);
+      final subs = await prepareMpvSubtitles(source);
+      if (_disposed || generation != _loadGeneration) return;
+      final player = await _ensurePlayer();
+      if (player == null) return; // _ensurePlayer 已置错误态
+      final start = _resumeStartFor(index);
+      await player.open(
+        mk.Media(source.url, httpHeaders: source.headers, start: start),
+        play: true,
+      );
+      if (_disposed || generation != _loadGeneration) return;
+      try {
+        _rate = await PlayerPreferences.loadPlaybackRate();
+        await player.setRate(_rate);
+      } catch (_) {
+        // 倍速套不上不挡播放。
+      }
+      setState(() {
+        _externalSubs = subs;
+        _loading = false;
+      });
+      _pokeControls();
+    } catch (error, stack) {
+      AppLog.w('mpv', 'MPV 起播失败', error: error, stack: stack);
+      if (_disposed || generation != _loadGeneration) return;
+      setState(() {
+        _loading = false;
+        _errorText = '视频加载失败，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';
+        _errorSuggestsExo = true;
+      });
+    }
+  }
+
+  /// 续播起点：显式入口位置只对入页那一集生效；其余按统一判定
+  /// （集对上才套位置、看完不续）读本机历史——与内嵌播放同一套
+  /// PlaybackResume.resumePositionForEpisode。
+  Duration? _resumeStartFor(int index) {
+    if (index == widget.startIndex && widget.startPosition != null) {
+      return widget.startPosition;
+    }
+    return PlaybackResume.resumePositionForEpisode(
+      saved: _saved,
+      episodes: widget.eps,
+      episodeIndex: index,
+    );
+  }
+
+  Future<mk.Player?> _ensurePlayer() async {
+    if (_player != null) return _player;
+    try {
+      mk.MediaKit.ensureInitialized();
+      final player = mk.Player(
+        configuration: const mk.PlayerConfiguration(
+          title: 'fanren-mpv',
+          logLevel: mk.MPVLogLevel.error,
+        ),
+      );
+      await player.setPlaylistMode(mk.PlaylistMode.none);
+      _controller = mkv.VideoController(player);
+      _player = player;
+      _wirePlayer(player);
+      return player;
+    } catch (error, stack) {
+      AppLog.w('mpv', 'MPV 内核启动失败', error: error, stack: stack);
+      if (!_disposed) {
+        setState(() {
+          _loading = false;
+          _errorText = 'MPV 内核启动失败，这台设备可能缺少所需组件，请切回 EXO 播放';
+          _errorSuggestsExo = true;
+        });
+      }
+      return null;
+    }
+  }
+
+  void _wirePlayer(mk.Player player) {
+    _subscriptions.addAll([
+      player.stream.playing.listen((playing) {
+        if (_disposed) return;
+        setState(() => _playing = playing);
+      }),
+      player.stream.buffering.listen((buffering) {
+        if (_disposed) return;
+        setState(() => _buffering = buffering);
+      }),
+      player.stream.position.listen((position) {
+        if (_disposed) return;
+        if (position.inSeconds != _position.inSeconds) {
+          setState(() => _position = position);
+        }
+        if (!_started && position > Duration.zero) {
+          setState(() => _started = true);
+        }
+      }),
+      player.stream.duration.listen((duration) {
+        if (_disposed) return;
+        if (duration != _duration) setState(() => _duration = duration);
+        if (!_started && duration > Duration.zero) {
+          setState(() => _started = true);
+        }
+        _applyDefaultSubtitleOnce();
+      }),
+      player.stream.completed.listen((completed) {
+        if (_disposed || !completed) return;
+        unawaited(_onCompleted());
+      }),
+      player.stream.error.listen((error) {
+        if (_disposed || error.isEmpty) return;
+        AppLog.w('mpv', 'MPV 播放错误：$error');
+        if (_errorText != null) return;
+        setState(() {
+          _errorText = '播放中断了，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';
+          _errorSuggestsExo = true;
+        });
+      }),
+    ]);
+  }
+
+  void _applyDefaultSubtitleOnce() {
+    if (_defaultSubApplied || _externalSubs.isEmpty) return;
+    _defaultSubApplied = true;
+    final picked = pickDefaultExternalSubtitle(_externalSubs);
+    if (picked != null) unawaited(_selectExternalSubtitle(picked));
+  }
+
+  Future<void> _selectExternalSubtitle(ExternalSubtitle sub) async {
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.setSubtitleTrack(
+        mk.SubtitleTrack.uri(sub.url, title: sub.label, language: sub.lang),
+      );
+      if (!_disposed) setState(() => _subtitleLabel = sub.label);
+    } catch (_) {
+      // 字幕挂不上不挡播放。
+    }
+  }
+
+  // ── 进度落盘（与 PlayerPage 同条目形状） ──────────────────
+
+  void _onProgressTick() {
+    final now = DateTime.now();
+    final last = _lastProgressTick;
+    _lastProgressTick = now;
+    if (last != null && _playing && !_buffering && _started) {
+      final elapsed = now.difference(last).inMilliseconds / 1000.0;
+      if (elapsed > 0 && elapsed <= 6) _watchedSeconds += elapsed;
+    }
+    unawaited(_persistProgress());
+  }
+
+  Future<void> _persistProgress() async {
+    if (!_started || _index < 0 || _index >= widget.eps.length) return;
+    final durationMs = _duration > Duration.zero
+        ? _duration.inMilliseconds
+        : 0;
+    final rawPositionMs = _position.inMilliseconds;
+    final positionMs = durationMs > 0
+        ? rawPositionMs.clamp(0, durationMs)
+        : (rawPositionMs < 0 ? 0 : rawPositionMs);
+    final entry = <String, dynamic>{
+      'id': widget.bookId,
+      'kind': widget.kind,
+      'title': widget.title,
+      'bookId': widget.bookId,
+      'seriesId': widget.bookId,
+      'episodeId': widget.eps[_index].itemId,
+      'chapterId': widget.eps[_index].itemId,
+      'episode': _index,
+      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      'position': positionMs / 1000,
+      'duration': durationMs / 1000,
+      'maxScroll': durationMs / 1000,
+      'cover': widget.cover,
+      'time': DateTime.now().millisecondsSinceEpoch,
+    };
+    _saved = entry;
+    final seconds = _watchedSeconds;
+    _watchedSeconds = 0;
+    try {
+      await _history.save(entry, watchedSeconds: seconds);
+    } catch (_) {
+      // 落盘失败不挡播放（与 PlayerHistory 调用方同口径）。
+    }
+  }
+
+  Future<void> _onCompleted() async {
+    // 先按完播落盘：位置＝时长，统一判定下次打开从头播。
+    _position = _duration;
+    await _persistProgress();
+    if (_disposed) return;
+    var autoAdvance = false;
+    try {
+      autoAdvance = await PlayerPreferences.loadAutoAdvance();
+    } catch (_) {}
+    if (_disposed) return;
+    if (autoAdvance && _index + 1 < widget.eps.length) {
+      await _loadEpisode(_index + 1);
+    } else {
+      setState(() => _completed = true);
+    }
+  }
+
+  // ── 交互与界面 ─────────────────────────────────────────────
+
+  void _pokeControls() {
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (!_disposed && _playing && _errorText == null) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _toggleControls() {
+    setState(() => _controlsVisible = !_controlsVisible);
+    if (_controlsVisible) _pokeControls();
+  }
+
+  Future<void> _togglePlay() async {
+    final player = _player;
+    if (player == null) return;
+    if (_completed) {
+      await player.seek(Duration.zero);
+      setState(() => _completed = false);
+      await player.play();
+      return;
+    }
+    if (_playing) {
+      await player.pause();
+      unawaited(_persistProgress());
+    } else {
+      await player.play();
+    }
+    _pokeControls();
+  }
+
+  void _switchToExo() {
+    unawaited(_persistProgress());
+    widget.onFallbackToExo(_index, _started ? _position : null);
+  }
+
+  Future<void> _showKernelDialog() async {
+    final selected = await showDialog<PlaybackKernel>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('播放器内核'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final kernel in PlaybackKernel.values)
+              RadioListTile<PlaybackKernel>(
+                value: kernel,
+                groupValue: PlaybackKernel.mpv,
+                title: Text(kernel.label),
+                subtitle: Text(kernel.description),
+                onChanged: (value) => Navigator.of(context).pop(value),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (selected == null || selected == PlaybackKernel.mpv) return;
+    await PlayerPreferences.setKernel(selected);
+    if (!mounted) return;
+    _switchToExo();
+  }
+
+  Future<void> _showSubtitleSheet() async {
+    final player = _player;
+    if (player == null) return;
+    final embedded = player.state.tracks.subtitle
+        .where((track) => track.id != 'no' && track.id != 'auto')
+        .toList();
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('字幕')),
+            ListTile(
+              leading: Icon(
+                _subtitleLabel == '关闭'
+                    ? Icons.check
+                    : Icons.subtitles_off_outlined,
+              ),
+              title: const Text('关闭字幕'),
+              onTap: () async {
+                Navigator.of(context).pop();
+                await player.setSubtitleTrack(mk.SubtitleTrack.no());
+                if (!_disposed) setState(() => _subtitleLabel = '关闭');
+              },
+            ),
+            for (final sub in _externalSubs)
+              ListTile(
+                leading: Icon(
+                  _subtitleLabel == sub.label
+                      ? Icons.check
+                      : Icons.subtitles_outlined,
+                ),
+                title: Text('外挂字幕 · ${sub.label}'),
+                onTap: () async {
+                  Navigator.of(context).pop();
+                  await _selectExternalSubtitle(sub);
+                },
+              ),
+            for (final track in embedded)
+              ListTile(
+                leading: const Icon(Icons.subtitles_outlined),
+                title: Text(
+                  (track.title?.isNotEmpty ?? false)
+                      ? track.title!
+                      : (track.language?.isNotEmpty ?? false)
+                          ? track.language!
+                          : '内嵌字幕 ${track.id}',
+                ),
+                onTap: () async {
+                  Navigator.of(context).pop();
+                  try {
+                    await player.setSubtitleTrack(track);
+                    if (!_disposed) {
+                      setState(
+                        () => _subtitleLabel =
+                            track.title ?? track.language ?? '内嵌字幕',
+                      );
+                    }
+                  } catch (_) {}
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showEpisodeSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: widget.eps.length,
+          itemBuilder: (context, i) {
+            final ep = widget.eps[i];
+            return ListTile(
+              leading: Icon(
+                i == _index ? Icons.play_circle_fill : Icons.play_circle_outline,
+              ),
+              title: Text(
+                ep.title.isNotEmpty ? ep.title : '第 ${i + 1} 集',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onTap: () {
+                Navigator.of(context).pop();
+                if (i != _index) unawaited(_loadEpisode(i));
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _cycleRate() {
+    final rates = PlayerPreferences.playbackRates;
+    final current = rates.indexOf(_rate);
+    final next = rates[(current + 1) % rates.length];
+    setState(() => _rate = next);
+    unawaited(() async {
+      await _player?.setRate(next);
+      await PlayerPreferences.savePlaybackRate(next);
+    }());
+    _pokeControls();
+  }
+
+  String _fmt(Duration d) {
+    final total = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    final mm = m.toString().padLeft(2, '0');
+    final ss = s.toString().padLeft(2, '0');
+    return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final episodeLabel = widget.eps.length > 1 ? '第 ${_index + 1} 集' : '';
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: GestureDetector(
+        onTap: _toggleControls,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_controller != null)
+              mkv.Video(
+                controller: _controller!,
+                controls: null,
+                fit: BoxFit.contain,
+              )
+            else
+              const ColoredBox(color: Colors.black),
+            if ((_loading || _buffering) && _errorText == null)
+              const Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            if (_errorText != null) _buildErrorSurface(),
+            if (_errorText == null && _completed)
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      '已播完',
+                      style: TextStyle(color: Colors.white, fontSize: 16),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () => unawaited(_togglePlay()),
+                      icon: const Icon(Icons.replay),
+                      label: const Text('重新播放'),
+                    ),
+                  ],
+                ),
+              ),
+            if (_controlsVisible && _errorText == null) ...[
+              _buildTopBar(episodeLabel),
+              _buildBottomBar(),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorSurface() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.error_outline,
+              color: Colors.white70,
+              size: 44,
+            ),
+            const SizedBox(height: 14),
+            Text(
+              _errorText!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 15),
+            ),
+            const SizedBox(height: 20),
+            Wrap(
+              spacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  child: const Text('返回'),
+                ),
+                OutlinedButton(
+                  onPressed: () => unawaited(_loadEpisode(_index)),
+                  child: const Text('重试'),
+                ),
+                if (_errorSuggestsExo)
+                  FilledButton(
+                    onPressed: _switchToExo,
+                    child: const Text('切回 EXO 播放'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(String episodeLabel) {
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Colors.black87, Colors.transparent],
+          ),
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back, color: Colors.white),
+                onPressed: () => Navigator.of(context).maybePop(),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (episodeLabel.isNotEmpty)
+                      Text(
+                        episodeLabel,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  'MPV',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomBar() {
+    final maxMs = _duration.inMilliseconds > 0
+        ? _duration.inMilliseconds.toDouble()
+        : 1.0;
+    final valueMs = _position.inMilliseconds
+        .clamp(0, _duration.inMilliseconds)
+        .toDouble();
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: [Colors.black87, Colors.transparent],
+          ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const SizedBox(width: 12),
+                  Text(
+                    _fmt(_position),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: valueMs,
+                      max: maxMs,
+                      onChanged: _duration > Duration.zero
+                          ? (value) {
+                              setState(
+                                () => _position = Duration(
+                                  milliseconds: value.round(),
+                                ),
+                              );
+                            }
+                          : null,
+                      onChangeEnd: _duration > Duration.zero
+                          ? (value) {
+                              unawaited(
+                                _player?.seek(
+                                  Duration(milliseconds: value.round()),
+                                ),
+                              );
+                              _pokeControls();
+                            }
+                          : null,
+                    ),
+                  ),
+                  Text(
+                    _fmt(_duration),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.skip_previous, color: Colors.white),
+                    onPressed: _index > 0
+                        ? () => unawaited(_loadEpisode(_index - 1))
+                        : null,
+                  ),
+                  IconButton(
+                    iconSize: 38,
+                    icon: Icon(
+                      _playing ? Icons.pause_circle : Icons.play_circle,
+                      color: Colors.white,
+                    ),
+                    onPressed: () => unawaited(_togglePlay()),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.skip_next, color: Colors.white),
+                    onPressed: _index + 1 < widget.eps.length
+                        ? () => unawaited(_loadEpisode(_index + 1))
+                        : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.subtitles, color: Colors.white),
+                    onPressed: () => unawaited(_showSubtitleSheet()),
+                  ),
+                  TextButton(
+                    onPressed: _cycleRate,
+                    child: Text(
+                      '${_rate}x',
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert, color: Colors.white),
+                    onSelected: (value) {
+                      if (value == 'kernel') {
+                        unawaited(_showKernelDialog());
+                      } else if (value == 'episodes') {
+                        unawaited(_showEpisodeSheet());
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(value: 'episodes', child: Text('选集')),
+                      PopupMenuItem(value: 'kernel', child: Text('播放器内核')),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

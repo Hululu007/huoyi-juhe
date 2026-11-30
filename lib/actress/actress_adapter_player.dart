@@ -22,7 +22,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/media_item.dart' show Chapter;
-import '../pages/player_page.dart' show PlayerPage;
+import '../pages/kernel_player_page.dart' show KernelPlayerPage;
 import '../services/cultivation.dart' show CultivationCategory;
 import '../services/native_player.dart' show NativePlayer;
 import 'actress_adapter_models.dart'
@@ -76,7 +76,7 @@ Future<T?> pushPlayer<T>(
   // 经本入口的 bookId 链，口径自洽。
   return Navigator.of(context).push<T>(
     MaterialPageRoute<T>(
-      builder: (_) => PlayerPage(
+      builder: (_) => KernelPlayerPage(
         bookId: 'actress:${detail.drama.id}',
         kind: 'video',
         title: detail.drama.title,
