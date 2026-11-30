@@ -388,6 +388,335 @@ class SiteLibrarySqlSplitter {
   }
 }
 
+/// 已解析的站点库 SQL 转储（纯 Dart 直读用）：五张表的行，
+/// 行形态与执行器 query 的返回一致（列名 → 值），供校验与
+/// 服务层组装直接消费。
+class SiteLibraryDumpRows {
+  SiteLibraryDumpRows({
+    required this.meta,
+    required this.manifest,
+    required this.stationRows,
+    required this.codeRows,
+    required this.assetRows,
+  });
+
+  /// schema_meta 的 key → value。
+  final Map<String, String> meta;
+
+  /// manifest 首行（无清单行为 null）。
+  final Map<String, Object?>? manifest;
+
+  /// stations 行（转储原序）。
+  final List<Map<String, Object?>> stationRows;
+
+  /// station_code 行。
+  final List<Map<String, Object?>> codeRows;
+
+  /// station_assets 行。
+  final List<Map<String, Object?>> assetRows;
+}
+
+/// 各表在转储里的列序（与生成器的 CREATE TABLE 钉死；INSERT
+/// 自带列名表时以自带为准）。
+const _dumpTableColumns = <String, List<String>>{
+  'stations': [
+    'site_id',
+    'canon_id',
+    'name',
+    'kind',
+    'zone',
+    'content_type',
+    'is_adult',
+    'sort_order',
+    'home_url',
+    'verify_note',
+    'enabled_default',
+  ],
+  'station_code': [
+    'site_id',
+    'file_name',
+    'code_text',
+    'code_sha256',
+    'ext',
+    'class_name',
+    'jar_asset_id',
+    'code_size',
+  ],
+  'station_assets': [
+    'asset_id',
+    'kind',
+    'file_name',
+    'md5',
+    'sha256',
+    'size_bytes',
+    'fs_ref',
+  ],
+  'manifest': [
+    'id',
+    'library_version',
+    'station_count',
+    'payload_sha256',
+    'signature',
+    'format_version',
+    'core_version',
+  ],
+  'schema_meta': ['key', 'value'],
+};
+
+final _insertHeadPattern = RegExp(
+  r'''^\s*INSERT\s+INTO\s+["`\[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(?:\(([^)]*)\))?\s*VALUES\s*''',
+  caseSensitive: false,
+);
+
+/// 解析一条 INSERT ... VALUES 语句尾部的元组列：从 [start]
+/// （第一个 '(' 处）起逐个读 (...)，字面量只认字符串（'' 转
+/// 义）/NULL/数字——站点库转储由自家生成器产出，形态封闭；
+/// 认不出的字面量抛 FormatException，由调用方按「文件可能
+/// 被改过」拒掉整份。
+List<List<Object?>> _parseSqlValueTuples(String text, int start) {
+  final tuples = <List<Object?>>[];
+  var i = start;
+  while (i < text.length) {
+    final c = text[i];
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',') {
+      i++;
+      continue;
+    }
+    if (c == ';') break;
+    if (c != '(') {
+      throw FormatException('VALUES 元组形态不对（偏移 $i）');
+    }
+    i++;
+    final row = <Object?>[];
+    while (true) {
+      // 跳过元组内空白。
+      while (i < text.length &&
+          (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+        i++;
+      }
+      if (i >= text.length) {
+        throw const FormatException('VALUES 元组未闭合');
+      }
+      final ch = text[i];
+      if (ch == "'") {
+        i++;
+        final buffer = StringBuffer();
+        var closed = false;
+        while (i < text.length) {
+          final sc = text[i];
+          if (sc == "'") {
+            if (i + 1 < text.length && text[i + 1] == "'") {
+              buffer.write("'");
+              i += 2;
+              continue;
+            }
+            closed = true;
+            i++;
+            break;
+          }
+          buffer.write(sc);
+          i++;
+        }
+        if (!closed) {
+          throw const FormatException('VALUES 字符串未闭合');
+        }
+        row.add(buffer.toString());
+      } else if (ch == ')' ) {
+        i++;
+        break;
+      } else if (ch == ',') {
+        i++;
+        continue;
+      } else {
+        // 数字 / NULL / 其他裸字面量：读到分隔符为止。
+        final begin = i;
+        while (i < text.length &&
+            text[i] != ',' &&
+            text[i] != ')') {
+          i++;
+        }
+        final token = text.substring(begin, i).trim();
+        if (token.isEmpty) {
+          throw FormatException('VALUES 出现空字面量（偏移 $begin）');
+        }
+        if (token.toUpperCase() == 'NULL') {
+          row.add(null);
+        } else {
+          final asInt = int.tryParse(token);
+          if (asInt != null) {
+            row.add(asInt);
+          } else {
+            final asDouble = double.tryParse(token);
+            if (asDouble == null) {
+              throw FormatException('VALUES 字面量认不出：$token');
+            }
+            row.add(asDouble);
+          }
+        }
+        continue;
+      }
+      // 字符串读完后跳过空白，吃掉逗号或闭合括号。
+      while (i < text.length &&
+          (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+        i++;
+      }
+      if (i < text.length && text[i] == ',') {
+        i++;
+        continue;
+      }
+      if (i < text.length && text[i] == ')') {
+        i++;
+        break;
+      }
+      throw FormatException('VALUES 元组分隔符不对（偏移 $i）');
+    }
+    tuples.add(row);
+  }
+  return tuples;
+}
+
+/// 纯 Dart 解析站点库 .sql.gz 转储（直读装载用，不经任何
+/// SQL 引擎）：gzip 解压 → 字节切行（[sqlTextLines]，与导入
+/// 链同款，避开运行时分块解码在真机切坏汉字的前科）→ 语句
+/// 切分（[SiteLibrarySqlSplitter]）→ 只收五张表的 INSERT 行
+/// 并按列序组装成行。校验不在这里做（见
+/// [validateSiteLibraryDumpRows]，与导入校验同口径）。
+Future<SiteLibraryDumpRows> parseSiteLibrarySqlDump(
+  Stream<List<int>> gzippedBytes,
+) async {
+  final meta = <String, String>{};
+  Map<String, Object?>? manifest;
+  final stationRows = <Map<String, Object?>>[];
+  final codeRows = <Map<String, Object?>>[];
+  final assetRows = <Map<String, Object?>>[];
+
+  void handleStatement(String statement) {
+    final match = _insertHeadPattern.firstMatch(statement);
+    if (match == null) return;
+    final table = match.group(1)!.toLowerCase();
+    final schema = _dumpTableColumns[table];
+    if (schema == null) return;
+    var columns = schema;
+    final declared = match.group(2);
+    if (declared != null && declared.trim().isNotEmpty) {
+      columns = [
+        for (final part in declared.split(','))
+          part.trim().replaceAll(RegExp(r'''^["`\[]|["`\]]$'''), ''),
+      ];
+    }
+    final tuples = _parseSqlValueTuples(statement, match.end);
+    for (final tuple in tuples) {
+      if (tuple.length != columns.length) {
+        throw FormatException(
+          'VALUES 列数对不上：$table 写 ${tuple.length} 列、应为 ${columns.length} 列',
+        );
+      }
+      final row = <String, Object?>{
+        for (var i = 0; i < columns.length; i++) columns[i]: tuple[i],
+      };
+      switch (table) {
+        case 'schema_meta':
+          meta['${row['key']}'] = '${row['value']}';
+        case 'manifest':
+          manifest ??= row;
+        case 'stations':
+          stationRows.add(row);
+        case 'station_code':
+          codeRows.add(row);
+        case 'station_assets':
+          assetRows.add(row);
+      }
+    }
+  }
+
+  final splitter = SiteLibrarySqlSplitter();
+  final lines = sqlTextLines(gzippedBytes.transform(gzip.decoder));
+  await for (final line in lines) {
+    for (final statement in splitter.addLine(line)) {
+      handleStatement(statement);
+    }
+  }
+  final tail = splitter.flush();
+  if (tail != null) handleStatement(tail);
+  return SiteLibraryDumpRows(
+    meta: meta,
+    manifest: manifest,
+    stationRows: stationRows,
+    codeRows: codeRows,
+    assetRows: assetRows,
+  );
+}
+
+/// 直读转储的全量校验：与 [SiteLibraryImporter] 的临时库校验
+/// 同口径同判据（format → 站数对平 → 每行代码哈希实算 →
+/// payload 重算 → HMAC 验签），不合格抛带中文原因的
+/// StateError。版本字段不设门（2026-11-28 令），只是签名
+/// payload 的材料。
+({String version, int count}) validateSiteLibraryDumpRows(
+  SiteLibraryDumpRows dump,
+) {
+  if (dump.meta['format'] != 'site_library') {
+    throw StateError('不是站点库（format 不对）');
+  }
+  final manifest = dump.manifest;
+  if (manifest == null) {
+    throw StateError('站点库缺清单行（manifest），已拒绝');
+  }
+  final version = '${manifest['library_version'] ?? ''}';
+  final declaredCount = (manifest['station_count'] as num?)?.toInt() ?? -1;
+  if (declaredCount != dump.stationRows.length) {
+    throw StateError(
+      '站数对不上：清单写 $declaredCount、实际 ${dump.stationRows.length}，已拒绝',
+    );
+  }
+  final metaCount = int.tryParse(dump.meta['station_count'] ?? '');
+  if (metaCount != null && metaCount != dump.stationRows.length) {
+    throw StateError('站数对不上：库信息与实际不一致，已拒绝');
+  }
+  for (final row in dump.codeRows) {
+    final codeText = row['code_text'];
+    if (codeText == null) continue;
+    final actual = sha256.convert(utf8.encode('$codeText')).toString();
+    if (actual != '${row['code_sha256']}') {
+      throw StateError('代码哈希对不上：${row['site_id']}，已拒绝整库');
+    }
+  }
+  final payload = computeSiteLibraryPayloadSha256(
+    stations: [
+      for (final row in dump.stationRows)
+        (
+          siteId: '${row['site_id']}',
+          kind: '${row['kind']}',
+          name: '${row['name']}',
+        ),
+    ],
+    codes: [
+      for (final row in dump.codeRows)
+        (siteId: '${row['site_id']}', codeSha256: '${row['code_sha256']}'),
+    ],
+    assets: [
+      for (final row in dump.assetRows)
+        (assetId: '${row['asset_id']}', md5: '${row['md5']}'),
+    ],
+    manifest: (
+      formatVersion: '${manifest['format_version'] ?? ''}',
+      coreVersion: '${manifest['core_version'] ?? ''}',
+      libraryVersion: version,
+    ),
+  );
+  if (payload != '${manifest['payload_sha256']}') {
+    throw StateError('整库内容哈希对不上，已拒绝（文件可能被改过）');
+  }
+  final signature = manifest['signature'];
+  if (signature == null || '$signature'.isEmpty) {
+    throw StateError('站点库没有签名，已拒绝');
+  }
+  if ('$signature' != computeSiteLibrarySignature(payload)) {
+    throw StateError('站点库签名不对，已拒绝');
+  }
+  return (version: version, count: dump.stationRows.length);
+}
+
 /// 站点库 SQL 执行器抽象：生产用 sqflite，测试用假实现。
 abstract class SiteLibrarySqlExecutor {
   Future<void> execute(String sql);
@@ -839,6 +1168,14 @@ class SiteLibraryService {
 
   var _imported = false;
   var _bundledLoad = false;
+
+  /// 直读态标记：本会话的站点是靠包内资产纯 Dart 直读装出
+  /// 的（盘上 .db 缺失或 sqflite 装库链在该设备走不通时）。
+  /// 为真且已有站时，非强制 load() 不许把直读成果冲回名单
+  /// 态（syncSqlSites、registry.load 都会顺手调 load()）；
+  /// 盘上库真能读时（导入成功后的强制刷新）以盘上库为准、
+  /// 清此标记。
+  var _directBundledMode = false;
   String? _libraryVersion;
   var _stations = <SiteLibraryStation>[];
   var _libraryFileSizeBytes = 0;
@@ -932,6 +1269,15 @@ class SiteLibraryService {
   /// stations、把 code_text 按哈希落盘、组装 LiveSources.sqlSources；
   /// 不存在则 imported=false、sqlSources 清空（名单态）。
   Future<void> load({bool force = false}) async {
+    // 直读态守卫（2026-11-30 内置站可打开治本）：本会话已靠
+    // 包内资产直读装出站点时，非强制 load 直接保留现状——
+    // 否则 syncSqlSites/登记表 load 顺手的一程 load() 会因
+    // 盘上 .db 缺失/读不出把直读成果整表冲回名单态，弹窗显
+    // 示回来了、登记行又没了，站还是打不开。force（导入成
+    // 功后的刷新）不走守卫，盘上库读成即清直读态。
+    if (!force && _directBundledMode && _imported && _stations.isNotEmpty) {
+      return;
+    }
     final dir = await _libraryDir();
     final dbFile = File('${dir.path}/site_library.db');
     if (!await dbFile.exists()) {
@@ -1028,6 +1374,7 @@ class SiteLibraryService {
       }
       _stations = stations;
       _imported = true;
+      _directBundledMode = false;
       _loadFailedWithLibraryOnDisk = false;
       _loadRejectionReason = null;
       _libraryVersion = version;
@@ -1218,8 +1565,10 @@ class SiteLibraryService {
   /// 押在首启静默装库成败上（2026-11-29 考古定案＋用户「内
   /// 置站零数据库依赖」令）。只有名单级字段：jar 行的资产 id
   /// 与类名靠 siteId 形态（jar:<资产>:<类名>）推导，代码路径
-  /// 与 ext 为空——兜底行只供显示组表，站点真正打开仍需装库
-  /// 落盘后的登记行（装库每程都在重试，装成自动转正）。
+  /// 与 ext 为空——这一层兜底行只供显示组表；站点「打开」由
+  /// 直读装载（[_loadBundledDirect]，解 .sql.gz 全量校验后
+  /// 落盘代码文件、建真登记行）保证（2026-11-30 治本），本
+  /// 兜底只在直读也失败时作最后的显示保底。
   Future<List<SiteLibraryStation>> bundledRosterStations() async {
     final cached = _rosterStationsCache;
     if (cached != null) return cached;
@@ -1275,6 +1624,95 @@ class SiteLibraryService {
   /// 不是版本号——版本概念已按 2026-11-28 令取消）。
   static const _bundledAssetStampKey = 'site_library_bundled_asset_sha256_v1';
 
+  /// 直读戳的 prefs 键：本机已靠纯 Dart 直读装成过打包库时
+  /// 存资产 sha256。此后冷启 ensure 先走直读快路，不再每程
+  /// 先撞一遍已证实走不通的 sqflite 装库链（慢且必败）；直
+  /// 读失败即清戳、回落全链重试。
+  static const _bundledDirectStampKey =
+      'site_library_bundled_direct_sha256_v1';
+
+  /// 包内资产直读装载（2026-11-30 内置站可打开治本）：不经
+  /// sqflite、不依赖盘上 site_library.db——直接解包内
+  /// .sql.gz（[parseSiteLibrarySqlDump]，纯 Dart），按导入
+  /// 同口径全量校验（站数/代码哈希/payload/验签，
+  /// [validateSiteLibraryDumpRows]），再走与 load() 同一条
+  /// [_materializeStation] 把代码文件落盘、组装直播源。
+  /// 装成后服务状态与盘上库装载无区别（imported/站表/直播
+  /// 源/ bundled 标记齐全），登记对账照常建真行——内置站自
+  /// 此「显示＋打开」都不再押在那程静默装库上。
+  ///
+  /// 失败不吞：留痕（应用日志＋定点日志＋失败记录，中文原
+  /// 因）后返回 false，调用方（ensure 链）按未装上收尾，管
+  /// 理页失败卡与弹窗空态能直接展示原因。
+  Future<bool> _loadBundledDirect() async {
+    try {
+      final data = await _assetBytesLoader(bundledSiteLibraryAssetPath);
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      if (bytes.isEmpty) return false;
+      final dump = await parseSiteLibrarySqlDump(Stream.value(bytes));
+      final validated = validateSiteLibraryDumpRows(dump);
+      final dir = await _libraryDir();
+      await dir.create(recursive: true);
+      final codeBySite = {
+        for (final row in dump.codeRows) '${row['site_id']}': row,
+      };
+      // 与 load() 的 SELECT 排序同口径（sort_order, name）。
+      final sortedRows = [...dump.stationRows]..sort((a, b) {
+        final bySort = ((a['sort_order'] as num?)?.toInt() ?? 0)
+            .compareTo((b['sort_order'] as num?)?.toInt() ?? 0);
+        if (bySort != 0) return bySort;
+        return '${a['name'] ?? ''}'.compareTo('${b['name'] ?? ''}');
+      });
+      final stations = <SiteLibraryStation>[];
+      for (final row in sortedRows) {
+        stations.add(
+          await _materializeStation(dir, row, codeBySite['${row['site_id']}']),
+        );
+      }
+      _stations = stations;
+      _imported = true;
+      _bundledLoad = true;
+      _directBundledMode = true;
+      _libraryVersion = validated.version;
+      _libraryFileSizeBytes = bytes.length;
+      _loadFailedWithLibraryOnDisk = false;
+      _loadRejectionReason = null;
+      _stamp = null;
+      await _assembleLiveSources();
+      unawaited(
+        ImportFailureStore.clearIfScope(
+          ImportFailureStore.scopeBundledLoad,
+        ),
+      );
+      AppLog.i('site-library', '打包站点库直读装载完成（${stations.length} 站）');
+      return true;
+    } catch (error, stack) {
+      AppLog.w(
+        'site-library',
+        '打包站点库直读装载失败',
+        error: error,
+        stack: stack,
+      );
+      unawaited(
+        ImportDebugLog.record(
+          stage: '打包站点库直读装载',
+          error: error,
+          stack: stack,
+        ),
+      );
+      unawaited(
+        ImportFailureStore.record(
+          scopeZh: ImportFailureStore.scopeBundledLoad,
+          reasonZh: '内置站点直读装载失败：${importFailureZh(error)}',
+        ),
+      );
+      return false;
+    }
+  }
+
   /// 首启静默装载打包站点库（2026-11-28 取消激活令）：读包内
   /// 资产，以资产内容 sha256 为戳——戳与当前资产一致且正式库
   /// 文件在，只 load() 读回（其内部另有文件戳缓存）；否则把
@@ -1303,6 +1741,13 @@ class SiteLibraryService {
       if (bytes.isEmpty) return;
       final assetSha = sha256.convert(bytes).toString();
       final prefs = await _prefsProvider();
+      // 直读快路：本机此前已靠直读装成（装库链在该设备走不
+      // 通），后续冷启直接直读，不再每程先把必败的 sqflite
+      // 装库链撞一遍；直读这次失败就清戳、回落下面全链重试。
+      if (prefs.getString(_bundledDirectStampKey) == assetSha) {
+        if (await _loadBundledDirect()) return;
+        await prefs.remove(_bundledDirectStampKey);
+      }
       final stamp = prefs.getString(_bundledAssetStampKey);
       final dir = await _libraryDir();
       final dbFile = File('${dir.path}/site_library.db');
@@ -1370,6 +1815,16 @@ class SiteLibraryService {
         try {
           await tmp.delete();
         } catch (_) {}
+      }
+      // 装库链没装成（sqflite 回放/读盘在该设备走不通）→ 纯
+      // Dart 直读兜底（2026-11-30 治本）：同一份包内资产、
+      // 同口径校验，只是绕开 SQL 引擎与盘上 .db。装成即落
+      // 直读戳，后续冷启走上面的直读快路。
+      if (!_imported || _stations.isEmpty) {
+        if (await _loadBundledDirect()) {
+          await prefs.setString(_bundledDirectStampKey, assetSha);
+          return;
+        }
       }
     } catch (error, stack) {
       // fail-soft：打包站点装不上不挡启动，名单态照常可用。
@@ -1499,6 +1954,7 @@ class SiteLibraryService {
     } catch (_) {}
     _resetState();
     _bundledLoad = false;
+    _directBundledMode = false;
     LiveSources.sqlSources = [];
   }
 

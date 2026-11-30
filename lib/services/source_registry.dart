@@ -459,8 +459,11 @@ class SourceRegistry {
   /// （仅内存拼表，不进登记表、不落盘）——内置站显示不再押
   /// 在装库成败上（2026-11-29 考古定案＋用户「内置站零数据
   /// 库依赖」令）。兜底行与登记行同 id 时以登记行为准。站点
-  /// 真正打开仍走登记行（代码文件靠装库落盘）：装库每程都
-  /// 在重试，装成后 sql 行回来、本兜底自动失效。
+  /// 真正打开走登记行：装库链之外还有资产直读装载
+  /// （SiteLibraryService 的纯 Dart 直读，2026-11-30 治本）
+  /// 产出带落盘代码文件的真登记行；本兜底只在直读也失败时
+  /// 作显示保底（那种行点开仍可能无客户端，失败原因会上
+  /// 屏，不再无声）。
   Future<List<SourceEntry>> customWithBundledRosterFallback() async {
     final base = custom;
     if (base.any((entry) => entry.extra['sqlManaged'] == true)) {
