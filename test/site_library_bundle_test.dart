@@ -606,17 +606,6 @@ void main() {
       if (root.existsSync()) root.deleteSync(recursive: true);
     });
 
-    /// 0 站单段库的合法 payload（空集＋清单行）。
-    String emptyPayload() => computeSiteLibraryPayloadSha256(
-      stations: const [],
-      codes: const [],
-      assets: const [],
-      manifest: (
-        formatVersion: '1',
-        coreVersion: '2026.11.27',
-        libraryVersion: '20261127',
-      ),
-    );
 
     test('合并文件经分段导入器：逐段结果回来、站点段报已随改版移除', () async {
       final fixture = _BundleFixture();
@@ -667,35 +656,4 @@ void main() {
       );
     });
   });
-}
-
-/// 单段（旧格式）假执行器：schema_meta/manifest/三表按夹具回。
-class _LegacyFakeExecutor implements SiteLibrarySqlExecutor {
-  _LegacyFakeExecutor({required this.meta, required this.manifestRow});
-
-  final Map<String, String> meta;
-  final Map<String, Object?> manifestRow;
-
-  @override
-  Future<void> execute(String sql) async {}
-
-  @override
-  Future<void> executeBatch(List<String> statements) async {}
-
-  @override
-  Future<List<Map<String, Object?>>> query(String sql) async {
-    if (sql.contains('FROM schema_meta')) {
-      return [
-        for (final e in meta.entries) {'key': e.key, 'value': e.value},
-      ];
-    }
-    if (sql.contains('FROM manifest')) return [manifestRow];
-    if (sql.contains('FROM stations')) return [];
-    if (sql.contains('FROM station_code')) return [];
-    if (sql.contains('FROM station_assets')) return [];
-    return [];
-  }
-
-  @override
-  Future<void> close() async {}
 }
