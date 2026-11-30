@@ -3,8 +3,9 @@
 //
 // 修仙版没有 Go 核，等价物是 SourceRegistry + DramaSiteContentClient
 //（py / jar / 核心三路客户端，见 services/drama_site_content.dart）。
-// 本文件只实现女优库实际调的 7 个方法，其余魔蚁仓储方法（红果账号、
-// 榜单、下载、解析接口等）女优库没用到，未搬。
+// 本文件只实现女优库实际调的方法（整搬后补 searchProgress 与
+// actressPan115Gateway 两口，见各处注释），其余魔蚁仓储方法
+// （红果账号、榜单、下载、解析接口等）女优库没用到，未搬。
 //
 // 关键语义（与魔蚁 v42 一致）：
 // - catalog / categories / detail / searchAcross：委托给注册表现取的
@@ -30,6 +31,13 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../cloud_drive/cloud_115_offline.dart'
+    show Pan115OfflineTask, pan115FileForCode;
+import '../cloud_drive/cloud_drive_factory.dart' show CloudDriveFactory;
+import '../cloud_drive/cloud_drive_types.dart' show CloudDriveFile;
+import '../cloud_drive/cloud_providers.dart' show CloudDirectLink;
 import '../services/drama_playback.dart' show DramaPlaySource;
 import '../services/drama_site_content.dart'
     show
@@ -48,6 +56,13 @@ import 'actress_adapter_models.dart'
         DramaDetail,
         Episode,
         PlaybackPlan;
+
+/// 火蚁 core_bridge 与 models 同文件，搬运文件里有一批只 import
+/// 本文件却用 [AppFailure] 的（如 actress_online_sources /
+/// actress_online_view）；凡人适配层把 AppFailure 放在
+/// actress_adapter_models.dart，这里转出口一份，免得逐个改
+/// 它们的 import（与 models 直接 import 的是同一声明，不冲突）。
+export 'actress_adapter_models.dart' show AppFailure;
 
 /// 魔蚁 AppRepository 在女优库里的实际用量（抽象口径）。
 abstract class AppRepository {
@@ -87,6 +102,23 @@ abstract class AppRepository {
       onSite(entry.key, entry.value);
     }
   }
+
+  /// 单站搜索增量口（火蚁 AppRepository 同名同签名）：默认回
+  /// 空页兜底（无单站搜索通道的实现用），真实现见
+  /// [XiuxianAppRepository.searchProgress]。女优库 py 线路探活
+  /// （actress_py_lines）按番号一站一词调用它走蜘蛛
+  /// searchContent。
+  Future<CatalogPage> searchProgress(String source, String query) async =>
+      CatalogPage(const []);
+
+  /// 演员库 115 网关：只有生产仓库有（凡人实现见
+  /// [XiuxianAppRepository.actressPan115Gateway]）；测试假仓库
+  /// 回 null，115 区/竞速 115 路不出现，其余行为不变（火蚁
+  /// actressPan115GatewayOf 同口径）。消费点在
+  /// actress_online_detail.dart 的 actressPan115GatewayOf——
+  /// 它现仍按火蚁 NativeRepository 具体类判定，切片 3 改走
+  /// 本抽象口后即生效。
+  Pan115Gateway? actressPan115Gateway() => null;
 
   Future<String> cover(Drama drama, {bool force = false});
 
@@ -193,6 +225,51 @@ class XiuxianAppRepository extends AppRepository {
     }
     return CatalogPage(out);
   }
+
+  /// searchProgress 真实现（照火蚁 NativeRepository 同批口径）：
+  /// 凡人的单站搜索通道就是 [catalog] 带 query（内部走站客户
+  /// 端 search / 蜘蛛 searchContent），按站搜一页即真实现。
+  /// 同 (站, 词) 在途合并成一发、完成后 5 秒内复用结果——
+  /// py 探活是一站一词一次，短缓存只挡重复重打，失败不进
+  /// 缓存、下一轮照常重试。
+  final _searchProgressInflight = <String, Future<CatalogPage>>{};
+  final _searchProgressCache = <String, (DateTime, CatalogPage)>{};
+  static const _searchProgressCacheTtl = Duration(seconds: 5);
+
+  @override
+  Future<CatalogPage> searchProgress(String source, String query) {
+    final key = '$source\u0000$query';
+    final cached = _searchProgressCache[key];
+    if (cached != null &&
+        DateTime.now().difference(cached.$1) < _searchProgressCacheTtl) {
+      return Future.value(cached.$2);
+    }
+    final inflight = _searchProgressInflight[key];
+    if (inflight != null) return inflight;
+    final future = _searchProgressRun(key, source, query);
+    _searchProgressInflight[key] = future;
+    return future;
+  }
+
+  Future<CatalogPage> _searchProgressRun(
+    String key,
+    String source,
+    String query,
+  ) async {
+    try {
+      final page = await catalog(source, query: query);
+      _searchProgressCache[key] = (DateTime.now(), page);
+      return page;
+    } finally {
+      _searchProgressInflight.remove(key);
+    }
+  }
+
+  Pan115Gateway? _actressPan115Gateway;
+
+  @override
+  Pan115Gateway actressPan115Gateway() =>
+      _actressPan115Gateway ??= XiuxianPan115Gateway();
 
   @override
   Future<String> cover(Drama drama, {bool force = false}) async =>
@@ -394,5 +471,129 @@ class XiuxianAppRepository extends AppRepository {
       } catch (_) {}
     }
     return (target: decoded, headers: headers);
+  }
+}
+
+/// 演员库详情页用的 115 网关（火蚁 Pan115Gateway 同签名同
+/// 语义）：登录态/搜文件/取直链/离线提交与任务/本地已提交
+/// 记录。所有方法失败都兜底成安全值（未登录同款处理），
+/// 页面据此决定显隐，绝不抛错挡页。
+///
+/// 凡人侧类型原在火蚁 cloud_115_offline.dart 里随网关一同定
+/// 义；凡人该文件只有 Pan115OfflineClient、没有网关抽象，
+/// 故抽象落本适配层（切片 3 接 actress_magnet_play /
+/// actress_magnet_enrich 的 import 时可从本文件取，或在
+/// cloud_115_offline 侧转出口）。
+abstract class Pan115Gateway {
+  Future<bool> isLoggedIn();
+  Future<CloudDriveFile?> findFileByCode(String code);
+  Future<CloudDirectLink?> directLink(CloudDriveFile file);
+  Future<List<Pan115OfflineTask>> listOfflineTasks();
+  Future<bool> submitOffline(String url);
+  Future<Set<String>> submittedHashes();
+  Future<void> recordSubmitted(String hash);
+}
+
+/// 生产网关：走凡人网盘引擎单例（[CloudDriveFactory]），
+/// 登录态与取链全部复用既有 115 链（引擎 pan115LoggedIn /
+/// searchPan115Files / pan115DirectLink / pan115OfflineClient），
+/// 不另起登录——与火蚁 EnginePan115Gateway 同口径。
+class XiuxianPan115Gateway implements Pan115Gateway {
+  /// 本地已提交记录键（infohash 集合）：与火蚁同键，自动离
+  /// 线去重第一道。
+  static const submittedPrefsKey = 'actress_pan115_submitted_hashes';
+
+  @override
+  Future<bool> isLoggedIn() async {
+    try {
+      return (await CloudDriveFactory.engine()).pan115LoggedIn;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<CloudDriveFile?> findFileByCode(String code) async {
+    try {
+      final files = await (await CloudDriveFactory.engine())
+          .searchPan115Files(code);
+      return pan115FileForCode(files, code);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 直链内存缓存（照火蚁口径：按文件 pickcode 键、TTL
+  /// 10 分钟，取过的链短时内复用、过期重取）。
+  final _linkCache = <String, (CloudDirectLink, DateTime)>{};
+  static const _linkTtl = Duration(minutes: 10);
+
+  @override
+  Future<CloudDirectLink?> directLink(CloudDriveFile file) async {
+    final pickcode = file.extra['pickcode'] ?? '';
+    final key = pickcode.isNotEmpty ? pickcode : file.id;
+    final cached = _linkCache[key];
+    if (cached != null && DateTime.now().difference(cached.$2) < _linkTtl) {
+      return cached.$1;
+    }
+    try {
+      final link = await (await CloudDriveFactory.engine())
+          .pan115DirectLink(file);
+      if (key.isNotEmpty) {
+        _linkCache[key] = (link, DateTime.now());
+      }
+      return link;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<Pan115OfflineTask>> listOfflineTasks() async {
+    try {
+      final client = (await CloudDriveFactory.engine())
+          .pan115OfflineClient();
+      if (client == null) return const [];
+      return await client.listTasks();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<bool> submitOffline(String url) async {
+    try {
+      final client = (await CloudDriveFactory.engine())
+          .pan115OfflineClient();
+      if (client == null) return false;
+      return (await client.submitOffline(url)).ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<Set<String>> submittedHashes() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getStringList(submittedPrefsKey) ?? const []).toSet();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  @override
+  Future<void> recordSubmitted(String hash) async {
+    if (hash.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final current = (prefs.getStringList(submittedPrefsKey) ?? const [])
+          .toSet();
+      if (current.add(hash)) {
+        await prefs.setStringList(submittedPrefsKey, current.toList());
+      }
+    } catch (_) {
+      // 记录失败不挡提交流程（任务列表去重还在）。
+    }
   }
 }

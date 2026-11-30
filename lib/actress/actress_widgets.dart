@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'actress_avatar.dart';
 import 'actress_film_library.dart';
 import 'actress_models.dart';
 import 'actress_adapter_models.dart';
@@ -15,19 +16,27 @@ const _actressPlaceholderGradients = <(Color, Color)>[
 ];
 
 /// 人物头像：圆图；无头像/加载中/加载失败时显示渐变底 + 姓氏大字
-/// （名字首字），不用人物图标。头像 URL 直接走 `Image.network`
-/// （全局代理出口已接管图片请求）。
+/// （名字首字），不用人物图标。加载走共用多地址入口
+/// （[ActressAvatarImage]）：库里地址打不开时按名换 JavDB/
+/// 潮流的同人头像，jdbstatic 的加密图也解得出（旧版直接
+/// Image.network，那批头像必然打不开）。
 class ActressAvatar extends StatelessWidget {
   const ActressAvatar({
     super.key,
     required this.avatarUrl,
     this.name = '',
     this.radius = 24,
+    this.resolver,
+    this.fetchBytes,
   });
 
   final String avatarUrl;
   final String name;
   final double radius;
+
+  /// 测试注入（生产为空走共用单例/默认取数）。
+  final ActressAvatarResolver? resolver;
+  final AvatarRawFetch? fetchBytes;
 
   Widget _placeholder(BuildContext context) {
     final initial = name.isEmpty ? '' : String.fromCharCode(name.runes.first);
@@ -61,16 +70,17 @@ class ActressAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final placeholder = _placeholder(context);
-    if (avatarUrl.isEmpty) return placeholder;
     return ClipOval(
-      child: Image.network(
-        avatarUrl,
+      child: SizedBox(
         width: radius * 2,
         height: radius * 2,
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => placeholder,
-        loadingBuilder: (_, child, progress) =>
-            progress == null ? child : placeholder,
+        child: ActressAvatarImage(
+          name: name,
+          candidates: [avatarUrl],
+          placeholder: placeholder,
+          resolver: resolver,
+          fetchBytes: fetchBytes,
+        ),
       ),
     );
   }

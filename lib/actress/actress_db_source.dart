@@ -40,22 +40,19 @@ import 'actress_mytv_bind.dart';
 /// - **生效必须过结构探针（2026-11-28 取消激活批 C3）**：有
 ///   激活记录＋导入库文件在还不够，作品探针（复用计数探针，
 ///   按文件戳缓存）数得出作品数 >0 才算生效；文件在但探针
-///   不过（残库/空壳/打不开）视为未生效，转探外置兜底。
+///   不过（残库/空壳/打不开）视为未生效（未导入态）。
 ///   legacy 存量补记机制不变，但「文件存在」不再单独决定
 ///   生效。
-/// - 没激活（或已激活但导入库文件没了/探针不过且无兜底）→
-///   生效路径为空，演员库只有未激活空态＋导入引导，全局搜
-///   索的演员库段同样不出（读库层拿不到路径即静默，与「没
-///   库静默」同口径）。
-/// - **外置兜底（2026-11-28 11:18 用户令「导入失败就使用外置
-///   db兜底」）**：未激活（导入失败或尚无可用导入库）时，只要
-///   外置 MYTV/db/女优库.db 存在且结构探针过关（认得出作品表
-///   且作品数 >0，复用计数探针），生效路径自动切到外置库只读
-///   兜底出数据（[ActressDbSourceStatus.fallbackActive]），
-///   缺 schema_meta 版本字段不挡兜底（按存量库处理）；导入
-///   后来成功、导入库被激活后，导入库立即接管、兜底退场。
-///   兜底只是读路径回落，不落任何激活记录、不写外置库一字
-///   （只读红线不变，读库层开库恒 readOnly）。
+/// - 没激活（或已激活但导入库文件没了/探针不过）→ 生效路径
+///   为空，演员库只有未导入空态＋导入引导，全局搜索的演员
+///   库段同样不出（读库层拿不到路径即静默，与「没库静默」
+///   同口径）。
+/// - **只认导入版（2026-11-29 用户令，2026-11-30 整搬批收
+///   口）**：2026-11-28 的「外置 db 兜底直读」就此作废——未
+///   激活时不再把外置 MYTV/db/女优库.db 当生效库只读出数
+///   据。外置 .db 改走挂载库（mounted_library.dart，独立呈
+///   现、只取分类/标题/封面/播放链接），由管理页挂载入口用
+///   MountedLibraryStore.mount 登记，不经本层。
 /// - 存量过渡：升级后首次解析状态时，若导入槽里已有库文件
 ///   且没有激活记录，视为 +2 时代已在用的存量库，自动补一条
 ///   origin=legacy 的激活记录继续可用——版本门只管新导入，
@@ -187,21 +184,21 @@ class ActressDbSourceStatus {
   /// 用户存的选择（存量兼容字段，不再决定生效，见类注释）。
   final ActressDbSlot selection;
 
-  /// 实际生效的槽：已激活时恒为 imported；兜底生效时为
-  /// external；两者都没有时为 external 但 [effectivePath]
-  /// 为空（[isEffective] 两槽都 false）。
+  /// 实际生效的槽：已激活时恒为 imported；未激活时为
+  /// external 但 [effectivePath] 为空（[isEffective] 两槽
+  /// 都 false）——只认导入版，外置槽永不生效。
   final ActressDbSlot effectiveSlot;
 
-  /// 实际生效的库文件路径；已激活 = 导入库，兜底 = 外置库，
-  /// 都没有时为空字符串。
+  /// 实际生效的库文件路径；已激活 = 导入库，未激活时为空
+  /// 字符串（供页面出未导入态＋导入引导）。
   final String effectivePath;
 
-  /// 是否正走外置兜底（与 [fallbackActive] 同义，存量字段名
-  /// 保留兼容）。
+  /// 存量兼容字段：外置兜底已摘除（只认导入版），恒为
+  /// false。
   final bool fellBack;
 
-  /// 外置兜底是否生效（未激活＋外置库在且结构过关）：演员库
-  /// 当前用外置库只读出数据，页面须明示兜底态。
+  /// 存量兼容字段：外置兜底已摘除（只认导入版），恒为
+  /// false；外置 .db 走挂载库独立呈现，不经本层。
   final bool fallbackActive;
 
   final ActressDbSlotInfo external;
@@ -214,7 +211,7 @@ class ActressDbSourceStatus {
   /// 过了结构探针时才带回激活记录，故有记录＋文件在即生效。
   bool get activated => activation != null && imported.exists;
 
-  /// 有没有可用数据（已激活或兜底中）。
+  /// 有没有可用数据（只认已激活的导入库）。
   bool get hasUsableLibrary => activated || fallbackActive;
 
   ActressDbSlotInfo infoOf(ActressDbSlot slot) =>
@@ -426,32 +423,29 @@ class ActressDbSource {
     }
     // 生效判定必须过结构探针（2026-11-28 取消激活批 C3）：
     // 有激活记录、导入库文件在，还得作品探针数得出作品
-    // （>0）才算真生效。旧实现「文件存在即激活」让磁力误
-    // 导留下的残库/空壳把外置兜底永久短路（诊断 §4）；现
-    // 在探针不过 → 视为未生效，落到下面的外置兜底探针。
+    // （>0）才算真生效。探针不过 → 视为未生效（未导入态）。
     var activated = false;
     if (activation != null && importedInfo.exists) {
       activated = await _probeStructure(importedInfo);
     }
-    // 外置兜底：未生效且外置库在、结构探针过关 → 外置库只
-    // 读生效。探针结果按文件戳缓存，避免每次解析都开库。
-    var fallback = false;
-    if (!activated && externalInfo.exists) {
-      fallback = await _probeStructure(externalInfo);
-    }
+    // 只认导入版（2026-11-29 用户令、2026-11-30 整搬批收口）：
+    // 外置兜底直读已摘除——未激活时生效路径恒为空，不再扫描
+    // 外置 MYTV/db/*.db 冒充已导入；外置 .db 的接住点是挂载库
+    // （mounted_library.dart 的 MountedLibraryStore.mount 登记
+    // 口，由管理页挂载入口接线），不经本层生效。
+    // fallbackActive / fellBack 字段保留在状态形状里恒为
+    // false，存量消费方（旧原生页兜底横幅）读到即不显示。
     return ActressDbSourceStatus(
       selection: selection,
       effectiveSlot: activated
           ? ActressDbSlot.imported
           : ActressDbSlot.external,
-      effectivePath: activated
-          ? importedInfo.dbPath
-          : (fallback ? externalInfo.dbPath : ''),
-      fellBack: fallback,
+      effectivePath: activated ? importedInfo.dbPath : '',
+      fellBack: false,
       external: externalInfo,
       imported: importedInfo,
       activation: activated ? activation : null,
-      fallbackActive: fallback,
+      fallbackActive: false,
     );
   }
 
@@ -459,7 +453,7 @@ class ActressDbSource {
   /// 导入槽与外置槽共用（两槽路径不同、戳不相撞）。
   final Map<String, bool> _probeCache = {};
 
-  /// 库结构探针（生效门与兜底门共用）：复用作品数探针——
+  /// 库结构探针（生效门）：复用作品数探针——
   /// 只读开库，认得出作品表且作品数 >0 才算结构过关（与
   /// .db 导入的结构校验同口径：有 videos 表或通用作品
   /// 表）。版本字段完全不看。文件打不开/无作品表/作品数为
@@ -528,8 +522,7 @@ class ActressDbSource {
 
   /// 删除导入库（仅 imported 槽；外置库永不经本层删除）。
   /// 连同 .bak 与导入临时文件一起清，并清激活记录——删完
-  /// 若外置库在且结构过关，按兜底规则自动切外置库只读出
-  /// 数据；外置也没有/不过关才回到未激活引导态。
+  /// 删完即回到未导入态＋导入引导（外置兜底已摘除）。
   Future<bool> deleteImported() async {
     final importedPath = await _importedPath();
     if (importedPath.isEmpty) return false;

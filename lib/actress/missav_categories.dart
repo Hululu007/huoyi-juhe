@@ -5,14 +5,10 @@ import 'actress_adapter_models.dart';
 /// 这个框架，分类行只出 MissAV 框架、库分类不单独成行；
 /// 首页数据以数据库为本体，MissAV 是补进对应分类的补充）。
 ///
-/// 分类集与顺序照 MissAV 蜘蛛的 CATS（34 个分类）原样搬，
+/// 分类集与顺序照本树 MissAV 蜘蛛（assets/py_spiders/
+/// missav.py 的 CATS，34 个分类已逐类验过活站结构）原样搬，
 /// 不许凭印象改名改序。tid 与蜘蛛 categoryContent 的 type_id
 /// 一致，取 MissAV 在线内容时直接用。
-///
-/// 2026-11-29 自火蚁演员库 MissAV 合并批整文件搬入（用户令
-/// 「火蚁演员库合并了 missav 去拿过来，这边的也要一致」）：
-/// 凡人包内站点库的 seed_missav 蜘蛛 CATS 已逐 tid 核对与
-/// 本表全等（34 项同名同序），在线尾段直接按 tid 取数。
 class MissavCategory {
   const MissavCategory(this.tid, this.name);
 

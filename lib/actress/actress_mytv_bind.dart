@@ -113,6 +113,12 @@ typedef MytvDocumentsResolver = Future<Directory> Function();
 
 /// 一次绑定解析的结果：列表页显示绑定行、给 json/m3u 指目录、
 /// 导出合并 JSON 落点都用它。
+/// 兜底只读探查结果（整搬补口，火蚁同名口径）：[dbDir] 非空＝
+/// MYTV/db 目录探得到（能不能列目录、候选能不能读由扫描方自己
+/// 试）；[needsPermission]＝当前缺所有文件访问权限（目录探不到
+/// 时多半就是它挡的）。
+typedef MytvDbReadProbe = ({Directory? dbDir, bool needsPermission});
+
 class MytvBindResult {
   const MytvBindResult({
     required this.bound,
@@ -262,6 +268,42 @@ class ActressMytvBind {
     try {
       await (bind ?? instance).ensureBound();
     } catch (_) {}
+  }
+
+  /// 只读探查 MYTV/db 目录（整搬补口，火蚁同名方法语义）：挂载
+  /// 库兜底扫描只需要读，这里不建目录、不写探针，只解析外部根
+  /// 看 MYTV/db 在不在，探得到就把目录交给兜底扫描。绑定已成
+  /// 时直接回绑定目录（凡人结果里 dbDir 就是 MYTV/db 本身）。
+  /// 安卓 11+ 完全没授权时目录本身就探不到（系统不让看），回
+  /// null 并带 needsPermission，界面据此给中文引导，不许无声
+  /// 无兜底。既有四路阶梯行为一字不动，本方法只读不落任何状态。
+  Future<MytvDbReadProbe> probeDbDirForRead() async {
+    final result = await ensureBound();
+    if (result.bound) {
+      return (dbDir: result.dbDir, needsPermission: false);
+    }
+    Directory? root;
+    try {
+      root = await _externalRoot();
+    } catch (_) {
+      root = null;
+    }
+    if (root == null) {
+      return (dbDir: null, needsPermission: result.needsPermission);
+    }
+    final dir = Directory(
+      path.join(root.path, mytvFolderName, mytvDbFolderName),
+    );
+    var exists = false;
+    try {
+      exists = dir.existsSync();
+    } catch (_) {
+      exists = false;
+    }
+    return (
+      dbDir: exists ? dir : null,
+      needsPermission: result.needsPermission,
+    );
   }
 
   /// iOS 导入库的落点：应用私有目录 actress/女优库.db。

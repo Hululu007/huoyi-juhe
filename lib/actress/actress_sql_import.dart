@@ -1,33 +1,83 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:sqflite/sqflite.dart';
 
-import '../services/import_debug_log.dart';
-import '../services/import_failure_record.dart';
-import '../services/import_memory_pragmas.dart';
-import '../services/sql_text_stream.dart';
+import 'byte_line_stream.dart';
+import 'actress_db_kind.dart';
 import 'actress_generic_db.dart';
-import 'actress_library_version.dart';
+import 'actress_models.dart' show preferLoadableAvatar;
 
 /// 女优库 .sql 导入（2026-11-25 用户令）：把女优库.db 改成 .sql 后，
 /// 从演员库设置里选 .sql / .sql.gz 文件导回手机，导完直接当主库用。
 ///
 /// 流程：流式读 SQL（整文件不进内存）→ 临时库分批执行
-/// （每批 INSERT 一个事务：条数上限 2000、字节上限 512KB，
-/// 先到先 flush）→ 字段归一化（标准库直接过；
+/// （每 1000 条 INSERT 一个事务）→ 字段归一化（标准库直接过；
 /// 字段不一样的库按字段名宽容映射建成标准表，见 _normalizeImport）
 /// → 校验三项（作品数/播放地址大于 0；人数可为 0 只警告）
 /// → 关主库连接 → 备份现库为 .bak → 临时库改名顶替主库。
-/// 数据库版本门已全拆（2026-11-28 用户令）：schema_meta 的
-/// 版本字段缺失或写任意值都不拒收，导入只剩结构校验。
 /// 校验不过、取消、执行出错都在换库之前停下：原库一字不动，
 /// 临时文件删掉。
+/// 单条语句执行出错不炸整单：整批失败后逐条重跑，坏的跳过并
+/// 按表计数、导完汇总写明；整批全灭也只跳过计数、不中途炸单
+/// （2026-11-26 改，见下条）；只有文件读不出、临时库打不开这类
+/// 真致命错误，或校验缺表/没作品/没播放地址（结构性失败）才
+/// 整单失败。
+/// .dump 的统计语句不进执行：ANALYZE 整类过滤，sqlite_stat1 /
+/// sqlite_stat4 的写入一并过滤——它们是 ANALYZE 的统计产物、
+/// 不是数据（导出侧同口径，见 actress_db_export.dart）。部分
+/// 机型的 SQLite 不认 ANALYZE 的目标名 sqlite_schema（老版本
+/// 只有 sqlite_master），这条语句在那些机型上必炸；更糟的是
+/// sqlite_stat1 表靠 ANALYZE 创建，它一炸，后面 16 条 stat1
+/// INSERT 整批全灭、按旧口径把整个导入拖死（2026-11-26 用户
+/// 手机实报，v67 导入在部分机型上栽在这里）。
 ///
-/// 红线：临时库只在导入时存在，导完即改名成主库；journal_mode /
-/// synchronous 一个字不改（读写库不抄参考文件的 OFF/WAL 写法）。
+/// 红线：临时库只在导入时存在，导完即改名成主库；正式库的
+/// journal_mode / synchronous 一个字不改（读写库不抄参考文件的
+/// OFF/WAL 写法）。唯一例外是导入临时连接自己的提速 PRAGMA
+/// （synchronous=OFF、journal_mode=MEMORY、页缓存 32MB——
+/// 2026-11-29 起从 256MB 降下来防容器内存杀进程，见导入处
+/// 注释）：只作用于这条临时连接、不写进库文件（关连接即失
+/// 效，顶替后的主库被 App 打开时仍是默认档），临时库失败整
+/// 单丢弃，降档不丢真数据——2026-11-25 全量剖析后加（执行
+/// 占总时长约 97%）。
 /// 导入失败绝不把半成品库留在主库路径上。
+///
+/// 导入前预检（2026-11-28）：正式灌库前先把文件流式完整读一遍
+/// ——gzip 解压、UTF-8 校验、gzip 尾部 CRC32/原始长度对账，只
+/// 解压计数、不留数据。当日用户手机实报导入在 6 万多字节处以
+/// FormatException（Unexpected extension byte）炸单，初判是
+/// 下载副本损坏；随后跨线证据推翻该判（见 byte_line_stream
+/// .dart 文件头与本批报告）：真因是流式分块解码在段边界丢失
+/// 解码状态、把汉字续字节当行首——文件无辜。逐行读取已改走
+/// 字节层切行（byteLines），不再依赖跨块解码状态。预检保留
+/// 的另一半理由与文件完整性无关：实测 dart:io 的 gzip 解码
+/// 对「下载一半被截断」的文件流式读完不报错、会静默导成半
+/// 个库——只能靠尾部对账拦。坏文件在预检整单拒收并给中文
+/// 原因，不等灌到一半才炸。
+
+/// 视频库索引集（2026-11-26 加载优化：由开库时自建改为导入时
+/// 落库，清单与旧开库自建的完全一致）：只 CREATE INDEX，不改数据。
+/// - video_actress(cate_id)：点开一个人时按人名取自己的作品；
+/// - video_actress(vod_id)：按番号查/播时反查；
+/// - actresses(name)：按名归并/查找；
+/// - videos(vod_play_from)：影视库站点去重（DISTINCT）无索引时
+///   全表扫 34 万行、实测 1.8~8.3 秒，建后 0.05 秒；
+/// - videos(vod_pubdate)：点开一个人 ORDER BY vod_pubdate 排序；
+/// - video_category(vod_id)：worksForPerson / listFilms 的 LEFT JOIN；
+/// - video_category(main_category)：categories() 的 GROUP BY；
+/// - videos(type_name, vod_id) 覆盖索引：类型文件夹聚合与封面
+///   MIN(vod_id)，真库实测聚合 604→59ms、封面 470→81ms。
+const actressVideoIndexSqls = [
+  'CREATE INDEX IF NOT EXISTS idx_moyi_va_cate ON video_actress(cate_id)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_va_vod ON video_actress(vod_id)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_act_name ON actresses(name)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_v_play_from ON videos(vod_play_from)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_v_pubdate ON videos(vod_pubdate)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_vc_vod ON video_category(vod_id)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_vc_cat ON video_category(main_category)',
+  'CREATE INDEX IF NOT EXISTS idx_moyi_v_type_vod ON videos(type_name, vod_id)',
+];
 
 /// 导入进度：阶段 + 已执行语句数 + 已读字节 + 文件总字节。
 class ActressSqlImportProgress {
@@ -66,6 +116,9 @@ class ActressSqlImportResult {
     this.covers = 0,
     this.avatars = 0,
     this.skipped = 0,
+    this.skippedStatements = 0,
+    this.skippedStatementTables = const {},
+    this.skippedStatementSample,
     this.warnings = const [],
     this.needsReload = false,
   });
@@ -93,6 +146,18 @@ class ActressSqlImportResult {
   /// 归一化时跳过的行数（没有播放地址的行，不进库）。
   final int skipped;
 
+  /// 执行时出错被跳过的语句数（单条坏语句不炸整单：整批失败后
+  /// 逐条重跑，坏的跳过计数、好的照常进库；整批全灭也只跳过
+  /// 计数，结构不对由随后的校验整单拦下）。ANALYZE 等统计语句
+  /// 是导入前就过滤掉的，不算跳过、不走这里。
+  final int skippedStatements;
+
+  /// 跳过语句按表计数（表名 → 条数）。
+  final Map<String, int> skippedStatementTables;
+
+  /// 第一条跳过语句的信息（头词 + 表名 + 出错原因，排查用）。
+  final String? skippedStatementSample;
+
   /// 非致命提醒（例如封面/头像数为 0 时写在这里，不拦导入）。
   final List<String> warnings;
 
@@ -105,25 +170,35 @@ class ActressSqlImportResult {
 ///
 /// 只认单引号字符串里的分号（`'a;b'` 不切、`''` 是转义不是串尾），
 /// 跨行字符串也认（vod_content 里有换行时一条 INSERT 占多行）。
-/// `--` 行注释（不在字符串里时）整行跳过。sqlite3 .dump 的输出
-/// 就是这个格式：每条 INSERT 一行、建表跨行、字符串里可能有分号
-/// 与换行。
+/// 注释必须在字符串外才算数：`--` 行注释与 `/* */` 块注释都只在
+/// 扫描确认不在字符串里时才丢弃——字符串值里的 `--`（如标题
+/// `K1037 餌食牝 -- 北上尚子`）与 `/*`（如 `[真实故事/**女人]`）
+/// 是数据，不能当注释切掉。2026-11-25 真文件导入失败的根因就是
+/// 这个：旧写法在“行首不在字符串里”时拿整行找 `--` 截断，标题里
+/// 的 `--` 被误杀，语句从中间断开、字符串状态错位，后面连环切坏
+/// （手机报错 near "pfes" 即第二条语句的番号被吞进上一条里）。
+/// sqlite3 .dump 的输出就是这个格式：每条 INSERT 一行、建表跨行、
+/// 字符串里可能有分号与换行。
 class SqlStatementSplitter {
   final _buffer = StringBuffer();
   var _inString = false;
+  var _inBlockComment = false;
 
   /// 喂一行（不带换行符），返回这一行里切完的语句（0 条或多条）。
-  ///
-  /// `--` 只在字符串外面才是行注释：标题里就有 `--`（如
-  /// 'K1037 餌食牝 -- 北上尚子'，v3 .sql 里 934 行），先整行
-  /// indexOf('--') 再截断会把字符串拦腰截掉、下一条语句错位，
-  /// 真库导入到第 429 行就报语法错误。所以注释判定必须逐字
-  /// 扫描：只有不在字符串里时遇到 `--` 才丢掉行尾。
   List<String> addLine(String line) {
     final out = <String>[];
     var i = 0;
     while (i < line.length) {
       final c = line[i];
+      if (_inBlockComment) {
+        if (c == '*' && i + 1 < line.length && line[i + 1] == '/') {
+          _inBlockComment = false;
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
       if (_inString) {
         if (c == "'") {
           if (i + 1 < line.length && line[i + 1] == "'") {
@@ -137,14 +212,19 @@ class SqlStatementSplitter {
         i++;
         continue;
       }
-      // 行注释：不在字符串里时 `--` 后面整行不要。
-      if (c == '-' && i + 1 < line.length && line[i + 1] == '-') {
-        break;
-      }
       if (c == "'") {
         _inString = true;
         _buffer.write(c);
         i++;
+        continue;
+      }
+      if (c == '-' && i + 1 < line.length && line[i + 1] == '-') {
+        // 行注释只在字符串外才算数：本行剩余部分整段丢弃。
+        break;
+      }
+      if (c == '/' && i + 1 < line.length && line[i + 1] == '*') {
+        _inBlockComment = true;
+        i += 2;
         continue;
       }
       if (c == ';') {
@@ -168,6 +248,7 @@ class SqlStatementSplitter {
     final rest = _buffer.toString().trim();
     _buffer.clear();
     _inString = false;
+    _inBlockComment = false;
     return rest.isEmpty ? null : rest;
   }
 }
@@ -216,11 +297,47 @@ class SqfliteImportExecutor implements SqlImportExecutor {
 /// “已取消，数据库未改动”收尾。
 class ActressSqlImportCancelled implements Exception {}
 
+/// 文件不完整/已损坏时的统一用户话术（预检拒收、导入中途格式
+/// 异常、控制器话术映射共用这一句）：是下载没下完最常见，让
+/// 用户删掉重下，别对着坏文件反复重试。
+const actressSqlFileDamagedMessage =
+    '文件不完整或已损坏，多半是下载没下完。请删掉这个文件、重新下载一份再导（原数据库没有改动）';
+
+/// CRC32（IEEE，与 gzip 尾部存的校验值同口径）：预检时对解压
+/// 出的字节流增量算，与文件尾 8 字节里存的 CRC/原始长度对账，
+/// 拦「流式读完不报错、其实下载被截断」的文件。
+class _Crc32 {
+  static final List<int> _table = _buildTable();
+
+  static List<int> _buildTable() {
+    final table = List<int>.filled(256, 0);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) {
+        c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+      }
+      table[n] = c;
+    }
+    return table;
+  }
+
+  var _crc = 0xFFFFFFFF;
+
+  void add(List<int> bytes) {
+    var c = _crc;
+    for (final b in bytes) {
+      c = _table[(c ^ b) & 0xFF] ^ (c >> 8);
+    }
+    _crc = c;
+  }
+
+  int get value => _crc ^ 0xFFFFFFFF;
+}
+
 /// 女优库 .sql 导入器。
 class ActressSqlImporter {
   ActressSqlImporter({
-    this.batchSize = 2000,
-    this.batchByteLimit = 512 * 1024,
+    this.batchSize = 1000,
     Future<SqlImportExecutor> Function(String tempPath)? executorFactory,
   }) : _executorFactory =
            executorFactory ??
@@ -232,13 +349,8 @@ class ActressSqlImporter {
              return SqfliteImportExecutor(db);
            });
 
-  /// 每批 INSERT 条数上限：2000 条一个事务，失败只丢一批、进度可续报。
+  /// 每批 INSERT 条数：1000 条一个事务，失败只丢一批、进度可续报。
   final int batchSize;
-
-  /// 每批 INSERT 的 SQL 文本字节上限（默认 512KB）：累计字节数
-  /// 达到上限就提前 flush，哪怕条数还没到 [batchSize]。单批载荷
-  /// 封顶，避免少数超大语句把单次平台通道调用撑到近 MB 量级。
-  final int batchByteLimit;
 
   final Future<SqlImportExecutor> Function(String tempPath) _executorFactory;
 
@@ -283,7 +395,25 @@ class ActressSqlImporter {
       );
     }
     final totalBytes = await sqlFile.length();
-    await ImportDebugLog.reset('女优库/磁力库 SQL 文件 $sqlPath');
+    // gzip 魔数兜底：文件被改名、或被文件管理器/容器转存时丢了
+    // .gz 后缀（内容仍是 gzip），按内容认，别把压缩字节当纯
+    // 文本灌。纯文本 .sql 头两字节不可能是 1F 8B，不会误认。
+    var effectiveGz = isGz;
+    if (!effectiveGz) {
+      try {
+        final raf = await sqlFile.open();
+        try {
+          final head = await raf.read(2);
+          if (head.length == 2 && head[0] == 0x1F && head[1] == 0x8B) {
+            effectiveGz = true;
+          }
+        } finally {
+          await raf.close();
+        }
+      } catch (_) {
+        // 读不到头就按后缀走，后面预检会把读失败报出来。
+      }
+    }
     final tempPath = '$dbPath.importing';
     final tempFile = File(tempPath);
     try {
@@ -298,41 +428,94 @@ class ActressSqlImporter {
     SqlImportExecutor? executor;
     var closedDb = false;
     try {
+      // 导入前预检（见文件头）：坏文件在这里整单拒收，临时库
+      // 还没建、原库一字不动。
+      final precheckError = await _precheckImportFile(
+        file: sqlFile,
+        isGz: effectiveGz,
+        totalBytes: totalBytes,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      );
+      if (precheckError != null) {
+        return ActressSqlImportResult(ok: false, error: precheckError);
+      }
       executor = await _executorFactory(tempPath);
       // .dump 开头自带 PRAGMA foreign_keys=OFF；这里再关一次，
       // 导入中途外键不拦批量写。
       await executor.execute('PRAGMA foreign_keys=OFF');
-      // 导入期关掉落盘同步：每批提交不再等一次物理落盘同步，
-      // 导入时长大幅缩短。注意这是连接级设置、不写进库文件、
-      // 只作用于临时库的导入连接；最终库文件仍是标准设置，
-      // 不触碰文件头红线的本意（红线管的是成品库文件属性，
-      // 不让成品库带着 OFF/WAL 跑）；journal_mode 本次不动。
-      await executor.execute('PRAGMA synchronous=OFF');
-      // 导入临时连接内存纪律（2026-11-29 批）：页缓存钉
-      // 32MB、关内存映射——峰值账见 import_memory_pragmas。
-      await applyImportMemoryPragmas(executor.execute);
+      // 导入提速（只作用于这条临时连接，见文件头红线说明）：
+      // 关同步刷盘 + 回滚日志放内存 + 32MB 页缓存。逐条单独试，
+      // 哪条被执行器拒了也不拦导入（慢一点而已）。
+      // 页缓存与内存映射的口径（2026-11-29 导入闪退修复）：
+      // 此前页缓存 256MB + 内存映射 256MB——真文件本机复现
+      // 时灌数据段 RSS 顶到约 400MB、建索引段再跳到 520MB
+      // 以上，鸿蒙卓易通容器的单应用限额比这紧，进程在收尾
+      // 段被系统杀掉（用户实报导入到八成多闪退）。导入是顺
+      // 序灌 + 事后建索引，32MB 页缓存够用；内存映射页也算
+      // 进程内存账、对导入没好处，关掉。速度影响在本批复
+      // 现里实测对账（见 import_crash_merge_20261129 报告）。
+      for (final pragma in const [
+        'PRAGMA journal_mode=MEMORY',
+        'PRAGMA synchronous=OFF',
+        'PRAGMA cache_size=-32768',
+        'PRAGMA temp_store=MEMORY',
+        'PRAGMA mmap_size=0',
+      ]) {
+        try {
+          await executor.execute(pragma);
+        } catch (_) {}
+      }
       var statements = 0;
       var bytesRead = 0;
       var lastReportedBytes = 0;
       final splitter = SqlStatementSplitter();
       final pendingInserts = <String>[];
-      var pendingBytes = 0;
+      // 索引后建：CREATE INDEX 先攒着，数据灌完再统一建（转储把
+      // 索引写在前面的文件，逐行执行会让每条 INSERT 都维护索引，
+      // 越灌越慢）。建索引仍在归一化之前：归一化改名表时索引跟
+      // 着表走，不会丢。本文件自带的索引本来就写在末尾时无差别。
+      final deferredIndexes = <String>[];
+      // 坏语句跳过计数（单条坏语句不炸整单）：按表归类，第一条
+      // 记下出错原因，导完写进结果与汇总，不静默。
+      var skippedStatements = 0;
+      final skippedByTable = <String, int>{};
+      String? skippedSample;
+      void recordSkip(String statement, Object error) {
+        skippedStatements++;
+        final table = _statementTable(statement);
+        skippedByTable[table] = (skippedByTable[table] ?? 0) + 1;
+        skippedSample ??= '${_statementHead(statement)} $table：'
+            '${error.toString().split('\n').first}';
+      }
 
       Future<void> flushInserts() async {
         if (pendingInserts.isEmpty) return;
         final batch = List<String>.of(pendingInserts);
         pendingInserts.clear();
-        pendingBytes = 0;
         try {
           await executor!.executeBatch(batch);
+          statements += batch.length;
         } catch (_) {
-          // 批是单事务、失败整批回滚，重执行同一批是安全的：
-          // 等 300ms 用同一批重试一次，瞬时 I/O 抖动不该让
-          // 几十分钟的导入整单作废；再失败才按原路报错收尾。
-          await Future<void>.delayed(const Duration(milliseconds: 300));
-          await executor!.executeBatch(batch);
+          // 整批失败多半是批里混了一条坏语句：整批已回滚，逐条
+          // 重跑定位——坏的跳过计数、好的照常进库。整批全灭也
+          // 不在这里炸单（2026-11-26 改）：部分机型上 .dump 尾
+          // 部的统计类语句整批必失败，旧写法在这里抛 StateError
+          // 把整个导入拖死（首条出错样本还是先前过滤漏掉的统计
+          // 语句，排查极具误导性）。跳过数与首条出错样本都记进
+          // 结果汇总、不静默；真把数据弄坏了，后面的校验（缺
+          // 表/没作品/没播放地址）会整单拦下、原库照样不动。
+          var okCount = 0;
+          for (final statement in batch) {
+            try {
+              await executor!.execute(statement);
+              okCount++;
+            } catch (e) {
+              recordSkip(statement, e);
+            }
+          }
+          statements += okCount;
         }
-        statements += batch.length;
         onProgress(
           ActressSqlImportProgress(
             phase: '正在导入',
@@ -349,14 +532,21 @@ class ActressSqlImporter {
         }
       }
 
-      Stream<List<int>> byteStream = sqlFile.openRead();
-      if (isGz) byteStream = byteStream.transform(gzip.decoder);
-      final lines = sqlTextLines(
-        byteStream.map((chunk) {
-          bytesRead += chunk.length;
-          return chunk;
-        }),
-      );
+      // 进度字节按文件原始字节计（.gz 计压缩字节），与
+      // totalBytes（文件长度）同口径：此前 .map 挂在解压之
+      // 后、数的是解压字节，.gz 文件刚读一小段百分比就冲
+      // 过 100% 被钳住，用户看到的进度与实际对不上（真机
+      // 截图 70% 时条数才一半上下就是这个口径差）。
+      var byteStream = sqlFile.openRead().map((chunk) {
+        bytesRead += chunk.length;
+        return chunk;
+      });
+      if (effectiveGz) byteStream = byteStream.transform(gzip.decoder);
+      // 逐行读取走字节层切行＋逐行完整解码（byteLines），不让
+      // 解码状态跨分块边界续接——真机实报过流式解码在段边界
+      // 丢状态后把汉字续字节当行首抛 Unexpected extension
+      // byte 的事故，见 byte_line_stream.dart 文件头。
+      final lines = byteLines(byteStream);
       await for (final line in lines) {
         checkCancelled();
         for (final statement in splitter.addLine(line)) {
@@ -366,24 +556,30 @@ class ActressSqlImporter {
             continue;
           }
           if (_isStatisticsStatement(statement, head)) {
-            // 查询优化器统计语句整类过滤（魔蚁 sql-analyze-fix 口径）：
-            // ANALYZE 在老版本 SQLite 上不认 sqlite_schema 必炸、
-            // sqlite_stat1 表又只能由它建，17 条连环失败曾把整份
-            // 导入拖死；统计数据不是用户数据，不执行、不计数。
+            // .dump 的统计语句（ANALYZE 与 sqlite_stat1/stat4
+            // 的写入）：不是数据，不执行、也不计跳过（文件头注
+            // 释有根因：部分机型执行 ANALYZE 必炸且连累真数据）。
             continue;
           }
           if (head == 'INSERT') {
             pendingInserts.add(statement);
-            pendingBytes += utf8.encode(statement).length;
-            if (pendingInserts.length >= batchSize ||
-                pendingBytes >= batchByteLimit) {
+            if (pendingInserts.length >= batchSize) {
               await flushInserts();
               checkCancelled();
             }
+          } else if (head == 'CREATE' &&
+              statement.toUpperCase().contains(' INDEX ')) {
+            deferredIndexes.add(statement);
           } else {
             await flushInserts();
-            await executor.execute(statement);
-            statements++;
+            try {
+              await executor.execute(statement);
+              statements++;
+            } catch (e) {
+              // 单条非 INSERT 语句出错同样跳过计数（建表失败会在
+              // 后面校验缺表时按结构性失败整单拦下）。
+              recordSkip(statement, e);
+            }
           }
         }
         // 每读 1MB 报一次进度（读得比写快时进度条也走）。
@@ -408,12 +604,33 @@ class ActressSqlImporter {
           if (head == 'INSERT') {
             pendingInserts.add(tail);
           } else {
-            await executor.execute(tail);
-            statements++;
+            try {
+              await executor.execute(tail);
+              statements++;
+            } catch (e) {
+              recordSkip(tail, e);
+            }
           }
         }
       }
       await flushInserts();
+      checkCancelled();
+
+      // 数据灌完，统一补建攒下的索引（坏的同样跳过计数）。
+      for (final indexSql in deferredIndexes) {
+        try {
+          await executor.execute(indexSql);
+          statements++;
+        } catch (e) {
+          recordSkip(indexSql, e);
+        }
+      }
+      checkCancelled();
+
+      // 整份（三段合一）文件先做段落位：演员段改回原表名、磁力
+      // 段与站点段整段丢弃（见 _adoptBundleSegments），落位后与
+      // 两段合并 .sql 导入完全同路。非整份文件这一步直接返回。
+      await _adoptBundleSegments(executor);
       checkCancelled();
 
       // 字段归一化：标准库直接过；字段不一样的库按字段名宽容映射
@@ -450,6 +667,18 @@ class ActressSqlImporter {
       if (counts.avatars == 0) warnings.add('导入的库里没有头像');
       if (counts.actresses == 0) warnings.add('导入的库里没有演员信息');
       if (skipped > 0) warnings.add('跳过 $skipped 行（没有播放地址）');
+      if (skippedStatements > 0) {
+        final byTable = skippedByTable.entries
+            .map((e) => '${e.key} ${e.value} 条')
+            .join('、');
+        warnings.add('跳过 $skippedStatements 条出错语句（$byTable）');
+      }
+      // 收尾落库（2026-11-26 加载优化）：索引与汇总表在临时库阶段
+      // 就建好，顶替后开库零自写、名单首进直接走汇总表（旧流程是
+      // 开库同步建索引 + 3 秒后后台全量重建汇总表，与名单首查抢
+      // 锁）。全程尽力而为：落库失败不拦导入（开库侧没有汇总表会
+      // 走现算回退，功能不丢）、不计数、不加警告、不报进度。
+      await _finalizeImportedDb(executor);
       await executor.close();
       executor = null;
 
@@ -460,31 +689,24 @@ class ActressSqlImporter {
         // 关连接失败不拦换库（文件改名才是关键一步）。
       }
       closedDb = true;
-      // 换库（原子化，2026-11-29 批）：现库先改名成 .bak、临
-      // 时库再改名就位——全程改名不拷贝。旧实现整份拷贝现库
-      // （950MB 级）：慢、额外占盘，拷贝途中进程被杀还会留下
-      // 半份 .bak。进程若恰好在两步改名之间被杀，现库缺失但
-      // .bak 完好，ActressDbSource.status() 会先恢复再解析。
       final liveFile = File(dbPath);
-      final bakFile = File('$dbPath.bak');
+      final bakPath = '$dbPath.bak';
       final liveExists = await liveFile.exists();
+      if (liveExists) {
+        await liveFile.copy(bakPath);
+      }
       try {
-        if (liveExists) {
-          if (await bakFile.exists()) await bakFile.delete();
-          await liveFile.rename(bakFile.path);
-        }
         await tempFile.rename(dbPath);
       } catch (e) {
-        // 换库失败：现库还在就不用动；现库没了就改名恢复。
+        // 改名失败：现库还在就不用动；现库没了就从备份恢复。
         if (!await liveFile.exists() && liveExists) {
           try {
-            await bakFile.rename(dbPath);
+            await File(bakPath).copy(dbPath);
           } catch (_) {}
         }
         return ActressSqlImportResult(
           ok: false,
-          error:
-              '换库失败：${sanitizeImportFailureReason('$e')}（已恢复原库）',
+          error: '换库失败：$e（已恢复原库）',
           needsReload: true,
         );
       }
@@ -496,6 +718,9 @@ class ActressSqlImporter {
         covers: counts.covers,
         avatars: counts.avatars,
         skipped: skipped,
+        skippedStatements: skippedStatements,
+        skippedStatementTables: skippedByTable,
+        skippedStatementSample: skippedSample,
         warnings: warnings,
         needsReload: true,
       );
@@ -505,15 +730,22 @@ class ActressSqlImporter {
         error: '已取消，数据库未改动',
         needsReload: closedDb,
       );
-    } catch (e, stack) {
-      await ImportDebugLog.record(
-        stage: '女优库/磁力库 SQL 导入（staging/归一化/校验）',
-        error: e,
-        stack: stack,
-      );
+    } catch (e) {
+      // 格式类异常（gzip/UTF-8 解码炸了）一律翻成中文结论：
+      // 文件坏了就是文件坏了，不许把英文异常原文露到界面上
+      // （2026-11-28 用户手机实报 Unexpected extension byte）。
+      if (e is FormatException) {
+        return ActressSqlImportResult(
+          ok: false,
+          error: actressSqlFileDamagedMessage,
+          needsReload: closedDb,
+        );
+      }
+      // 其余失败原因只放原文：展示处（设置区、SnackBar）自己带
+      // “导入失败：”前缀，这里再加就会叠成两层。
       return ActressSqlImportResult(
         ok: false,
-        error: '导入失败（女优库导入）：${importFailureZh(e)}',
+        error: e.toString().split('\n').first,
         needsReload: closedDb,
       );
     } finally {
@@ -527,36 +759,428 @@ class ActressSqlImporter {
     }
   }
 
-  /// 查询优化器统计语句判定（整类过滤、不执行、不计数）：
-  /// `ANALYZE` 全部形态（带 sqlite_schema / sqlite_master 目标、
-  /// 无目标）与往 `sqlite_stat1` 的 INSERT。依据见魔蚁
-  /// sql-analyze-fix 批：.dump 尾部的 ANALYZE + 16 条 stat1 INSERT
-  /// 在老版本 SQLite 上连环失败、零用户数据，不该拖死整份导入。
-  static bool _isStatisticsStatement(String statement, String head) {
-    if (head == 'ANALYZE') return true;
-    if (head != 'INSERT') return false;
-    return RegExp(
-      r'''^\s*INSERT\s+INTO\s+["'\[\`]?\s*sqlite_stat1\b''',
+  /// 导入前预检：把文件流式完整读一遍——gzip 解压、UTF-8
+  /// 校验、解压字节 CRC32/长度与 gzip 尾部对账——只解压计数、
+  /// 不留数据、不碰任何库。返回 null = 文件完好可导；返回非空
+  /// = 整单拒收的中文原因。取消照常抛 [ActressSqlImportCancelled]。
+  ///
+  /// 三层缺一不可（2026-11-28 实测）：中途坏一段的 gzip 解压出
+  /// 乱码、UTF-8 先炸（用户手机实报）；被截断的 gzip 流式读完
+  /// 却不报错、解码器不吭声，只能靠尾部对账；尾部对账又拦不住
+  /// 「长度没变、内容被换了一段」，那靠 CRC 与解压结构错误。
+  Future<String?> _precheckImportFile({
+    required File file,
+    required bool isGz,
+    required int totalBytes,
+    required void Function(ActressSqlImportProgress) onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    var inBytes = 0;
+    var lastReportedBytes = 0;
+    void reportProgress() {
+      if (inBytes - lastReportedBytes < 1024 * 1024) return;
+      lastReportedBytes = inBytes;
+      onProgress(
+        ActressSqlImportProgress(
+          phase: '正在检查文件',
+          statements: 0,
+          bytesRead: inBytes,
+          totalBytes: totalBytes,
+        ),
+      );
+    }
+
+    void checkCancelled() {
+      if (isCancelled != null && isCancelled()) {
+        throw ActressSqlImportCancelled();
+      }
+    }
+
+    try {
+      Stream<List<int>> stream = file.openRead().map((chunk) {
+        inBytes += chunk.length;
+        reportProgress();
+        return chunk;
+      });
+      if (isGz) {
+        if (totalBytes < 18) return actressSqlFileDamagedMessage;
+        var outBytes = 0;
+        final crc = _Crc32();
+        final decoded = stream.transform(gzip.decoder).map((chunk) {
+          outBytes += chunk.length;
+          crc.add(chunk);
+          return chunk;
+        });
+        await for (final _ in byteLines(decoded)) {
+          checkCancelled();
+        }
+        // 完整性对账：文件尾 8 字节 = CRC32（小端）+ 原始长度
+        // （小端，超过 4GB 按 2^32 取模）。截断的文件流读完不
+        // 报错，但它尾巴上这 8 字节是正文中间的数据，对不上。
+        final raf = await file.open();
+        try {
+          final len = await raf.length();
+          if (len < 18) return actressSqlFileDamagedMessage;
+          await raf.setPosition(len - 8);
+          final trailer = await raf.read(8);
+          if (trailer.length < 8) return actressSqlFileDamagedMessage;
+          int le32(int o) =>
+              trailer[o] |
+              (trailer[o + 1] << 8) |
+              (trailer[o + 2] << 16) |
+              (trailer[o + 3] << 24);
+          if (le32(0) != crc.value || le32(4) != (outBytes & 0xFFFFFFFF)) {
+            return actressSqlFileDamagedMessage;
+          }
+        } finally {
+          await raf.close();
+        }
+      } else {
+        await for (final _ in byteLines(stream)) {
+          checkCancelled();
+        }
+      }
+      onProgress(
+        ActressSqlImportProgress(
+          phase: '正在检查文件',
+          statements: 0,
+          bytesRead: inBytes,
+          totalBytes: totalBytes,
+        ),
+      );
+      return null;
+    } on ActressSqlImportCancelled {
+      rethrow;
+    } on FormatException {
+      return actressSqlFileDamagedMessage;
+    } on FileSystemException {
+      return '读取所选文件失败（文件可能被移动、删除或缓存被清理）。重新选一次文件再导入';
+    }
+  }
+
+  /// 收尾落库：给临时库建视频库索引集 + 名册汇总表。只在导入的
+  /// 临时库上跑（顶替前），失败整段吞掉——导入本体已经校验通过，
+  /// 落库只是加速，缺了它开库侧走现算回退。索引逐条建，单条失败
+  /// 不影响其余。
+  Future<void> _finalizeImportedDb(SqlImportExecutor executor) async {
+    try {
+      for (final sql in actressVideoIndexSqls) {
+        try {
+          // 目标列不在的索引跳过（瘦身库没有 vod_pubdate /
+          // vod_play_from / type_name 与 video_category 表，硬
+          // 建只会逐条失败）；已有等价索引覆盖同一组列的也跳
+          // 过（瘦身库自带 idx_va_cate 等，再建一份同列索引
+          // 纯属白占体积）。判不出结构（测试假执行器）时按老
+          // 口径照建，单条失败仍旧吞掉、不影响导入。
+          if (!await _indexApplicable(executor, sql)) continue;
+          await executor.execute(sql);
+        } catch (_) {
+          // 单个索引建不了不影响另一个，也不影响导入。
+        }
+      }
+      await _buildImportedRollup(executor);
+    } catch (_) {
+      // 落库失败不拦导入：原库校验已过，顶替照常。
+    }
+  }
+
+  /// 索引适用性（见 [_finalizeImportedDb]）：从索引语句里解出
+  /// 目标表与列组，目标列缺任一回 false；该表已有索引覆盖同
+  /// 一组列（顺序无关）回 false；其余（含解不出语句、探针答
+  /// 复不像真列信息）一律回 true 走老口径。
+  static Future<bool> _indexApplicable(
+    SqlImportExecutor executor,
+    String sql,
+  ) async {
+    final match = RegExp(
+      r'ON\s+"?(\w+)"?\s*\(([^)]+)\)',
       caseSensitive: false,
-    ).hasMatch(statement);
+    ).firstMatch(sql);
+    if (match == null) return true;
+    final table = match.group(1)!;
+    final columns = [
+      for (final c in match.group(2)!.split(','))
+        c.trim().replaceAll('"', '').toLowerCase(),
+    ]..removeWhere((c) => c.isEmpty);
+    if (columns.isEmpty) return true;
+    try {
+      final cols = await executor.query(
+        'PRAGMA table_info(${_ident(table)})',
+      );
+      // 答复不像真列信息（每行都该有非空 name）时不下结论。
+      if (cols.isEmpty ||
+          cols.any((r) => (r['name']?.toString() ?? '').isEmpty)) {
+        return true;
+      }
+      final existing = {
+        for (final r in cols) r['name'].toString().toLowerCase(),
+      };
+      if (!columns.every(existing.contains)) return false;
+      final indexRows = await executor.query(
+        'PRAGMA index_list(${_ident(table)})',
+      );
+      for (final row in indexRows) {
+        final name = row['name']?.toString() ?? '';
+        if (name.isEmpty) continue;
+        final info = await executor.query(
+          'PRAGMA index_info(${_ident(name)})',
+        );
+        if (info.isEmpty ||
+            info.any((r) => (r['name']?.toString() ?? '').isEmpty)) {
+          continue;
+        }
+        final covered = {
+          for (final r in info) r['name'].toString().toLowerCase(),
+        };
+        if (covered.length == columns.length &&
+            covered.containsAll(columns)) {
+          return false;
+        }
+      }
+    } catch (_) {
+      return true;
+    }
+    return true;
+  }
+
+  /// 名册汇总表落库：算法与旧开库后台重建（已删的 _ensureVideoRollup）
+  /// 一字不差——按名字归并同一个人（被拆成两行的作品数相加、头像
+  /// 取第一条能加载的、最新作品日期取最大、有一行男优就算男优），
+  /// 签名 `v2:actresses 行数/video_actress 行数` 与读侧口径一致；
+  /// 转储自带汇总表且签名对得上时跳过重建（自家导出再导回的往返
+  /// 不白跑一遍全量聚合）。先写临时表再换名，读侧要么见旧表要么
+  /// 见新表；这里跑在导入临时库上，中途失败整单导入按失败收尾、
+  /// 临时文件会被清掉，不留半成品。
+  /// 名册汇总表重建的公开入口（2026-11-27 磁力分类库并存导入
+  /// 用）：并/删磁力库后作品与关联变了，汇总表要跟着重建，
+  /// 算法与整库导入落库时一字不差。
+  static Future<void> rebuildRollup(SqlImportExecutor executor) =>
+      _buildImportedRollup(executor);
+
+  static Future<void> _buildImportedRollup(
+    SqlImportExecutor executor,
+  ) async {
+    final sourceCounts = await executor.query(
+      'SELECT (SELECT COUNT(*) FROM actresses) AS a, '
+      '(SELECT COUNT(*) FROM video_actress) AS v',
+    );
+    final aCount = (sourceCounts.first['a'] as num?)?.toInt() ?? 0;
+    final vCount = (sourceCounts.first['v'] as num?)?.toInt() ?? 0;
+    // 汇总表版本 v2：2026-11-24 头像归并改只接受能加载的地址后，
+    // 旧版汇总表里已存的裸域名头像必须重建一次才掉；版本号写进
+    // 签名，读侧/再导入时认得出（与旧重建同一口径）。
+    final signature = 'v2:$aCount/$vCount';
+
+    await executor.execute(
+      'CREATE TABLE IF NOT EXISTS actress_rollup ('
+      'name TEXT PRIMARY KEY, '
+      'first_rowid INTEGER NOT NULL, '
+      'avatar TEXT NOT NULL DEFAULT \'\', '
+      'works INTEGER NOT NULL DEFAULT 0, '
+      'sex TEXT NOT NULL DEFAULT \'\', '
+      'last_date TEXT NOT NULL DEFAULT \'\')',
+    );
+    await executor.execute(
+      'CREATE TABLE IF NOT EXISTS actress_rollup_meta ('
+      'key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
+    final meta = await executor.query(
+      "SELECT value FROM actress_rollup_meta WHERE key = 'signature' "
+      'LIMIT 1',
+    );
+    final current = meta.isEmpty
+        ? ''
+        : (meta.first['value']?.toString() ?? '');
+    final rollupRows = await executor.query(
+      'SELECT COUNT(*) AS c FROM actress_rollup',
+    );
+    final rollupCount = rollupRows.isEmpty
+        ? 0
+        : ((rollupRows.first['c'] as num?)?.toInt() ?? 0);
+    if (current == signature && rollupCount > 0) return;
+
+    // 按名字归并：每类作品数 + 最新日期先算出来，再按人名累加。
+    // 瘦身库没有 vod_pubdate 列：日期一律空（汇总表的 last_date
+    // 随之为 ''，读侧「最近更新」排序在瘦身库上退化成名字序，
+    // 不许为了凑日期去引用不存在的列把整张汇总表建废）。探
+    // 不出列信息时按有列处理（老口径）。
+    var hasPubdate = true;
+    try {
+      final videoCols = await executor.query('PRAGMA table_info(videos)');
+      final names = {
+        for (final r in videoCols)
+          if (r['name'] != null) r['name'].toString().toLowerCase(),
+      };
+      if (names.isNotEmpty) hasPubdate = names.contains('vod_pubdate');
+    } catch (_) {
+      // 探不出就按老口径走，下面的查询失败由收尾落库的吞错兜底。
+    }
+    final perCate = await executor.query(
+      'SELECT va.cate_id AS cate_id, COUNT(*) AS n, '
+      "${hasPubdate ? 'MAX(v.vod_pubdate)' : "''"} AS d "
+      'FROM video_actress va '
+      'LEFT JOIN videos v ON v.vod_id = va.vod_id '
+      'GROUP BY va.cate_id',
+    );
+    final works = <String, int>{};
+    final dates = <String, String>{};
+    for (final row in perCate) {
+      final cateId = row['cate_id']?.toString() ?? '';
+      if (cateId.isEmpty) continue;
+      works[cateId] = (row['n'] as num?)?.toInt() ?? 0;
+      final d = row['d']?.toString() ?? '';
+      if (d.isNotEmpty) dates[cateId] = d;
+    }
+    final hasSex = (await executor.query(
+      'PRAGMA table_info(actresses)',
+    )).any((r) => (r['name']?.toString() ?? '') == 'sex');
+    // 瘦身库 actresses 是 WITHOUT ROWID 表，没有 rowid 可取：
+    // first_rowid 改按查询顺序在 Dart 侧编号（读侧在瘦身库上
+    // 本就按名字映射重算人物 id，这个值只作占位与排序稳定
+    // 用）。判不出表定义时按有 rowid 处理（老口径）。
+    var actressesWithoutRowid = false;
+    try {
+      final ddlRows = await executor.query(
+        "SELECT sql FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'actresses'",
+      );
+      final ddl = ddlRows.isEmpty
+          ? ''
+          : (ddlRows.first['sql']?.toString() ?? '');
+      actressesWithoutRowid = ddl.toUpperCase().contains('WITHOUT ROWID');
+    } catch (_) {
+      // 探不出就按老口径走。
+    }
+    final people = await executor.query(
+      actressesWithoutRowid
+          ? 'SELECT name AS name, cate_id AS cate_id, '
+                "COALESCE(NULLIF(avatar,''),'') AS avatar, "
+                "${hasSex ? "COALESCE(NULLIF(sex,''),'')" : "''"} AS sex "
+                'FROM actresses'
+          : 'SELECT rowid AS rid, name AS name, cate_id AS cate_id, '
+                "COALESCE(NULLIF(avatar,''),'') AS avatar, "
+                "${hasSex ? "COALESCE(NULLIF(sex,''),'')" : "''"} AS sex "
+                'FROM actresses',
+    );
+    final byName = <String, _ImportRollupAcc>{};
+    var syntheticRid = 0;
+    for (final row in people) {
+      final name = row['name']?.toString() ?? '';
+      final cateId = row['cate_id']?.toString() ?? '';
+      if (name.isEmpty || cateId.isEmpty) continue;
+      final acc = byName.putIfAbsent(
+        name,
+        () => _ImportRollupAcc(
+          actressesWithoutRowid
+              ? ++syntheticRid
+              : (row['rid'] as num).toInt(),
+        ),
+      );
+      final avatar = row['avatar']?.toString() ?? '';
+      // 第一批有效头像才占坑：裸域名行在前也不赢，后面的完整
+      // 头像照样能补进来；同名全是坏地址时留空（列表画圆圈）。
+      acc.avatar = preferLoadableAvatar(acc.avatar, avatar);
+      if ((row['sex']?.toString() ?? '') == 'male') acc.sex = 'male';
+      acc.works += works[cateId] ?? 0;
+      final d = dates[cateId];
+      if (d != null && d.compareTo(acc.lastDate) > 0) acc.lastDate = d;
+    }
+
+    await executor.execute('DROP TABLE IF EXISTS actress_rollup_new');
+    await executor.execute(
+      'CREATE TABLE actress_rollup_new ('
+      'name TEXT PRIMARY KEY, '
+      'first_rowid INTEGER NOT NULL, '
+      'avatar TEXT NOT NULL DEFAULT \'\', '
+      'works INTEGER NOT NULL DEFAULT 0, '
+      'sex TEXT NOT NULL DEFAULT \'\', '
+      'last_date TEXT NOT NULL DEFAULT \'\')',
+    );
+    // 分批生成 INSERT（每条 200 行、每 2000 行提交一次）：临时库
+    // 还没顶替，慢一点没关系，别把语句攒成一整坨撑爆内存。
+    final names = byName.keys.toList();
+    var pending = <String>[];
+    Future<void> flushPending() async {
+      if (pending.isEmpty) return;
+      final batch = pending;
+      pending = <String>[];
+      await executor.executeBatch(batch);
+    }
+
+    final rowSql = StringBuffer();
+    var rowsInStatement = 0;
+    void appendRow(String name, _ImportRollupAcc acc) {
+      if (rowsInStatement > 0) rowSql.write(',');
+      rowSql.write(
+        '(${_q(name)},${acc.firstRowid},${_q(acc.avatar)},${acc.works},'
+        '${_q(acc.sex)},${_q(acc.lastDate)})',
+      );
+      rowsInStatement++;
+      if (rowsInStatement >= 200) {
+        pending.add(
+          'INSERT INTO actress_rollup_new VALUES $rowSql',
+        );
+        rowSql.clear();
+        rowsInStatement = 0;
+      }
+    }
+
+    for (var i = 0; i < names.length; i++) {
+      appendRow(names[i], byName[names[i]]!);
+      if (pending.length >= 10) await flushPending();
+    }
+    if (rowsInStatement > 0) {
+      pending.add('INSERT INTO actress_rollup_new VALUES $rowSql');
+    }
+    await flushPending();
+    await executor.execute('DROP TABLE IF EXISTS actress_rollup');
+    await executor.execute(
+      'ALTER TABLE actress_rollup_new RENAME TO actress_rollup',
+    );
+    await executor.execute(
+      'INSERT OR REPLACE INTO actress_rollup_meta (key, value) '
+      "VALUES ('signature', ${_q(signature)})",
+    );
   }
 
   /// 语句头一个词（INSERT / CREATE / PRAGMA / BEGIN / COMMIT …）。
-  ///
-  /// 注意：语句自带尾部分号，'COMMIT;' 按空白/括号切会得到
-  /// 'COMMIT;'（没有空白可切），与 'COMMIT' 对不上、会被当成
-  /// 普通语句执行——真 sqlite 里没有活动事务时 COMMIT 直接抛
-  /// 错，整个导入在最后一步失败（v3 .sql 末行就是裸 COMMIT;，
-  /// 2026-11-25 移植后复核发现，魔蚁版同款问题）。先去掉尾部
-  /// 分号再取头词。
+  /// 分号也算分隔符：转储尾巴的 `COMMIT;` 头词必须是 COMMIT，
+  /// 否则事务起止跳过判定漏掉它、会被当普通语句执行（无活动
+  /// 事务时报错，旧版没跳过韧性时会把导入在最后一步炸掉）。
   static String _statementHead(String statement) {
-    final text = statement
-        .trimLeft()
-        .replaceFirst(RegExp(r';\s*$'), '');
-    final end = text.indexOf(RegExp(r'\s|\('));
+    final text = statement.trimLeft();
+    final end = text.indexOf(RegExp(r'[\s(;]'));
     final head = (end < 0 ? text : text.substring(0, end)).toUpperCase();
     // CREATE TABLE / CREATE INDEX / CREATE UNIQUE INDEX：头词都是 CREATE。
     return head;
+  }
+
+  /// .dump 统计语句判定（导入前过滤，不执行、不计跳过）：
+  /// ANALYZE 整类（带不带目标、目标是 sqlite_schema 还是
+  /// sqlite_master 都算）；目标表是 sqlite_stat1 / sqlite_stat4
+  /// 的写入类语句（INSERT/DELETE/UPDATE/CREATE/DROP）一并算。
+  /// 判定锚在语句开头的结构上，不做全文子串匹配——数据值里
+  /// 出现 sqlite_stat1 字样（如标题文本）不误伤。
+  static bool _isStatisticsStatement(String statement, String head) {
+    if (head == 'ANALYZE') return true;
+    return RegExp(
+      r'^(?:INSERT\s+INTO|DELETE\s+FROM|UPDATE|'
+      r'CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|'
+      r'DROP\s+TABLE(?:\s+IF\s+EXISTS)?)\s+"?sqlite_stat[14]\b',
+      caseSensitive: false,
+    ).hasMatch(statement.trimLeft());
+  }
+
+  /// 语句的目标表名（跳过计数按表归类用）：INSERT INTO / CREATE
+  /// TABLE / ALTER TABLE / DROP TABLE 取表名，其余取头词小写。
+  static String _statementTable(String statement) {
+    final match = RegExp(
+      r'(?:INSERT\s+INTO|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|'
+      r'ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)\s+"?(\w+)',
+      caseSensitive: false,
+    ).firstMatch(statement.trimLeft());
+    if (match != null) return match.group(1)!.toLowerCase();
+    return _statementHead(statement).toLowerCase();
   }
 
   /// 校验临时库：四张必备表都在、作品与播放地址都大于 0。
@@ -657,33 +1281,64 @@ class ActressSqlImporter {
   static bool _isAvatarColumnName(String column) =>
       _avatarColumnNames.contains(normalizeDbFieldName(column));
 
-  /// 瘦身 staged 库结构校验：四张必备表在、关键列在（分类与
-  /// 标签已并进 videos 行内列）。缺什么报什么，不许含糊到
-  /// 校验段才失败。
-  Future<void> _validateSlimStaged(SqlImportExecutor executor) async {
-    const required = <String, List<String>>{
-      'videos': ['vod_id', 'title', 'pic_url', 'category', 'tags'],
-      'actresses': ['cate_id', 'name', 'avatar'],
-      'video_actress': ['vod_id', 'cate_id'],
-      'video_play_urls': ['vod_id', 'play_url'],
-    };
-    for (final entry in required.entries) {
-      final cols = await executor.query(
-        'PRAGMA table_info(${_ident(entry.key)})',
+  /// 整份（三段合一）文件的段落位（双边通用口径，2026-11-28）：
+  /// 凡人整份文件是 bundle_manifest 清单＋三段 seg_ 前缀表——
+  /// seg_actress_* 是合并库本体（与两段合并 .sql 同一份数据的
+  /// 分段形态，磁力线路就在它的 video_play_urls 里）、
+  /// seg_magnet_* 是同批磁力数据的独立成段、seg_site_* 是站点
+  /// 段。本树只要演员＋磁力：演员段整段改回原表名（改名后与导
+  /// 入两段合并 .sql 完全同路，归一化走标准库快捷通道）；磁力
+  /// 段整段丢弃不落库（数据已随演员段进库，丢弃不丢数据）；
+  /// 站点段不进女优库：按原口径从临时库丢弃；清单表一并
+  /// 丢弃。火蚁侧另有共池镜像吸收＋落位旁路（pool_site_store /
+  /// pool_site_landing），凡人无此二宿主、站点库是独立的签名
+  /// site_library 格式且只经站源管理单独导入，整搬时按裁决摘除
+  /// 该旁路——丢的行为仅是「整份文件里的站点段顺带登记进站点
+  /// 库」，用户把同一文件走站源管理导入即可补回，女优库导入
+  /// 本身不受影响。门只认整份形态三件套（清单表在、演员段作品表在、无
+  /// 同名原表），普通女优库/合并库文件一概不进这一步。演员段
+  /// 里改名撞上已有原表名的，丢分段副本保原表。
+  Future<void> _adoptBundleSegments(SqlImportExecutor executor) async {
+    final tableRows = await executor.query(
+      "SELECT name FROM sqlite_master WHERE type='table'",
+    );
+    final tables = <String>{
+      for (final row in tableRows) '${row['name']}',
+    }..removeWhere((t) => t.startsWith('sqlite_'));
+    const actressPrefix = 'seg_actress_';
+    if (!tables.contains('bundle_manifest') ||
+        !tables.contains('${actressPrefix}videos') ||
+        tables.contains('videos')) {
+      return;
+    }
+    // 站点段在凡人不吸收不落位（见方法头），随下方 drops 丢弃。
+    final renames = <String, String>{};
+    final claimed = <String>{};
+    final drops = <String>[];
+    for (final table in tables) {
+      if (table.startsWith(actressPrefix)) {
+        final plain = table.substring(actressPrefix.length);
+        if (plain.isEmpty) continue;
+        if (tables.contains(plain) || claimed.contains(plain)) {
+          drops.add(table);
+        } else {
+          renames[table] = plain;
+          claimed.add(plain);
+        }
+      } else if (table == 'bundle_manifest' ||
+          table.startsWith('seg_magnet_') ||
+          table.startsWith('seg_site_')) {
+        drops.add(table);
+      }
+    }
+    for (final entry in renames.entries) {
+      await executor.execute(
+        'ALTER TABLE ${_ident(entry.key)} RENAME TO '
+        '${_ident(entry.value)}',
       );
-      if (cols.isEmpty) {
-        throw StateError('瘦身库缺表：${entry.key}，不是瘦身库');
-      }
-      final names = {for (final col in cols) '${col['name'] ?? ''}'};
-      final missing = [
-        for (final col in entry.value)
-          if (!names.contains(col)) col,
-      ];
-      if (missing.isNotEmpty) {
-        throw StateError(
-          '瘦身库 ${entry.key} 缺列：${missing.join('、')}，不是瘦身库',
-        );
-      }
+    }
+    for (final table in drops) {
+      await executor.execute('DROP TABLE IF EXISTS ${_ident(table)}');
     }
   }
 
@@ -698,17 +1353,6 @@ class ActressSqlImporter {
     SqlImportExecutor executor, {
     required void Function(int rows) onNormalized,
   }) async {
-    // 瘦身库闸（2026-11-29 瘦身批）：回放出的 staged 库自带
-    // schema_meta format='actress_library_slim' 时，它本身
-    // 就是瘦身标准结构——直接认、跳过下面整套归一化，绝不
-    // 许被 _normalizeToStandard 改名重建成完整库结构（导入
-    // 后工作库必须仍是瘦身结构）。结构不齐（缺必备表/列）
-    // 在这里就报缺表缺列，不放行到校验段含糊失败。
-    final metaInfo = await readActressLibraryVersion(executor.query);
-    if (isSlimActressFormat(metaInfo.format)) {
-      await _validateSlimStaged(executor);
-      return 0;
-    }
     final tableRows = await executor.query(
       "SELECT name FROM sqlite_master WHERE type='table'",
     );
@@ -744,6 +1388,17 @@ class ActressSqlImporter {
       }
       return 0;
     }
+    // 瘦身库（2026-11-29 新增并行格式）：schema_meta 标记是
+    // actress_library_slim，或结构就是瘦身形（videos 有
+    // category/tags 两列、没有 m3u8_url/vod_play_url 双胞胎
+    // 列）——原样过：不归一化、不补建可选表。瘦身结构就是它
+    // 自己的标准形；走归一化反而会把 WITHOUT ROWID 与行内
+    // 标签的体积优势全丢掉，还会因作品行里没有播放地址列被
+    // 误判成「没有播放地址的行」整批跳过。原完整库的识别与
+    // 归一化一字不动（本档只认瘦身标记/瘦身结构）。
+    if (await _isSlimLibraryImport(executor, tableColumns)) {
+      return 0;
+    }
     if (_isStandardLibrary(tableColumns)) {
       // 标准库：可选表缺了就补建空表（首页分类/标签读它们）。
       for (final optional in ['video_category', 'video_tag']) {
@@ -760,6 +1415,41 @@ class ActressSqlImporter {
       pkColumns,
       onNormalized: onNormalized,
     );
+  }
+
+  /// 临时库的 schema_meta format 值（没有这张表/没有 format
+  /// 行/查不动时回 null）。
+  static Future<String?> _schemaMetaFormat(
+    SqlImportExecutor executor,
+  ) async {
+    try {
+      final rows = await executor.query(
+        "SELECT value FROM schema_meta WHERE key = 'format' LIMIT 1",
+      );
+      if (rows.isEmpty) return null;
+      return rows.first['value']?.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 是不是瘦身库（导入侧判定）：schema_meta 标记说了算；没
+  /// 有标记时按结构兜底（videos 有 category 与 tags 两列、且
+  /// 没有双胞胎播放列）。标记在但不是瘦身值时以标记为准回
+  /// false——不许让结构兜底把带标记的原库误判成瘦身。
+  Future<bool> _isSlimLibraryImport(
+    SqlImportExecutor executor,
+    Map<String, List<String>> tableColumns,
+  ) async {
+    final format = await _schemaMetaFormat(executor);
+    if (format != null) return format == actressDbSlimLibraryMarker;
+    final videoColumns = tableColumns['videos'];
+    if (videoColumns == null) return false;
+    final lower = videoColumns.map((c) => c.toLowerCase()).toSet();
+    return lower.contains('category') &&
+        lower.contains('tags') &&
+        !lower.contains('m3u8_url') &&
+        !lower.contains('vod_play_url');
   }
 
   bool _isStandardLibrary(Map<String, List<String>> tableColumns) {
@@ -795,8 +1485,19 @@ class ActressSqlImporter {
     if (works == null) {
       throw StateError('认不出作品表：没有同时带标题与播放地址的表');
     }
-    final titleCol = works.columnFor(GenericDbRole.title)!;
-    final playCol = works.columnFor(GenericDbRole.playUrl)!;
+    // 宽容分类的退一步分支会选出「标题在主表、播放地址在副表」
+    // 的作品表：它自己没有地址列。这里旧写法用 ! 强取，地址列
+    // 为空时直接崩成英文 Null check 异常、原样糊到用户脸上
+    // （2026-11-29 终端用户实报，截图 15615）。改成空值安全：
+    // 明确拒收并给中文原因——停导、原库不动，不许再崩英文。
+    final titleCol = works.columnFor(GenericDbRole.title);
+    final playCol = works.columnFor(GenericDbRole.playUrl);
+    if (titleCol == null || playCol == null) {
+      throw StateError(
+        '认不出这份库的结构：作品表缺标题列或播放地址列'
+        '（播放地址单独放在另一张表里的库暂时导不了），原数据库没有改动',
+      );
+    }
     final persons =
         schema.personsTable ?? _personsTableFallback(schema, works);
 
@@ -836,9 +1537,9 @@ class ActressSqlImporter {
           executor,
           personsTable,
           columns: [
-            if (personsIdCol != null) personsIdCol,
+            ?personsIdCol,
             personsNameCol,
-            if (personsAvatarCol != null) personsAvatarCol,
+            ?personsAvatarCol,
           ],
           onBatch: (rows) async {
             final inserts = <String>[];
@@ -880,12 +1581,12 @@ class ActressSqlImporter {
     final readColumns = <String>{
       titleCol,
       playCol,
-      if (codeCol != null) codeCol,
-      if (coverCol != null) coverCol,
-      if (categoryCol != null) categoryCol,
-      if (actressCol != null) actressCol,
-      if (dateCol != null) dateCol,
-      if (worksAvatarCol != null) worksAvatarCol,
+      ?codeCol,
+      ?coverCol,
+      ?categoryCol,
+      ?actressCol,
+      ?dateCol,
+      ?worksAvatarCol,
     }.toList();
     var skipped = 0;
     var normalized = 0;
@@ -1049,4 +1750,20 @@ class ActressSqlImporter {
     }
     return names;
   }
+}
+
+/// 名册汇总累加器（导入时落库用，与旧开库重建的归并口径一致）：
+/// 同一个人被拆成多行时，作品数相加、头像取第一条能加载的
+/// （裸域名跳过）、最新作品日期取最大。
+class _ImportRollupAcc {
+  _ImportRollupAcc(this.firstRowid);
+
+  final int firstRowid;
+  String avatar = '';
+  int works = 0;
+  String lastDate = '';
+
+  /// 性别按人归并（同一名字下有一行是男优就算男优）；默认未知
+  /// （''），没有男优行只说明没确认过性别，不等于女。
+  String sex = '';
 }

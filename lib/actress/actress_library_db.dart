@@ -8,7 +8,7 @@ import '../services/import_debug_log.dart';
 import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_source.dart';
 import 'actress_library_version.dart';
-import 'actress_magnet_library.dart' show ActressMagnetAutoRegistration;
+import 'actress_magnet_library.dart' show backfillMagnetAutoRegistration;
 import 'actress_models.dart'
     show
         actressCanonicalCode,
@@ -16,8 +16,6 @@ import 'actress_models.dart'
         actressNameKey,
         avCodeBareForm,
         canonicalAvCodeKey;
-import 'actress_mytv_bind.dart';
-
 /// 合并演员库页的本地女优库兜底查询：参数化只读 SQL 的形态。
 /// 测试注入假实现，真机走 sqflite 独立只读连接。
 typedef ActressLibRawQuery =
@@ -41,9 +39,10 @@ typedef ActressLibPathResolver = Future<String?> Function();
 /// - 硬线排除：类型名明确指向未成年题材的那一类，在所有查询里
 ///   整体过滤（只过滤结果，不删库数据）。
 ///
-/// 库形态两种都走同一条路：路径由 [ActressMytvBind] 解析——
-/// 安卓是 MYTV/db/女优库.db 直读（或 SAF 镜像落点），iOS 是
-/// .sql 导入落成的私有库；本服务只认解析出的路径。开库纪律与
+/// 路径由 [ActressDbSource] 生效路径解析——只认导入版
+/// （2026-11-29 用户令、2026-11-30 整搬批收口）：只有 imported
+/// 槽里经导入激活的库才有路径，外置 MYTV/db 直读兜底已摘除，
+/// 未导入时本服务回未就绪、页面出导入引导。开库纪律与
 /// 原生库页同款：openDatabase 只读、不传 version、无
 /// onCreate/onUpgrade、只读 PRAGMA 组（见
 /// [applyActressDbReadPragmas]），独立连接（singleInstance:
@@ -149,12 +148,15 @@ class ActressLibraryDbFallback {
     }
     // 存量补登记（2026-11-28 用户令）：导入槽里有磁力作品却
     // 没登记的库（旧版走女优库激活路导入的合并库等），打开
-    // 前自动补一次，用户不用重导。只写导入槽、外置兜底库不
-    // 碰，失败不挡开库（兜底类内部已吞错）。补登记会改文件，
-    // 放在文件戳计算之前，戳按补完后的文件算。仅生产默认
-    // 装配启用（见 _backfillOnOpen）。
+    // 前自动补一次，用户不用重导。失败不挡开库（补登记函数
+    // 内部已吞错）。补登记会改文件，放在文件戳计算之前，戳
+    // 按补完后的文件算。仅生产默认装配启用（见
+    // _backfillOnOpen）。2026-11-30 整搬批切片 2B 改接搬运
+    // 后的 backfillMagnetAutoRegistration：入参就是本次解析
+    // 出的生效路径——只认导入版口径下生效路径恒为导入槽
+    // 库，与旧 backfillImportedSlot「只写导入槽」同义。
     if (_backfillOnOpen) {
-      await ActressMagnetAutoRegistration.backfillImportedSlot();
+      await backfillMagnetAutoRegistration(path);
     }
     final stamp = _stampOf(path) ?? path;
     if (_query != null && _openStamp == stamp) return _query;

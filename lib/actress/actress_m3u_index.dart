@@ -190,9 +190,9 @@ class WhosM3uIndex {
             (byActress[nameKey] ??= []).add(entry);
             names.add(entry.vodActor);
           }
-          // 等价键全登记：前缀形/正番号形两键都可达。
-          for (final codeKey in avCodeMatchKeys(entry.vodCode)) {
-            (byCode[codeKey] ??= []).add(entry);
+          // 序号前缀兼容（2026-11-29）：等价键全登记。
+          for (final key in avCodeMatchKeys(entry.vodCode)) {
+            (byCode[key] ??= []).add(entry);
           }
         }
       }
@@ -344,17 +344,16 @@ class WhosM3uIndex {
     final keys = avCodeMatchKeys(codeKey);
     if (keys.isEmpty) return const [];
     final out = <ActressJsonEntry>[];
-    final seen = <ActressJsonEntry>{};
     final user = await _userEntries();
     for (final key in keys) {
-      for (final e in user.byCode[key] ?? const <ActressJsonEntry>[]) {
-        if (seen.add(e)) out.add(e);
-      }
+      out.addAll(user.byCode[key] ?? const []);
     }
     try {
       final manifest = await _manifest();
       final codeMap = manifest['code'];
       if (codeMap is! Map) return out;
+      // 序号前缀兼容（2026-11-29）：manifest 按旧键登记，等价键
+      // 逐个试；分片行比对改等价键集合交集。
       final shardIdxs = <int>{
         for (final key in keys)
           if (codeMap.containsKey(key)) ..._shardIdxs(codeMap[key]),
@@ -371,7 +370,7 @@ class WhosM3uIndex {
           for (final row in rows) {
             if (row is List &&
                 row.length > 1 &&
-                avCodesMatch(row[1].toString(), codeKey)) {
+                avCodeKeysOverlap(row[1].toString(), codeKey)) {
               out.add(_rowToEntry(actress, row));
             }
           }
@@ -397,6 +396,7 @@ class WhosM3uIndex {
       }
     }
     for (final codeKey in codeKeys) {
+      // 序号前缀兼容（2026-11-29）：等价键任一登记即算有。
       if (avCodeMatchKeys(codeKey).any(user.byCode.containsKey)) {
         return true;
       }

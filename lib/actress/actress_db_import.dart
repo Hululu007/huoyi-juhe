@@ -41,6 +41,23 @@ import 'actress_sql_import.dart';
 ///
 /// 报错全中文且分开说：文件读不到 / 格式不对 / 作品数为 0 /
 /// 复制失败（空间不足等）各是各的文案。
+///
+/// 【2026-11-30 整搬批切片 2B 处置：保留为兼容门面，不删】
+/// 本文件原定优先删除、消费方改接 ActressSqlImporter /
+/// ActressDirectDbImporter，但实查牵连过大：import_job_service
+/// （后台导入任务）、source_management_page、
+/// site_library_bundle 三处生产消费 + 9 个以上测试文件都按
+/// 本服务的构造注入面（dbValidator / dbVersionChecker /
+/// magnetDbOpener 可注入校验与开库）装配；且
+/// ActressDirectDbImporter 的校验口径（必备四表＋播放地址
+/// 数 >0）严于本门面（还认通用结构作品表），全量改接会拒
+/// 收现行可导的库。故按备选保留门面：.sql 路本就委托搬运
+/// 后的 [ActressSqlImporter]；磁力自动登记已改委托搬运后
+/// 的 [SqfliteMagnetLibraryStore.ensureAutoRegistered]；
+/// .db/.db.gz 的先验后换保留门面实现（换库纪律与直导器同
+/// 套：关连接→.bak→改名顶替→失败恢复），对外 API 形状
+/// （ActressDbImportService / ActressDbImportOutcome /
+/// validateActressDbFile）不变。
 
 /// .db 校验结果：认得出作品表且作品数 > 0 才 [ok]。
 class ActressDbValidation {
@@ -462,11 +479,24 @@ class ActressDbImportService {
     String sourceName,
   ) async {
     try {
-      await autoRegisterMagnetCategoriesInDbFile(
-        importedPath,
-        sourceName: sourceName,
-        openDb: _magnetDbOpener,
-      );
+      // 委托搬运后的磁力库存储（2026-11-30 整搬批切片 2B）：
+      // 旧 autoRegisterMagnetCategoriesInDbFile 已随火蚁版
+      // actress_magnet_library 退役，现口径是开库后调
+      // SqfliteMagnetLibraryStore.ensureAutoRegistered。
+      // 测试注入了 magnetDbOpener（ffi 直开）时用它开库、
+      // 不走 sqflite 缺省路，与旧注入语义一致。
+      final opener = _magnetDbOpener;
+      final SqfliteMagnetLibraryStore store;
+      if (opener != null) {
+        store = SqfliteMagnetLibraryStore(await opener(importedPath));
+      } else {
+        store = await SqfliteMagnetLibraryStore.openPath(importedPath);
+      }
+      try {
+        await store.ensureAutoRegistered(sourceName: sourceName);
+      } finally {
+        await store.close();
+      }
       return const [];
     } catch (_) {
       return const ['磁力分类这次没登记上（不影响看库，打开演员库时会自动补登记）'];

@@ -145,6 +145,8 @@ class DramaDetail {
     this.related = const [],
     this.tags = const [],
     this.magnets = const [],
+    this.extraInfo = const [],
+    this.castNames = const [],
   });
   final Drama drama;
   final List<Episode> episodes;
@@ -155,6 +157,17 @@ class DramaDetail {
   final List<DetailTag> tags;
   final List<MagnetLink> magnets;
 
+  /// 附加信息行（标签 → 值）：火蚁 DramaDetail 同名字段，搬运
+  /// 件（actress_online_detail / javdb_view）在构造详情时传入
+  /// （在线源详情页自带的发行日期/长度/制作商等，源里有才带，
+  /// 没有就是空——不编造）。纯增量补齐：凡人既有构造点不传
+  /// 即空、行为不变。
+  final List<(String, String)> extraInfo;
+
+  /// 结构化演员名（火蚁同名字段）：搬运件构造详情时的回落
+  /// 演员名数据源，源里没有就是空。
+  final List<String> castNames;
+
   DramaDetail withDrama(Drama value) => DramaDetail(
     value,
     episodes,
@@ -164,6 +177,8 @@ class DramaDetail {
     related: related,
     tags: tags,
     magnets: magnets,
+    extraInfo: extraInfo,
+    castNames: castNames,
   );
 
   DramaDetail withEpisodes(List<Episode> value) => DramaDetail(
@@ -175,6 +190,8 @@ class DramaDetail {
     related: related,
     tags: tags,
     magnets: magnets,
+    extraInfo: extraInfo,
+    castNames: castNames,
   );
 }
 

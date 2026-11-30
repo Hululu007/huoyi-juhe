@@ -4,10 +4,9 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
 /// 演员库在线源（123AV / PH）的纯解析层：只吃网页文本、吐结构，
-/// 不碰网络与界面。2026-11-27 照魔蚁侧修正版逐条移植（123AV 取址
-/// 改内联 player JSON + /stream 接口、嵌入域名现读不写死；PH 走
-/// flashvars mediaDefinitions），魔蚁侧 AV01 / Jable 两源不在
-/// 修仙版范围，未搬。
+/// 不碰网络与界面。与演员库合并网页里两站适配器的取数口径逐条
+/// 对齐（列表/详情/取流），合并页路线作废后逻辑搬到这里，改由
+/// Dart 直连实现（见 actress_online_sources.dart）。
 ///
 /// 本文件只依赖 dart:convert 与 package:html，方便离线拿真页面
 /// 样本直接验解析。
@@ -146,7 +145,12 @@ String phListUrl({
 }) {
   final kw = query.trim();
   if (kw.isNotEmpty) {
-    final base = '$phSite/video/search?search=${Uri.encodeQueryComponent(kw)}';
+    // PH 搜索对大小写不敏感、且服务端会把大写关键词 301 跳到
+    // 小写地址（2026-11-27 实测 search=OFJE-712 → 301 →
+    // search=ofje-712）：直接用小写发，省一跳重定向——PH 链路
+    // 本来就慢，多一跳容易吃满 25 秒取数预算落「搜索失败」。
+    final base =
+        '$phSite/video/search?search=${Uri.encodeQueryComponent(kw.toLowerCase())}';
     return page > 1 ? '$base&page=$page' : base;
   }
   final qs = <String>[
@@ -155,22 +159,6 @@ String phListUrl({
     if (page > 1) 'page=$page',
   ];
   return '$phSite/video${qs.isEmpty ? '' : '?${qs.join('&')}'}';
-}
-
-/// PH 查无此物时的 404 模板页签名：HTTP 404、标题「没发现
-/// 页面」、正文 1MB 全是推荐位（火蚁 2026-11-28 实拉定性）。
-/// 这是「未找到」不是取数失败——判读只认 <title> 签名、只在
-/// PH 源内用，不动全局 HTTP 口径（凡人 ContentHttp 本就不按
-/// 状态码抛错，404 正文会直接流进解析，不判就会把 60 条推
-/// 荐位冒充搜索结果）。
-bool phIsNotFoundPage(String htmlText) {
-  final match = RegExp(
-    r'<title[^>]*>(.*?)</title>',
-    dotAll: true,
-    caseSensitive: false,
-  ).firstMatch(htmlText);
-  final title = match?.group(1) ?? '';
-  return title.contains('没发现页面') || title.contains('Page Not Found');
 }
 
 bool _isPhVideoUrl(String href) => href.contains('view_video.php?viewkey=');
@@ -638,6 +626,283 @@ bool actressPageLooksChallenged(String html) {
       lower.contains('checking your browser');
 }
 
+// AV01（www.av01.media）：以下函数照 AvPlay 反编译的
+// Av01Parser / Av01UrlUtils 逐条移植（API_MAP 第 4 节）。
+
+const av01Site = 'https://www.av01.media';
+
+/// AV01 语言路径段：AvPlay 按界面语言取 cn/tw/en，我们固定
+/// cn（简体）。
+const av01LangSegment = 'cn';
+
+/// slug 规整（toAv01Slug）：去首尾空 → 小写 → 空白/下划线
+/// 串换 '-' → 连 '-' 合并 → 去首尾 '-'。
+String av01SlugForm(String value) {
+  var out = value.trim().toLowerCase();
+  out = out.replaceAll(RegExp(r'[\s_]+'), '-');
+  out = out.replaceAll(RegExp(r'-+'), '-');
+  out = out.replaceAll(RegExp(r'^-+|-+$'), '');
+  return out;
+}
+
+/// 番号归一（normalizeAv01Code）：小写后只留字母数字。
+String av01NormalizeCode(String value) => value
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+/// 从 AV01 地址里取视频 id：路径段里 'video' 段的下一段是
+/// 数字才认（extractAv01VideoId）。
+int? av01VideoIdOf(String url) {
+  final clean = url.split('?').first.split('#').first;
+  final segments = clean.split('/');
+  for (var i = 0; i + 1 < segments.length; i++) {
+    if (segments[i].toLowerCase() == 'video') {
+      return int.tryParse(segments[i + 1]);
+    }
+  }
+  return null;
+}
+
+/// 从 AV01 地址里取 slug：最后一个路径段（extractAv01Slug）。
+String av01SlugOf(String url) {
+  var clean = url.split('?').first.split('#').first;
+  while (clean.endsWith('/')) {
+    clean = clean.substring(0, clean.length - 1);
+  }
+  final idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.substring(idx + 1) : clean;
+}
+
+/// 候选是否命中番号（isAv01CandidateMatch）：slug 规整后相
+/// 等，或候选 slug 以「番号 slug + '-'」开头（带后缀的版本
+/// 也算同一部）。
+bool av01CandidateMatches(String code, String slug) {
+  final target = av01SlugForm(code);
+  final candidate = av01SlugForm(slug);
+  if (target.isEmpty || candidate.isEmpty) return false;
+  return candidate == target || candidate.startsWith('$target-');
+}
+
+/// AV01 搜索页地址（av01SearchPageUrl）。注意：搜索页是纯
+/// JS 应用壳，纯 HTTP 抓回来没有任何 /video/ 链接（2026-11-28
+/// 实拉 7KB 壳页实证），搜索必须走下面的接口路，此地址只留
+/// 作对照。
+String av01SearchUrl(String code) =>
+    '$av01Site/$av01LangSegment/search?q=${Uri.encodeQueryComponent(code.trim())}';
+
+/// AV01 搜索接口地址（av01SearchApiUrl，AvPlay 的
+/// searchVersions 走 postApiResponse 的同一条）：POST
+/// {站根}/api/v1/videos/search?lang=cn&include_facets=true。
+/// 2026-11-28 本机实拉 SNOS-444 回 200、56KB，首条命中
+/// id 219798、dvd_id 与番号逐字对上；GET 同址回 400，不通。
+String av01SearchApiUrl() =>
+    '$av01Site/api/v1/videos/search?lang=$av01LangSegment&include_facets=true';
+
+/// AV01 搜索接口请求体（Av01SearchRequest{query, pagination
+/// {page, limit}} 的 JSON 形）。
+Map<String, dynamic> av01SearchRequestBody(String code, {int limit = 10}) => {
+  'query': code.trim(),
+  'pagination': {'page': 1, 'limit': limit},
+};
+
+/// AV01 详情页地址（av01DetailUrl）：{站根}/{lang}/video/
+/// {id}/{dvd_id 的 slug 形}。
+String av01DetailUrl(int videoId, String dvdId) =>
+    '$av01Site/$av01LangSegment/video/$videoId/${av01SlugForm(dvdId)}';
+
+/// AV01 主清单地址（AvPlay 的 isAv01MasterManifestFor 认的
+/// 规范形）：{站根}/api/v1/videos/{id}/manifest/master.m3u8。
+/// 2026-11-28 本机实拉 id 219798 回 200、452B 真 HLS 主清单
+/// （多档 variant），www 域名上不吃 CDN 凭证 token。
+String av01ManifestUrl(int videoId) =>
+    '$av01Site/api/v1/videos/$videoId/manifest/master.m3u8';
+
+/// AV01 搜索接口回包解析：{"videos":[{id, dvd_id, title,
+/// seo_titles:{cn}, title_translations:{cn}, …}]}。只留
+/// dvd_id 命中番号的候选（[av01CandidateMatches] 口径），
+/// 按 id 去重，最多 8 条；回包不是这个形状回空表（接口异
+/// 常由调用方按失败处理，不在这里吞）。
+List<OnlineVideoCard> parseAv01ApiSearchCards(String text, String code) {
+  if (text.trim().isEmpty) return const [];
+  final decoded = jsonDecode(text);
+  if (decoded is! Map) return const [];
+  final videos = decoded['videos'];
+  if (videos is! List) return const [];
+  final seen = <int>{};
+  final cards = <OnlineVideoCard>[];
+  for (final raw in videos) {
+    if (raw is! Map) continue;
+    final id = raw['id'];
+    final dvdId = (raw['dvd_id'] ?? '').toString().trim();
+    if (id is! num || dvdId.isEmpty) continue;
+    if (!av01CandidateMatches(code, dvdId)) continue;
+    if (!seen.add(id.toInt())) continue;
+    final seo = raw['seo_titles'];
+    final translations = raw['title_translations'];
+    var title = '';
+    if (seo is Map && (seo['cn'] ?? '').toString().trim().isNotEmpty) {
+      title = seo['cn'].toString().trim();
+    } else if (translations is Map &&
+        (translations['cn'] ?? '').toString().trim().isNotEmpty) {
+      title = translations['cn'].toString().trim();
+    } else {
+      title = (raw['title'] ?? '').toString().trim();
+    }
+    cards.add(
+      OnlineVideoCard(
+        pageUrl: av01DetailUrl(id.toInt(), dvdId),
+        title: title.isEmpty ? dvdId : title,
+      ),
+    );
+    if (cards.length >= 8) break;
+  }
+  return cards;
+}
+
+/// AV01 地理接口地址（av01GeoApiUrl）：GET 回
+/// {token_v2, expires, ip, ttl, country}，凭证流的第一步。
+String av01GeoUrl() => '$av01Site/edge/geo.js?json';
+
+/// AV01 搜索页解析（parseSearchVersionsFromHtml）：扫
+/// a[href*=/video/]，地址补绝对、取得到视频 id、slug 命中
+/// 番号才留；按详情页地址去重，最多 8 条。
+List<OnlineVideoCard> parseAv01SearchCards(String html, String code) {
+  if (html.isEmpty) return const [];
+  final doc = html_parser.parse(html);
+  final seen = <String>{};
+  final cards = <OnlineVideoCard>[];
+  for (final a in doc.querySelectorAll('a[href*="/video/"]')) {
+    final href = (a.attributes['href'] ?? '').trim();
+    if (href.isEmpty) continue;
+    final absolute = _absolutize(av01Site, href);
+    if (av01VideoIdOf(absolute) == null) continue;
+    final slug = av01SlugOf(absolute);
+    if (!av01CandidateMatches(code, slug)) continue;
+    if (!seen.add(absolute)) continue;
+    cards.add(OnlineVideoCard(pageUrl: absolute, title: slug));
+    if (cards.length >= 8) break;
+  }
+  return cards;
+}
+
+/// 是不是这部片的主清单（isAv01MasterManifestFor）：地址
+/// （去 # 后）以 {站根}/api/v1/videos/{id}/manifest/
+/// master.m3u8 开头、且去查询串后路径与之全等。
+bool av01IsMasterManifest(String url, int videoId) {
+  final expected = '$av01Site/api/v1/videos/$videoId/manifest/master.m3u8';
+  final noFragment = url.split('#').first;
+  if (!noFragment.toLowerCase().startsWith(expected.toLowerCase())) {
+    return false;
+  }
+  return noFragment.split('?').first.toLowerCase() ==
+      expected.toLowerCase();
+}
+
+/// AV01 详情页校验 + 取主清单（validateDetailPage）：期望
+/// id/slug 从详情页地址取；页里 canonical 的 id/slug 必须
+/// 一致、h1 归一后必须以 slug 归一开头，三关全过后取第一
+/// 条命中主清单规则的 source[src]（补绝对）。任一关不过
+/// 回 null（AvPlay 回 Pending，我们按未找到处理）。
+({String title, String manifest})? parseAv01DetailManifest(
+  String html,
+  String pageUrl,
+) {
+  final videoId = av01VideoIdOf(pageUrl);
+  if (videoId == null) return null;
+  final slug = av01SlugOf(pageUrl);
+  if (html.trim().isEmpty) return null;
+  final doc = html_parser.parse(html);
+  final canonical =
+      doc.querySelector('link[rel="canonical"]')?.attributes['href'] ?? '';
+  if (canonical.trim().isEmpty) return null;
+  if (av01VideoIdOf(canonical) != videoId) return null;
+  if (av01SlugOf(canonical).toLowerCase() != slug.toLowerCase()) {
+    return null;
+  }
+  final h1 = doc.querySelector('h1')?.text.trim() ?? '';
+  if (h1.isEmpty ||
+      !av01NormalizeCode(h1).startsWith(av01NormalizeCode(slug))) {
+    return null;
+  }
+  for (final source in doc.querySelectorAll('source[src]')) {
+    final src = (source.attributes['src'] ?? '').trim();
+    if (src.isEmpty) continue;
+    final absolute = _absolutize(av01Site, src);
+    if (av01IsMasterManifest(absolute, videoId)) {
+      return (title: h1, manifest: absolute);
+    }
+  }
+  return null;
+}
+
+// Jable（jable.tv）：照 AvPlay 反编译的 JableParser 移植。
+
+const jableSite = 'https://jable.tv';
+
+/// Jable 番号规整：去空、'_' 换 '-'、大写（discover 用它
+/// 拼搜索页地址，search 用它比 slug）。
+String jableCodeForm(String code) =>
+    code.trim().replaceAll('_', '-').toUpperCase();
+
+/// Jable 搜索页地址：https://jable.tv/search/{番号}/。
+String jableSearchUrl(String code) =>
+    '$jableSite/search/${jableCodeForm(code)}/';
+
+/// 从 Jable 地址里取 /videos/{slug} 的 slug。
+String jableSlugOf(String url) {
+  final m = RegExp(
+    r'/videos/([a-z0-9-]+)',
+    caseSensitive: false,
+  ).firstMatch(url);
+  return m?.group(1) ?? '';
+}
+
+/// Jable 搜索页解析（JableParser.search）：扫
+/// a[href*=/videos/]，slug 与番号规整后**相等**才认（不认
+/// 前缀近似），详情页地址统一拼
+/// https://jable.tv/videos/{slug小写}/；按地址去重。
+List<OnlineVideoCard> parseJableSearchCards(String html, String code) {
+  if (html.isEmpty) return const [];
+  final target = jableCodeForm(code);
+  if (target.isEmpty) return const [];
+  final doc = html_parser.parse(html);
+  final seen = <String>{};
+  final cards = <OnlineVideoCard>[];
+  for (final a in doc.querySelectorAll('a[href*="/videos/"]')) {
+    final href = (a.attributes['href'] ?? '').trim();
+    if (href.isEmpty) continue;
+    final slug = jableSlugOf(href);
+    if (slug.isEmpty || slug.toUpperCase() != target) continue;
+    final pageUrl = '$jableSite/videos/${slug.toLowerCase()}/';
+    if (!seen.add(pageUrl)) continue;
+    cards.add(OnlineVideoCard(pageUrl: pageUrl, title: slug.toUpperCase()));
+  }
+  return cards;
+}
+
+/// Jable 详情页取流（JableParser.extractHlsUrl）：先把
+/// `\/` 还原成 `/`，再正则取 hlsUrl = 'https://….m3u8'；
+/// 只认 https 且路径以 .m3u8 结尾。
+String extractJableHls(String html) {
+  if (html.isEmpty) return '';
+  final unescaped = html.replaceAll(r'\/', '/');
+  final m = RegExp(
+    r"""hlsUrl\s*=\s*['"](https://[^'"\s<>]+\.m3u8(?:\?[^'"\s<>]*)?)['"]""",
+    caseSensitive: false,
+  ).firstMatch(unescaped);
+  if (m == null) return '';
+  final url = m.group(1)!;
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https') return '';
+  if (!uri.path.toLowerCase().endsWith('.m3u8')) return '';
+  return url;
+}
+
+/// 取流接口回包里取播放地址：真回包是 JSON
+/// {"status":"ok","media":{"stream":"…m3u8","vtt":"…"}}，
+/// 先按 JSON 取 media.stream（其次顶层 stream/file）；解不
+/// 出再退正则：stream 字段优先，其次 file/url/src/hls，
+/// 再退全文第一个 m3u8。
 String extractAv123Stream(String text) {
   if (text.isEmpty) return '';
   try {
