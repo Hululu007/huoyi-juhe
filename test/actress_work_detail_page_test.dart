@@ -425,12 +425,12 @@ void main() {
     // 剧照 4 张 → 「全部 4 >」入口出现。
     await _until(tester, () => find.text('全部 4 >').evaluate().isNotEmpty);
     expect(find.byKey(const ValueKey('work-detail-still-0')), findsOneWidget);
-    // 线路不上屏：点海报播放键，背后竞速（本地→123AV→PH）起播。
+    // 线路不上屏：进页自动起播（裁决 #13），背后竞速
+    // （本地→123AV→PH）出第一条可用即播，不再等点海报键。
     expect(
       find.byKey(const ValueKey('work-detail-line-dart-123av')),
       findsNothing,
     );
-    await tester.tap(find.byKey(const ValueKey('work-detail-poster-play')));
     await _until(
       tester,
       () => player.calls.any((c) => c.startsWith('create:')),

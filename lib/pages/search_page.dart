@@ -8,7 +8,8 @@ import '../actress/actress_adapter_repository.dart';
 import '../actress/actress_adapter_store.dart';
 import '../actress/actress_global_search.dart';
 import '../actress/actress_library_db.dart';
-import '../actress/actress_library_native_page.dart';
+import '../actress/actress_list_page.dart';
+import '../actress/actress_nvku_page.dart';
 import '../actress/actress_work_detail_page.dart';
 import '../models/media_item.dart';
 import '../models/media_id.dart';
@@ -1352,17 +1353,19 @@ class _SearchPageState extends State<SearchPage> {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
   }
 
-  /// 演员卡落点：演员库原生页直接停在她的作品下钻（与演员
-  /// 库页内点演员行同一条路）。
+  /// 演员卡落点：女优名单页按名筛选停在她那一行（点行进人
+  /// 物页看作品，与演员库页内同一条路）。【整搬批切片 4 接
+  /// 线】退役原生页的 initialActress 直达下钻随整搬撤下，
+  /// 名单页以预置搜索词承接（筛选口径与「更多演员」一致）。
   void _openActressFromSearch(String name) {
     final builder = widget.actressPageBuilder;
     _pushActressRoute(
       builder != null
           ? builder(context, name)
-          : ActressLibraryNativePage(
+          : ActressListPage(
               repository: XiuxianAppRepository.shared,
               store: LocalStore.instance,
-              initialActress: name,
+              externalSearch: TextEditingController(text: name),
             ),
     );
   }
@@ -1388,10 +1391,14 @@ class _SearchPageState extends State<SearchPage> {
               onTag: (tag) {
                 Navigator.of(context).pop();
                 _pushActressRoute(
-                  ActressLibraryNativePage(
+                  // 标签下钻落点（整搬批切片 4）：退役原生页的
+                  // 按标签筛作品随整搬撤下，改落演员库主页按
+                  // 标签词搜作品流；按人筛标签在人物页内另有
+                  // 标签弹窗（模块自带）。
+                  ActressNvkuPage(
                     repository: XiuxianAppRepository.shared,
                     store: LocalStore.instance,
-                    initialTag: tag,
+                    initialQuery: tag,
                   ),
                 );
               },
@@ -1403,16 +1410,16 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  /// 演员段「更多」落点：演员库演员页签按名筛选。
+  /// 演员段「更多」落点：女优名单页按名筛选。
   void _openActressMoreFromSearch() {
     final builder = widget.actressMoreActressesBuilder;
     _pushActressRoute(
       builder != null
           ? builder(context, _query)
-          : ActressLibraryNativePage(
+          : ActressListPage(
               repository: XiuxianAppRepository.shared,
               store: LocalStore.instance,
-              initialActressQuery: _query,
+              externalSearch: TextEditingController(text: _query),
             ),
     );
   }
@@ -1424,10 +1431,10 @@ class _SearchPageState extends State<SearchPage> {
     _pushActressRoute(
       builder != null
           ? builder(context, _query)
-          : ActressLibraryNativePage(
+          : ActressNvkuPage(
               repository: XiuxianAppRepository.shared,
               store: LocalStore.instance,
-              initialSearchQuery: _query,
+              initialQuery: _query,
             ),
     );
   }

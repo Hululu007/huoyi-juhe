@@ -13,31 +13,26 @@ import 'actress_models.dart'
         canonicalAvCodeKey,
         normalizeAvCode;
 
-/// 通用读库层（2026-11-20 用户令）：用户往 MYTV/db 里放的 db 不一定
-/// 是女优库结构——表名、字段名都可能不一样。本层打开 sqlite 文件后
-/// 先动态探结构（sqlite_master 列出所有表，每张表 PRAGMA table_info
-/// 列出字段），再按字段名启发式映射，不认死字段名。
+/// 字段名启发式映射层（2026-11-20 用户令，2026-11-25 改用途）：
+/// 外来 .sql 的表名、字段名不一定是女优库结构——先动态探结构
+/// （sqlite_master 列出所有表，每张表 PRAGMA table_info 列出字段），
+/// 再按字段名启发式映射，不认死字段名。
 ///
-/// 女优库结构继续走严格路径（ActressDatabase 的 persons/works 表，
-/// 最快最准）；探不到女优库结构时走这里，不要直接报错、不要显示空白。
-/// 换库后重读要重新探结构，不要沿用旧库的字段映射（探结果按文件
-/// 指纹缓存，文件变了自动重探）。
-///
-/// 影视库那批的新分类以后也走这套层，接线入口：
-/// - [ActressDatabase.genericReader]（actress_database.dart）：当前
-///   库不是女优库结构时返回 [GenericDbReader]，是时返回 null；
-/// - [probeGenericDbSchema]：给一个已打开的 [Database] 探结构；
-/// - [GenericDbReader.works]/[GenericDbReader.countWorks]：读作品；
+/// 2026-11-25 起只留 .sql 导入：本层不再直接读用户放的 .db 文件，
+/// 只给两处用——
+/// - .sql 导入归一化（见 actress_sql_import.dart）：[classifyGenericTables]
+///   探临时库结构、挑作品表，再按角色列读行建标准表；
+/// - 影视库 open() 验严格结构：[probeGenericDbSchema]。
 /// - [normalizeDbFieldName]/[roleForColumn]：字段名归一化与打分；
-/// - [extractPlayUrl]/[resolveCoverUrl]：播放地址与封面取值容差。
+/// - [extractPlayUrl]/[resolveCoverUrl]：播放地址与封面取值容差；
+/// - [GenericDbWork]：通用作品行（nvku 只出作品的站源也用它当展示模型）。
 ///
 /// 字段名匹配（2026-11-20 用户加码：字段名差得很多，不能只靠几个
 /// 别名硬认）：先归一化（全小写、去下划线/中划线/空格），再按关键词
 /// 打分——精确全名最高分，含关键词按权重加分；含 play/url/m3u8/
 /// video 一类词优先当播放地址，含 pic/cover/img/thumb 当封面，
-/// 含 title/name 当标题。实在认不出的表不猜、不静默丢数据，进
-/// “数据库字段”查看入口由用户手动指定（见 actress_db_fields_page.dart，
-/// 映射按库文件结构指纹存下来，下次换同结构的库直接用）。
+/// 含 title/name 当标题。实在认不出的表不猜、不静默丢数据，
+/// 导入时报“认不出作品表”。
 
 /// 通用映射的字段角色。
 enum GenericDbRole { title, cover, playUrl, actress, code, category, date }
@@ -982,6 +977,13 @@ class GenericDbWork {
 }
 
 /// 通用人行：从任意结构的人物表里按映射读出来的。
+/// 通用人行：从任意结构的人物表里按映射读出来的。
+///
+/// —— 以下 GenericDbPerson / GenericDbMappingStore / GenericDbReader
+/// 三件是凡人独有读库层（整搬时被火蚁版覆盖，2026-11-30 切片 2A
+/// 按原语义并回本文件，与火蚁的映射层同文件并存）：凡人
+/// actress_generic_database / actress_multi_db_fallback /
+/// actress_db_fields_page 与 test/code_normalize_test 等仍在消费。
 class GenericDbPerson {
   const GenericDbPerson({
     required this.id,
@@ -1228,8 +1230,15 @@ class GenericDbReader {
       final vodIdCol = _worksVodIdColumn();
       final categoryCol = mapping.columnFor(GenericDbRole.category);
       if (_videoCategoryTable() != null && vodIdCol != null) {
+        // 两边都 CAST 成文本再连（对账统一，2026-11-30 挂
+        // 载两 bug 自查）：外来库里作品表 vod_id 与分类表
+        // vod_id 类型可能一个 TEXT 一个 INTEGER，不 CAST
+        // 时 IN 一条都命中不了——分类计数（直接读分类表）
+        // 照常出、点开列表恒空，正是实报症状。同文件副表
+        // 搜索/筛选路径早就两边 CAST，这里对齐。
         clauses.add(
-          '${_quote(vodIdCol)} IN (SELECT vod_id FROM "video_category" '
+          'CAST(${_quote(vodIdCol)} AS TEXT) IN '
+          '(SELECT CAST(vod_id AS TEXT) FROM "video_category" '
           'WHERE main_category = ?)',
         );
         args.add(wanted);

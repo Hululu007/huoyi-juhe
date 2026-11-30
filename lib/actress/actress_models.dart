@@ -226,6 +226,40 @@ String? actressCodeQueryKey(String query) {
   return key;
 }
 
+/// 火蚁侧旧名：与 [avCodesMatch] 同义（键集合交集判定），搬运
+/// 文件多处按此名调用，保留为别名，口径随凡人键集。
+bool avCodeKeysOverlap(String a, String b) => avCodesMatch(a, b);
+
+/// 一段文本是不是磁力哈希串本身：`magnet-<32~40 位十六进制>`
+/// （磁力合并造的合成主键形态）、`magnet:?xt=...` 链接原文、
+/// 或纯 32~40 位十六进制哈希。这类串是机器键、不是人看的
+/// 名字，任何界面都不许拿它当标题/番号显示（2026-11-29
+/// 用户铁律「标题不应该要磁力做标题」）。
+bool isMagnetHashText(String text) {
+  final value = text.trim();
+  if (value.isEmpty) return false;
+  if (value.toLowerCase().startsWith('magnet:?')) return true;
+  if (RegExp(r'^magnet-[0-9a-f]{16,}$', caseSensitive: false).hasMatch(value)) {
+    return true;
+  }
+  if (RegExp(r'^[0-9a-f]{32,40}$', caseSensitive: false).hasMatch(value)) {
+    return true;
+  }
+  return false;
+}
+
+/// 显示名清洗（磁力作品铁律）：优先级钉死——真标题 → 真番
+/// 号（[code] 不是哈希时）→ 中性占位「未命名作品」；标题或
+/// 番号本身是磁力哈希串时一律跳过，绝不回落到哈希串。库本
+/// 体不改，清洗只发生在读/显示层。
+String magnetSafeDisplayTitle(String title, String code) {
+  final t = title.trim();
+  if (t.isNotEmpty && !isMagnetHashText(t)) return t;
+  final c = code.trim();
+  if (c.isNotEmpty && !isMagnetHashText(c)) return c;
+  return '未命名作品';
+}
+
 /// 姓名分组键：通讯录式首字母分组，只看每个候选名字的首字符，不猜读音。
 /// - 拉丁字母开头 → 该大写字母；
 /// - 假名开头 → 按五十音行换算（あ行→A、か行→K、さ行→S、た行→T、
@@ -432,9 +466,6 @@ class RosterFilm {
   /// 封面解析内部用（封面直取的站源见 [actressRosterCoverSource]）。
   final String detailUrl;
 
-  /// 入库 code_key：正番号规范键（[canonicalAvCodeKey]，
-  /// 2026-11-29 双边对齐）——带序号前缀的番号入库即存正番号
-  /// 键；存量全形键靠搜索/反查侧的等价键集合互认，不迁移。
   String get codeKey => canonicalAvCodeKey(code);
   String get titleKey => actressTitleKey(title.isEmpty ? code : title);
 }
@@ -442,8 +473,6 @@ class RosterFilm {
 /// 头像地址是否“像能加载”：非空、http(s)、有 host、路径不是根。
 /// 裸域名（`https://v.hersav.me/`、`https://v.hersav.me`）没有可请求
 /// 的图片路径，Image.network 必失败——这种地址不许占住归并里的坑位。
-/// （2026-11-24 头像修复：新库里 13,770 行头像是裸域名，行序在前会
-/// 先赢；回退路 SQL 里的 LIKE '%://%/%_' 是同一口径的 SQL 写法。）
 bool isLoadableAvatarUrl(String url) {
   final trimmed = url.trim();
   if (trimmed.isEmpty) return false;
@@ -775,8 +804,9 @@ class ActressWork {
   /// 空 = 入库时没有分类（名册源作品、旧库行），只在“全部”里显示。
   final String category;
 
-  /// 卡片主标题：有真实标题用标题，否则用番号。
-  String get displayTitle => title.isNotEmpty ? title : codeDisplay;
+  /// 卡片主标题：真标题 → 真番号 →「未命名作品」，磁力哈
+  /// 希串永远不许当标题（见 [magnetSafeDisplayTitle]）。
+  String get displayTitle => magnetSafeDisplayTitle(title, codeDisplay);
 
   /// 卡片副标题：日期 + 番号（标题已是番号时只剩日期）。
   String get displaySubtitle {
@@ -823,7 +853,7 @@ class ActressWork {
   );
 }
 
-/// 视频库（MYTV/db/女优库.db）的一条视频：videos / video_category
+/// 视频库（内部工作库，.sql 导入落成）的一条视频：videos / video_category
 /// 行的合并输入。vodId 是 videos 主键；playUrl 是去掉了 `正片$`
 /// 前缀的直链地址（m3u8_url 与 vod_play_url 两列同值）；category
 /// 是 video_category.main_category（条目的分类，空就留空）；

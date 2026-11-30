@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
-import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/series_detail_page.dart';

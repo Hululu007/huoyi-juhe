@@ -13,7 +13,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
-import 'package:sqflite/sqflite.dart';
 
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';

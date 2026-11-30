@@ -42,6 +42,7 @@ import 'actress_crosssite_probe.dart'
 import 'actress_javdb_api.dart';
 import 'actress_javdb_image.dart';
 import 'actress_line_cache.dart';
+import 'actress_line_reservation.dart';
 import 'javdb_detail_sections.dart';
 import 'actress_still_capture.dart';
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
@@ -150,6 +151,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.playerFactory,
     this.playUrlPrep,
     this.lineCache,
+    this.lineReservation,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -183,6 +185,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.playerFactory,
     this.playUrlPrep,
     this.lineCache,
+    this.lineReservation,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -220,6 +223,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.playerFactory,
     this.playUrlPrep,
     this.lineCache,
+    this.lineReservation,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -265,6 +269,10 @@ class ActressWorkDetailPage extends StatefulWidget {
   /// 搜线线路缓存（测试注入内存后端；生产缺省走
   /// SharedPreferences 本体，见 actress_line_cache.dart）。
   final ActressLineCache? lineCache;
+
+  /// 持久预约线路存储（测试注入；生产走缺省
+  /// SharedPreferences 本体，见 actress_line_reservation.dart）。
+  final ActressLineReservation? lineReservation;
 
   /// 磁力点按 → 115 离线提交的判定单元（测试注入假件；生产
   /// 缺省走引擎的登录判据 + 离线客户端，见 _prodMagnetSubmitter）。
@@ -402,6 +410,53 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
 
   ActressLineCache get _lineCache => widget.lineCache ?? _defaultLineCache;
 
+  /// 生产持久预约存储本体（widget 未注入时用）。判死切线序
+  /// 的第二顺位（裁决 #6）：预搜会话自动预约 → 持久预约 →
+  /// 池序，见 [_onInlinePlaybackError]。
+  late final ActressLineReservation _defaultLineReservation =
+      ActressLineReservation();
+
+  ActressLineReservation get _lineReservation =>
+      widget.lineReservation ?? _defaultLineReservation;
+
+  /// 持久预约读取（备忘：进页后第一次被问起时起跑，之后同
+  /// 一页内复用同一 Future；读不到/没预约回 null，不挡页）。
+  Future<ReservedActressLine?>? _persistentReservationFuture;
+
+  Future<ReservedActressLine?> _persistentReservation() {
+    final existing = _persistentReservationFuture;
+    if (existing != null) return existing;
+    if (_code.isEmpty) return Future.value(null);
+    return _persistentReservationFuture = _lineReservation.reservationFor(
+      _code,
+    );
+  }
+
+  /// 持久预约的 sourceId → 本页线路：预约的来源命名空间是
+  /// 站点/蜘蛛源 id（drama.source 口径），本页线路 id 带家
+  /// 别前缀（dart-/py-/xsite-…）与缓存前缀（cache:），逐层
+  /// 剥开比对；对不上回 null（落回池序，行为不变）。
+  _Line? _lineForReservedSource(String sourceId) {
+    final want = sourceId.trim();
+    if (want.isEmpty) return null;
+    for (final line in _lines) {
+      var id = line.id;
+      if (id.startsWith(_cacheLinePrefix)) {
+        id = id.substring(_cacheLinePrefix.length);
+      }
+      if (id == want) return line;
+      if (id.startsWith('dart-') && id.substring(5) == want) return line;
+      if (id.startsWith('py-') && id.substring(3) == want) return line;
+      if (id.startsWith('xsite-')) {
+        final rest = id.substring(6);
+        final bar = rest.indexOf('|');
+        final source = bar >= 0 ? rest.substring(0, bar) : rest;
+        if (source == want) return line;
+      }
+    }
+    return null;
+  }
+
   /// 线路池里缓存线的 id 前缀：缓存线以「cache:」+ 原搜线
   /// 线路 id 入池，与原线并存（原线照常后台搜、播成后覆
   /// 盖缓存），优先级由 _playBest 的分层裁决。
@@ -445,13 +500,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       _loading = false;
       _setupLinesForOnlineEntry();
       _startSupplements();
+      _kickAutoPlay();
     } else if (widget.entryCode != null) {
-      _code = widget.entryCode!;
+      // 番号入口先归一（2026-11-30 自查 #2）：JavDB 等在线
+      // 段给的番号带渠道序号前缀（003T28-276），原串直搜
+      // 各站必然搜不到——进页先剥成规范形 T28-276 再装配
+      // 线路，与键集口径一致（火蚁 003T28-276 实报同款）。
+      _code = actressCanonicalCode(widget.entryCode!);
       _title = widget.entryTitle;
       _poster = widget.entryPoster;
       _loading = false;
       _appendOnlineLines();
       _startSupplements();
+      _kickAutoPlay();
     } else {
       unawaited(_loadLocalDetail());
     }
@@ -558,6 +619,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       }
       _appendOnlineLines();
       _startSupplements();
+      _kickAutoPlay();
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -800,6 +862,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   void _refreshAutoReservation() {
     if (!mounted) return;
     _autoReservedLineId = _pickAutoReservedLine()?.id;
+    // 持久预约读取顺手起跑（备忘去重，不挡任何事）：判死
+    // 当口只等落定，不现读现等。
+    unawaited(_persistentReservation());
   }
 
   Future<ActressPlayTarget?> _resolveDartLine(
@@ -1642,11 +1707,53 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// _onInlinePlaybackError 自动换上）；主线全灭时不在
   /// 总闸处提前定死「暂无可播线路」，再给后补线
   /// [lateLineWindow] 的窗口等它接上，窗口耗尽才定。
+  /// 进页自动起播（裁决 #13，2026-11-30 用户令「所有视频
+  /// 进入详情页自动播放」在演员库作品详情页的落点）：三入
+  /// 口线路装配完各调一次（备忘挡重入），走既有 [_playBest]
+  /// 分层竞速——数据库线路优先、缓存其次、在线竞速第一条
+  /// 验活的开播，断点续播在 _startPlayback 内照旧；全灭停
+  /// 在本页、海报区出中文「暂无可播线路」（_playBest 既有
+  /// 收尾）。海报播放键保留：全灭后点它重试。自动播只走
+  /// 本页播放门面（_playBest → _startPlayback），不另起旁
+  /// 路；JavDB 区探到的跨站线经 onProbeFound 进同一线路
+  /// 池，区内自动播的「未开页签」门在本页已摘（见
+  /// JavdbDetailSections 的 autoPlayNeedsTabOpen 传参）。
+  var _autoPlayKicked = false;
+
+  void _kickAutoPlay() {
+    if (_autoPlayKicked) return;
+    _autoPlayKicked = true;
+    unawaited(_playBest());
+  }
+
   Future<void> _playBest() async {
     if (_playBusy || _playingUrl != null) return;
     if (_lines.isEmpty && _lateLines.isEmpty) {
       setState(() => _playError = '暂无可播线路');
       return;
+    }
+    // 手动重试（全灭后点海报播放键）：上一轮查找失败的线
+    // 清掉期约重搜——失败可重试是口径（2026-11-30 自查
+    // #3），探空（确实没有）的线不重搜。自动首播时
+    // _playError 为空、不触发本段。
+    if (_playError != null) {
+      var resetAny = false;
+      for (final line in _lines) {
+        if (line.status == _LineStatus.failed && line.resolver != null) {
+          line.resolveFuture = null;
+          line.status = _LineStatus.searching;
+          line.note = '';
+          resetAny = true;
+          unawaited(_runLineSearch(line));
+        }
+      }
+      if (resetAny) {
+        // 等重搜落定再竞速（单线搜索自带超时，不会久等）。
+        await Future.wait([
+          for (final line in _lines)
+            if (line.status == _LineStatus.searching) line.resolve(),
+        ]).timeout(widget.raceGate, onTimeout: () => const []);
+      }
     }
     setState(() {
       _playBusy = true;
@@ -1729,7 +1836,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (!mounted) return;
     setState(() => _playBusy = false);
     if (lateWinner == null) {
-      setState(() => _playError = '暂无可播线路');
+      // 两态分开（2026-11-30 自查 #3）：有线是「查找失败」
+      // （网络/站点异常）时如实报失败原因，不许冒充「暂无
+      // 可播线路」；全部线都探空（确实没有）才报暂无。
+      // 海报播放键即重试入口（失败线会重搜，见 _playBest
+      // 开头）。
+      final failed = _lines
+          .where((line) => line.status == _LineStatus.failed)
+          .toList();
+      setState(() {
+        _playError = failed.isNotEmpty
+            ? '线路查找失败：${failed.first.note}，点播放键重试'
+            : '暂无可播线路';
+      });
       return;
     }
     await _startPlayback(lateWinner.$1, lateWinner.$2);
@@ -1861,11 +1980,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     );
   }
 
-  /// 页内播放器报错：自动换线——先切系统自动预约的那条
-  /// （2026-11-30，预搜落定的最优候选），切不成再回落既
-  /// 有池序第一条还没试过的线路（先验活再换）；试过的线
-  /// 都记进 [_autoTried] 不重复试，全试完就把错误留在播
-  /// 放器区，不死循环。
+  /// 页内播放器报错：自动换线——判死切线序（裁决 #6）：
+  /// ① 系统自动预约（2026-11-30，预搜落定的最优候选，会
+  /// 话级）→ ② 持久预约（用户此前给这部作品指定过的备选
+  /// 线路，跨会话落盘）→ ③ 既有池序第一条还没试过的线路
+  /// （先验活再换）；试过的线都记进 [_autoTried] 不重复
+  /// 试，全试完就把错误留在播放器区，不死循环。
   void _onInlinePlaybackError(String message) {
     if (!mounted) return;
     final current = _playingLineId;
@@ -1887,33 +2007,47 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
     // 判死当口重挑预约（池状态可能刚被迟到的搜线结果改过）。
     _refreshAutoReservation();
-    final attempts = <_Line>[];
-    final reservedId = _autoReservedLineId;
-    if (reservedId != null) {
-      final reserved = _lines
-          .where((row) => row.id == reservedId)
-          .firstOrNull;
-      if (reserved != null && !_autoTried.contains(reserved.id)) {
-        attempts.add(reserved);
-      }
-    }
-    for (final line in _lines) {
-      if (_autoTried.contains(line.id)) continue;
-      if (attempts.any((row) => row.id == line.id)) continue;
-      // 已探空/已失败的线路没有可播地址，挑中它只会让换线
-      // 空转收场（网盘池未登入时恒为空线）：跳过，落到后面
-      // 真能搜的线路上——缓存线播死回落重搜靠这一步成立。
-      if (line.status == _LineStatus.empty ||
-          line.status == _LineStatus.failed) {
-        continue;
-      }
-      if (line.target != null || line.resolver != null) {
-        attempts.add(line);
-        break;
-      }
-    }
-    if (attempts.isEmpty) return;
     unawaited(() async {
+      final attempts = <_Line>[];
+      // ① 会话自动预约（预搜落定的最优候选）。
+      final reservedId = _autoReservedLineId;
+      if (reservedId != null) {
+        final reserved = _lines
+            .where((row) => row.id == reservedId)
+            .firstOrNull;
+        if (reserved != null && !_autoTried.contains(reserved.id)) {
+          attempts.add(reserved);
+        }
+      }
+      // ② 持久预约（裁决 #6 第二顺位）：读取在进页后已起
+      // 跑（见 _refreshAutoReservation 的预热），这里只等它
+      // 落定；读不到/对不上当没预约，落回池序。
+      final persistent = await _persistentReservation();
+      if (!mounted) return;
+      if (persistent != null) {
+        final line = _lineForReservedSource(persistent.sourceId);
+        if (line != null &&
+            !_autoTried.contains(line.id) &&
+            !attempts.any((row) => row.id == line.id)) {
+          attempts.add(line);
+        }
+      }
+      // ③ 池序第一条还没试过的可播线路。
+      for (final line in _lines) {
+        if (_autoTried.contains(line.id)) continue;
+        if (attempts.any((row) => row.id == line.id)) continue;
+        // 已探空/已失败的线路没有可播地址，挑中它只会让换线
+        // 空转收场（网盘池未登入时恒为空线）：跳过，落到后面
+        // 真能搜的线路上——缓存线播死回落重搜靠这一步成立。
+        if (line.status == _LineStatus.empty ||
+            line.status == _LineStatus.failed) {
+          continue;
+        }
+        if (line.target != null || line.resolver != null) {
+          attempts.add(line);
+          break;
+        }
+      }
       for (final candidate in attempts) {
         _autoTried.add(candidate.id);
         try {
@@ -2532,6 +2666,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             onAutoPlayLine: _autoPlayJavdbOnlineLine,
             onProbeFound: _adoptCrossSiteResult,
             autoPlaySuppressed: _javdbAutoPlaySuppressed,
+            // 裁决 #13：本页进页自动起播，预搜批「未开页签
+            // 不自动播」的门在本页摘除（片库详情页仍保留）。
+            autoPlayNeedsTabOpen: false,
           ),
         ],
       ],
@@ -2675,6 +2812,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   ) async {
     _registerCrossSiteLine(version, line);
     if (_javdbAutoPlaySuppressed) return false;
+    // 裁决 #13 后本页开页即由 _playBest 竞速起播：竞速进行
+    // 中或已起播时，区内自动播不再另起一条抢播（探到的线
+    // 已登记进线路池，竞速/换线自会用到）——报「已处理」
+    // 让区内自动播收手；竞速全灭后探到的线仍可经海报键
+    // 重跑 _playBest 命中。
+    if (_playBusy || _playingUrl != null) return true;
     return _startCrossSiteLine(version, line);
   }
 

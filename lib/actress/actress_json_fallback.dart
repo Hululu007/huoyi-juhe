@@ -5,6 +5,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import 'actress_adapter_models.dart';
+import 'actress_database.dart';
 import 'actress_m3u_index.dart';
 import 'actress_models.dart';
 
@@ -104,6 +105,81 @@ bool _sameOrder(List<String> a, List<String> b) {
 String siteForPlayFrom(String playFrom) =>
     playFrom == 'mjv011' ? 'mjv' : playFrom;
 
+/// json → 库镜像：同一批条目先落 json 文件、再按本函数同步进库
+/// （json 是唯一落地口径，库是 json 的派生索引，不是第二份原始写）。
+/// 有女优名的行按名字建/合人物、作品行按（站，番号）去重进 works 表；
+/// 没女优名的行只留在 json 里，不进库（没有可挂的人）；mjv 行的
+/// 演员记 sex 'female'，其他站 sex 未知记空；分类名是有码/无码时
+/// 记为标签（与分册筛选同一口径），其余分类不记标签。
+Future<void> mirrorActressJsonEntriesToDb(
+  ActressDatabase db,
+  Iterable<ActressJsonEntry> entries,
+) async {
+  if (db.isVideoLibrary) {
+    // 视频库模式：条目按合并规则写进 videos / video_category
+    //（不写 persons/works，那两张表这个库里没有）。
+    // vod_id 用小写番号（entry.vodCode 归一化）；vodCode 为空
+    // 时退回 entry.vodId（md5/slug，仍可用作键）；都没有就跳过。
+    // 女优名（vodActor）有就按名字精确匹配 actresses 链
+    // video_actress，没有就不链（whos 条目本来就没女优名，
+    // 只进 videos/video_category）。
+    final videoEntries = <VideoLibraryEntry>[];
+    for (final entry in entries) {
+      final vodId = entry.vodCode.trim().isNotEmpty
+          ? videoLibraryVodId(entry.vodCode)
+          : entry.vodId.trim();
+      if (vodId.isEmpty) continue;
+      videoEntries.add((
+        vodId: vodId,
+        title: entry.vodName,
+        picUrl: entry.vodPic,
+        playUrl: entry.playUrl,
+        remarks: entry.vodRemarks,
+        pubdate: entry.vodPubdate,
+        area: entry.vodArea,
+        year: entry.vodYear,
+        content: entry.vodContent,
+        playFrom: entry.vodPlayFrom,
+        typeName: entry.typeName,
+        category: entry.typeName,
+        actressName: entry.vodActor.trim(),
+      ));
+    }
+    await db.upsertVideoEntries(videoEntries);
+    return;
+  }
+  for (final entry in entries) {
+    final actor = entry.vodActor.trim();
+    if (actor.isEmpty) continue;
+    final code = entry.vodCode;
+    final title = entry.vodName;
+    if (code.isEmpty && title.isEmpty) continue;
+    for (final name in actressNameVariants(actor)) {
+      final person = await db.upsertCrawledPerson(
+        name: name,
+        sex: entry.site == 'mjv' ? 'female' : '',
+        tags: entry.typeName == '有码' || entry.typeName == '无码'
+            ? [entry.typeName]
+            : const [],
+      );
+      if (person == null) continue;
+      await db.upsertWorks(
+        person.localId,
+        [
+          RosterFilm(
+            code: code,
+            title: title,
+            date: entry.vodPubdate,
+            category: entry.typeName,
+          ),
+        ],
+        coverSource: '',
+        site: ActressJsonFallback.spiderIdForSite(entry.site),
+      );
+    }
+  }
+}
+
 /// 名字归一化（仅兜底匹配用）：去空白、全小写。
 String normalizeActressJsonName(String name) =>
     name.replaceAll(RegExp(r'\s+'), '').toLowerCase();
@@ -174,7 +250,7 @@ class ActressJsonEntry {
   /// 不再绕蜘蛛取一次流（蜘蛛站挂了/没这个番号也不会播不出来）。
   final bool directPlay;
 
-  /// 归一化番号（与库内 works.codeKey 同一口径：正番号规范键）。
+  /// 归一化番号（正番号规范键，与库内 works.codeKey 同一口径）。
   String get codeKey => canonicalAvCodeKey(vodCode);
 
   /// `正片$地址` 里的直链地址；空表示这条还没取到流。
@@ -257,9 +333,8 @@ abstract class FilmDbFallbackProvider {
 // 注意：批量按番号取作品（entriesForCodes）不要加进上面这个接口——
 // 三个测试替身（test/actress_*_test.dart）都是 implements 它，
 // 接口多一个方法它们就编不过，而测试文件不在本次可改范围。
-// 批量方法只挂在两个真实实现上（FilmLibraryService、
-// MultiDbFilmFallback），调用方（详情页）按运行时类型分发，
-// 其它实现（含测试替身）逐条回落，见 _dbEntriesForCodes。
+// 批量方法只挂在真实实现 FilmLibraryService 上，调用方（详情页）
+// 按运行时类型分发，其它实现（含测试替身）逐条回落，见 _dbEntriesForCodes。
 
 class ActressJsonFallback {
   ActressJsonFallback({
@@ -378,7 +453,8 @@ class ActressJsonFallback {
     _byActor.clear();
     for (final entry in _entries) {
       if (entry.codeKey.isNotEmpty) {
-        // 等价键全登记：带前缀存入的条目按全形/规范两键都可达。
+        // 序号前缀兼容（2026-11-29）：等价键全登记，按任一写法
+        // 反查都能命中同一条目。
         for (final key in avCodeMatchKeys(entry.vodCode)) {
           (_byCode[key] ??= []).add(entry);
         }
@@ -508,14 +584,11 @@ class ActressJsonFallback {
   }
 
   /// 按番号取兜底条目（两站各留各的，不跨站合并）。
-  /// 2026-11-29 前缀归一：等价键全查、结果去重——库存前缀形
-  /// 或正番号形都捞得回。
   List<ActressJsonEntry> entriesForCode(String codeKey, {String? site}) {
-    final keys = avCodeMatchKeys(codeKey);
-    if (keys.isEmpty) return const [];
+    if (canonicalAvCodeKey(codeKey).isEmpty) return const [];
     final seen = <ActressJsonEntry>{};
     final rows = <ActressJsonEntry>[
-      for (final key in keys)
+      for (final key in avCodeMatchKeys(codeKey))
         for (final e in _byCode[key] ?? const <ActressJsonEntry>[])
           if (seen.add(e)) e,
     ];
@@ -606,9 +679,10 @@ class ActressJsonFallback {
     }
   }
 
-  /// 影视库 db 兜底（2026-11-20 18:57）：先查 MYTV/db/女优库.db；
-  /// 没接提供方（测试注入的实例）或库读不到时回空，调用方继续
-  /// 走 json/m3u。详情页把它排在 json 行之前、m3u 行之前。
+  /// 影视库 db 兜底（2026-11-20 18:57）：先查内部工作库
+  /// （.sql 导入落成的库）；没接提供方（测试注入的实例）或库读不到
+  /// 时回空，调用方继续走 json/m3u。详情页把它排在 json 行之前、
+  /// m3u 行之前。
   FilmDbFallbackProvider? filmDb;
 
   Future<List<ActressJsonEntry>> dbEntriesForActress(
@@ -688,10 +762,11 @@ List<ActressJsonEntry> jsonEntriesForWorkCode(
   Iterable<ActressJsonEntry> pool,
   String workCode,
 ) {
-  if (normalizeAvCode(workCode).isEmpty) return const [];
+  if (canonicalAvCodeKey(workCode).isEmpty) return const [];
   return [
     for (final entry in pool)
-      if (entry.playable && avCodesMatch(entry.vodCode, workCode)) entry,
+      // 序号前缀兼容（2026-11-29）：等价键集合有交集即同一部。
+      if (entry.playable && avCodeKeysOverlap(entry.vodCode, workCode)) entry,
   ];
 }
 
@@ -703,11 +778,11 @@ List<ActressJsonEntry> jsonEntriesForWorkTitle(
   Iterable<ActressJsonEntry> pool,
   String workTitle,
 ) {
-  final key = canonicalAvCodeKey(workTitle);
+  final key = normalizeAvCode(workTitle);
   if (key.isEmpty) return const [];
   return [
     for (final entry in pool)
       if (entry.playable &&
-          canonicalAvCodeKey(entry.vodName) == key) entry,
+          normalizeAvCode(entry.vodName) == key) entry,
   ];
 }

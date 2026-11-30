@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -11,8 +14,12 @@ import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
 import 'actress_db_import.dart';
 import 'actress_db_source.dart';
+import 'actress_adapter_repository.dart';
+import 'actress_adapter_store.dart';
 import 'actress_magnet_library.dart';
 import 'import_job_service.dart';
+import 'mounted_library.dart';
+import 'mounted_library_page.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
 import 'unified_import_page.dart';
@@ -48,6 +55,10 @@ class ActressDbManagePage extends StatefulWidget {
     this.importJobService,
     this.onLibraryChanged,
     this.magnetLibrariesLoader,
+    this.repository,
+    this.store,
+    this.mountStore,
+    this.mountFilePicker,
   });
 
   /// 来源层（测试注入假件；默认单例）。
@@ -73,6 +84,19 @@ class ActressDbManagePage extends StatefulWidget {
   /// 强制重读一次，让演员库各读库入口立刻换到新库。测试可注入
   /// 空实现。
   final Future<void> Function()? onLibraryChanged;
+
+  // —— 挂载库区接缝（整搬批切片 4 graft）——
+  /// 挂载库浏览/详情打开时透传（播放与磁力离线要用）；为空
+  /// 时挂载条目只做登记管理、点开给中文提示。
+  final AppRepository? repository;
+  final LocalStore? store;
+
+  /// 挂载登记存储（测试注入假件；默认真存储）。
+  final MountedLibraryStore? mountStore;
+
+  /// 挂载选文件（测试注入；默认 file_selector 系统选择器，
+  /// 回本地路径）。
+  final Future<String?> Function()? mountFilePicker;
 
   @override
   State<ActressDbManagePage> createState() => _ActressDbManagePageState();
@@ -102,6 +126,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   String? _localError;
   String? _localUnifiedError;
   var _externalImporting = false;
+
+  /// 挂载库登记（整搬批切片 4 graft）：与女优库严格分开
+  /// （裁决：挂载独立）——只取分类/标题/封面/播放链接四样，
+  /// 不进演员库名单/分类/搜索。
+  MountedLibraryStore get _mountStore =>
+      widget.mountStore ?? MountedLibraryStore();
+  var _mountEntries = const <MountedLibraryEntry>[];
+  var _mountBusy = false;
 
   /// 已并存导入的磁力分类库登记（在导入库里）：只供状态行
   /// 跟随数据库带出计数（见 _magnetMergedStatus），不再有
@@ -175,6 +207,163 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     final libraries = await _loadMagnetLibraries();
     if (!mounted) return;
     setState(() => _magnetLibraries = libraries);
+    await _refreshMounts();
+  }
+
+  Future<void> _refreshMounts() async {
+    try {
+      final entries = await _mountStore.load();
+      if (!mounted) return;
+      setState(() => _mountEntries = entries);
+    } catch (_) {
+      // 挂载登记读不到按没有处理，不挡管理页。
+    }
+  }
+
+  Future<void> _pickAndMount() async {
+    if (_mountBusy) return;
+    String? picked;
+    final picker = widget.mountFilePicker;
+    if (picker != null) {
+      picked = await picker();
+    } else {
+      final file = await openFile(
+        acceptedTypeGroups: const [XTypeGroup(label: '全部文件')],
+      );
+      if (file != null) {
+        // 选择器路径在容器里不一定耐久：流式拷进应用私有
+        // 目录的挂载区再登记，登记路径长期有效。
+        try {
+          final support = await getApplicationSupportDirectory();
+          final dir = Directory(path.join(support.path, 'mounted_dbs'));
+          await dir.create(recursive: true);
+          final dest = File(path.join(dir.path, file.name));
+          final sink = dest.openWrite();
+          try {
+            await sink.addStream(file.openRead());
+          } finally {
+            await sink.close();
+          }
+          picked = dest.path;
+        } catch (_) {
+          picked = file.path;
+        }
+      }
+    }
+    if (picked == null || !mounted) return;
+    if (!picked.toLowerCase().endsWith('.db')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')),
+      );
+      return;
+    }
+    setState(() => _mountBusy = true);
+    try {
+      await _mountStore.mount(picked);
+    } finally {
+      if (mounted) setState(() => _mountBusy = false);
+    }
+    await _refreshMounts();
+  }
+
+  Future<void> _unmountEntry(MountedLibraryEntry entry) async {
+    if (_mountBusy) return;
+    setState(() => _mountBusy = true);
+    try {
+      await _mountStore.unmount(entry.path);
+    } finally {
+      if (mounted) setState(() => _mountBusy = false);
+    }
+    await _refreshMounts();
+  }
+
+  void _openMounted(MountedLibraryEntry entry) {
+    final repository = widget.repository;
+    final store = widget.store;
+    if (repository == null || store == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('这个入口暂时打不开挂载库，请从演员库设置里的数据库管理进入')),
+      );
+      return;
+    }
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => MountedLibraryPage(
+            entry: entry,
+            repository: repository,
+            store: store,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 挂载库区（整搬批切片 4 graft，口径见 2026-11-29 挂载
+  /// 库定版）：另挂的 .db 走简易模式——只取分类/标题/封面/
+  /// 播放链接，点开能播；与女优库严格分开呈现。
+  Widget _mountSection() {
+    String sizeText(int bytes) {
+      if (bytes <= 0) return '';
+      final mb = bytes / (1024 * 1024);
+      return '（${mb.toStringAsFixed(mb >= 100 ? 0 : 1)} MB）';
+    }
+
+    return Container(
+      key: const ValueKey('mount-section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Neon.surface,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '挂载库',
+            style: TextStyle(
+              color: Neon.text,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '另外挂一个 .db 数据库：只按分类看标题、封面，点开能播；'
+            '和女优库分开，不进女优名单与搜索。',
+            style: TextStyle(color: Neon.textDim, fontSize: 12),
+          ),
+          for (final entry in _mountEntries) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _openMounted(entry),
+                    child: Text(
+                      '${entry.name}${sizeText(entry.sizeBytes)}',
+                      style: const TextStyle(color: Neon.cyan, fontSize: 13),
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _mountBusy
+                      ? null
+                      : () => unawaited(_unmountEntry(entry)),
+                  child: const Text('取消挂载', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          OutlinedButton(
+            key: const ValueKey('mount-add'),
+            onPressed: _mountBusy ? null : () => unawaited(_pickAndMount()),
+            child: const Text('添加挂载库（选 .db 文件）'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 磁力登记列表：只读开导入库取登记；导入库文件不存在就不
@@ -199,7 +388,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
         singleInstance: false,
       );
       try {
-        return await ActressMagnetLibraryStore().listLibraries(db);
+        return await SqfliteMagnetLibraryStore(db).listLibraries();
       } finally {
         await db.close();
       }
@@ -475,6 +664,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
               ),
             ],
             _magnetMergedStatus(),
+            const SizedBox(height: 12),
+            _mountSection(),
           ],
         ),
       ),
@@ -541,7 +732,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     if (_magnetLibraries.isEmpty) return const SizedBox.shrink();
     final works = _magnetLibraries.fold<int>(
       0,
-      (sum, record) => sum + record.workCount,
+      (sum, record) => sum + record.works,
     );
     return Padding(
       key: const ValueKey('magnet-merged-status'),

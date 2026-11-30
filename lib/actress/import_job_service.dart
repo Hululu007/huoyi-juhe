@@ -816,7 +816,15 @@ class UnifiedImportDispatch {
     'CREATE TABLE video_tag (vod_id TEXT, tag_name TEXT, PRIMARY KEY (vod_id, tag_name))',
   ];
 
-  Future<Database> _openMagnetTarget() async {
+  /// 磁力合并前确保目标库文件就位：不存在时先按标准空表建
+  /// 好主表（SqfliteMagnetLibraryStore.mergeFromStaging 只建
+  /// 登记表、不建主表）。建表连接只为这次建表而开（用完即
+  /// 关）：按导入临时连接的内存纪律走（缓存 32MB＋关映射）。
+  /// 【整搬批切片 3 改接】原 _openMagnetTarget 开连接后调旧
+  /// ActressMagnetLibraryStore.ensureSchema 建登记表；新存储
+  /// 的 mergeFromStaging 内部自建登记表（ensureMagnetLibrary
+  /// Tables），这里只管主表空壳。
+  Future<void> _ensureMagnetTargetFile() async {
     final importedPath = await source.importedDbPath();
     final file = File(importedPath);
     final existed = file.existsSync() && file.lengthSync() > 0;
@@ -826,17 +834,16 @@ class UnifiedImportDispatch {
     try {
       await SqfliteActressDatabase.instance.close();
     } catch (_) {}
+    if (existed) return;
     final db = await openDatabase(importedPath, singleInstance: false);
-    // 本连接只为这次磁力合并而开（用完即关）：按导入临时连
-    // 接的内存纪律走（缓存 32MB＋关映射）。
-    await applyImportMemoryPragmas(db.execute);
-    if (!existed) {
+    try {
+      await applyImportMemoryPragmas(db.execute);
       for (final ddl in _emptyTargetDdl) {
         await db.execute(ddl);
       }
+    } finally {
+      await db.close();
     }
-    await ActressMagnetLibraryStore.ensureSchema(db);
-    return db;
   }
 
   /// 磁力导入尾段（原管理页同名方法）。
@@ -873,21 +880,21 @@ class UnifiedImportDispatch {
       if (!staging.ok) {
         throw StateError(staging.error ?? '文件校验没通过');
       }
-      if (!await ActressMagnetLibraryStore.stagingIsMagnetLibrary(
-        stagingPath,
-      )) {
-        throw StateError('这个文件里没有磁力链接，不是磁力分类库；整库数据库请用上面的「导入数据库」');
-      }
-      final db = await _openMagnetTarget();
-      MagnetImportOutcome outcome;
+      // 「是不是磁力库」的先验已并进 mergeFromStaging 自身
+      // （无磁力回 ok:false＋与原先验同文案的中文原因），原
+      // ActressMagnetLibraryStore.stagingIsMagnetLibrary 显式
+      // 检查随旧存储退役（整搬批切片 3 改接）。
+      await _ensureMagnetTargetFile();
+      final store = await SqfliteMagnetLibraryStore.openPath(importedPath);
+      MagnetMergeResult outcome;
       try {
-        outcome = await ActressMagnetLibraryStore().mergeStaging(
-          db,
-          stagingPath,
+        outcome = await store.mergeFromStaging(
+          stagingPath: stagingPath,
+          name: magnetLibraryNameOfFile(localPath),
           sourceName: sourceName,
         );
       } finally {
-        await db.close();
+        await store.close();
       }
       if (!outcome.ok) {
         throw StateError(outcome.error ?? '导入失败');
@@ -922,7 +929,7 @@ class UnifiedImportDispatch {
     }
   }
 
-  String _magnetImportResultText(MagnetImportOutcome outcome) {
+  String _magnetImportResultText(MagnetMergeResult outcome) {
     final String text;
     if (outcome.categories.length > 1) {
       text =

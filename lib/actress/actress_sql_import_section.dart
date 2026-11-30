@@ -46,6 +46,7 @@ class ActressSqlImportSection extends StatelessWidget {
     if (p == null) return '正在导入…';
     if (p.phase == '正在校验') return '正在校验导入的数据库…';
     final percent = (p.fraction * 100).toStringAsFixed(0);
+    if (p.phase == '正在检查文件') return '正在检查文件完整性…（$percent%）';
     return '正在导入…已导入 ${p.statements} 条（$percent%）';
   }
 

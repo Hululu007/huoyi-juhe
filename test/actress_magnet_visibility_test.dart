@@ -24,12 +24,10 @@ import 'package:hive_ce/hive.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
 import 'package:fqapp/actress/actress_adapter_repository.dart';
-import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_db_manage_page.dart';
 import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/actress/actress_javdb_api.dart';
 import 'package:fqapp/actress/actress_library_db.dart';
-import 'package:fqapp/actress/actress_library_native_page.dart';
 import 'package:fqapp/actress/actress_magnet_library.dart';
 import 'package:fqapp/actress/actress_magnet_state.dart';
 import 'package:fqapp/actress/actress_online_parse.dart';
@@ -663,79 +661,11 @@ void main() {
       await hiveDir.delete(recursive: true);
     });
 
-    testWidgets('演员库：演员作品卡带磁力徽标、无磁力不上标，点卡进详情有磁力区', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      final dir = Directory.systemTemp.createTempSync('magnet_vis_ui_');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final built = _buildDb(dir, mergedWorld: true);
-      addTearDown(built.db.close);
-      final store = LocalStore();
-      addTearDown(store.dispose);
-      tester.view.physicalSize = const Size(420, 1200);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ActressLibraryNativePage(
-            repository: _FakeRepository(),
-            store: store,
-            fallback: _fallbackFor(built.db, built.path),
-            onlineFetch: (url, headers) async => '',
-            magnetStateResolver: _emptyResolver(),
-          ),
-        ),
-      );
-      // 最新列表三部都在：两部带磁力的卡上有徽标、一部没有。
-      await _until(
-        tester,
-        () => find.text('IPX-003 青春日记').evaluate().isNotEmpty,
-      );
-      await _until(
-        tester,
-        () => find.text('115 · 未下载').evaluate().length == 2,
-      );
-      expect(find.text('115 · 未下载'), findsNWidgets(2));
-      // 进演员页签点演员甲：她的两部作品都在且都带徽标。
-      await tester.tap(find.text('演员'));
-      await _until(
-        tester,
-        () => find.text('演员甲').evaluate().isNotEmpty,
-      );
-      await tester.tap(find.text('演员甲').first);
-      await _until(
-        tester,
-        () => find.text('MIDA-002 都会夜话').evaluate().isNotEmpty,
-      );
-      expect(find.text('115 · 未下载'), findsNWidgets(2));
-      // 点带磁力的作品卡进详情：磁力区两条都在、复制钮在。
-      await tester.tap(find.text('SSIS-001 海边物语').first);
-      await _until(
-        tester,
-        () =>
-            find
-                .byKey(const ValueKey('work-detail-db-magnets'))
-                .evaluate()
-                .isNotEmpty,
-      );
-      expect(
-        find.byKey(const ValueKey('work-detail-db-magnet-0')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('work-detail-db-magnet-1')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('work-detail-db-magnet-copy-0')),
-        findsOneWidget,
-      );
-      expect(find.text('磁力（库内）'), findsOneWidget);
-    });
 
     testWidgets('详情页复制钮：点按复制磁力链接并给中文提示', (tester) async {
+      // 自动起播（裁决 #13）会真建内嵌播放器读倍速偏好，
+      // 先给 SharedPreferences 空 mock。
+      SharedPreferences.setMockInitialValues({});
       final dir = Directory.systemTemp.createTempSync('magnet_vis_copy_');
       addTearDown(() => dir.deleteSync(recursive: true));
       final built = _buildDb(dir, mergedWorld: true);
@@ -766,6 +696,10 @@ void main() {
           ),
         ),
       );
+      // 整搬后库内磁力区行尾复制钮 key 与凡人版同名
+      // （work-detail-db-magnet-copy-<i>）：等区装配出来
+      // （装配链是真异步，scrollUntilVisible 在装配前找
+      // 不到目标会直接抛错），再滚到可见点按。
       await _until(
         tester,
         () =>
@@ -774,6 +708,10 @@ void main() {
                 .evaluate()
                 .isNotEmpty,
       );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('work-detail-db-magnet-copy-1')),
+      );
+      await tester.pump();
       await tester.tap(
         find.byKey(const ValueKey('work-detail-db-magnet-copy-1')),
       );

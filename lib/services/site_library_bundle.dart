@@ -317,18 +317,20 @@ const _magnetEmptyTargetDdl = <String>[
   'CREATE TABLE video_tag (vod_id TEXT, tag_name TEXT, PRIMARY KEY (vod_id, tag_name))',
 ];
 
-/// 生产磁力段落位：段 .db 先验有磁力线路，再开导入槽目标库
-/// （没有先建标准空表）走 ActressMagnetLibraryStore.mergeStaging
-/// 并存合并（只新增不覆盖）。
+/// 生产磁力段落位：先开导入槽目标库（没有先建标准空表），再
+/// 走搬运后的 SqfliteMagnetLibraryStore.mergeFromStaging 并存
+/// 合并（只新增不覆盖）。「段里有没有磁力线路」的先验已并进
+/// mergeFromStaging 自身（无磁力回 ok:false＋中文原因），本
+/// 函数把那条原因翻回原「已跳过」口径。
+/// （2026-11-30 整搬批切片 2B 改接：旧
+/// ActressMagnetLibraryStore.stagingIsMagnetLibrary /
+/// ensureSchema / mergeStaging 已随火蚁版磁力库退役。）
 Future<({bool ok, String? error, String? detail})>
 productionMagnetSegmentLander(String segmentDbPath) async {
   final source = ActressDbSource.instance;
   final importedPath = await source.importedDbPath();
   if (importedPath.isEmpty) {
     return (ok: false, error: '导入落点不可用，磁力段没并入', detail: null);
-  }
-  if (!await ActressMagnetLibraryStore.stagingIsMagnetLibrary(segmentDbPath)) {
-    return (ok: false, error: '磁力段里没有磁力链接，已跳过', detail: null);
   }
   final file = File(importedPath);
   final existed = file.existsSync() && file.lengthSync() > 0;
@@ -338,28 +340,34 @@ productionMagnetSegmentLander(String segmentDbPath) async {
   } catch (_) {
     // 主库连接没开着：关失败不挡合并。
   }
-  final db = await openDatabase(importedPath, singleInstance: false);
-  try {
-    // 本连接只为这次合并而开（用完即关）：按导入临时连接的
-    // 内存纪律走（缓存 32MB＋关映射）。
-    await applyImportMemoryPragmas(db.execute);
-    if (!existed) {
+  if (!existed) {
+    // 目标库还不存在：先按标准空表建好主表再交给磁力存储
+    // 合并（mergeFromStaging 只建登记表、不建主表）。本连接
+    // 只为建表而开（用完即关）：按导入临时连接的内存纪律走
+    // （缓存 32MB＋关映射）。
+    final db = await openDatabase(importedPath, singleInstance: false);
+    try {
+      await applyImportMemoryPragmas(db.execute);
       for (final ddl in _magnetEmptyTargetDdl) {
         await db.execute(ddl);
       }
+    } finally {
+      await db.close();
     }
-    await ActressMagnetLibraryStore.ensureSchema(db);
-    final outcome = await const ActressMagnetLibraryStore().mergeStaging(
-      db,
-      segmentDbPath,
+  }
+  final store = await SqfliteMagnetLibraryStore.openPath(importedPath);
+  try {
+    final outcome = await store.mergeFromStaging(
+      stagingPath: segmentDbPath,
+      name: magnetLibraryNameOfFile(segmentDbPath),
       sourceName: '凡人修仙站点.sql',
     );
     if (!outcome.ok) {
-      return (
-        ok: false,
-        error: outcome.error ?? '磁力合并失败',
-        detail: null,
-      );
+      final error = outcome.error ?? '磁力合并失败';
+      if (error.contains('没有磁力')) {
+        return (ok: false, error: '磁力段里没有磁力链接，已跳过', detail: null);
+      }
+      return (ok: false, error: error, detail: null);
     }
     source.notifyChanged();
     return (
@@ -369,7 +377,7 @@ productionMagnetSegmentLander(String segmentDbPath) async {
           '${outcome.addedPlayUrls} 条',
     );
   } finally {
-    await db.close();
+    await store.close();
   }
 }
 

@@ -5,14 +5,10 @@ import 'actress_adapter_models.dart';
 /// 这个框架，分类行只出 MissAV 框架、库分类不单独成行；
 /// 首页数据以数据库为本体，MissAV 是补进对应分类的补充）。
 ///
-/// 分类集与顺序照 MissAV 蜘蛛的 CATS（34 个分类）原样搬，
+/// 分类集与顺序照本树 MissAV 蜘蛛（assets/py_spiders/
+/// missav.py 的 CATS，34 个分类已逐类验过活站结构）原样搬，
 /// 不许凭印象改名改序。tid 与蜘蛛 categoryContent 的 type_id
 /// 一致，取 MissAV 在线内容时直接用。
-///
-/// 2026-11-29 自火蚁演员库 MissAV 合并批整文件搬入（用户令
-/// 「火蚁演员库合并了 missav 去拿过来，这边的也要一致」）：
-/// 凡人包内站点库的 seed_missav 蜘蛛 CATS 已逐 tid 核对与
-/// 本表全等（34 项同名同序），在线尾段直接按 tid 取数。
 class MissavCategory {
   const MissavCategory(this.tid, this.name);
 
@@ -118,10 +114,26 @@ MissavCategory? missavCategoryOf(String id) {
   return null;
 }
 
-/// 分类行（只出 MissAV 框架，顺序＝蜘蛛原序，胶囊只带名字
-/// 不带计数——2026-11-29 用户令）。
-List<CatalogCategory> missavCategoryRow() => [
+/// 分类行里不出的两个分类（2026-11-30 10:56 用户澄清钉
+/// 死）：只删「女优一览」「女优排行」这两项——它们是名册/
+/// 榜单页、不是作品分类（女优名单与排行榜在模块里另有本
+/// 体页面）；其余分类（类型/发行商/VR/热门等）全部恢复显
+/// 示，本地库取不到时用在线视频列表补、不许空态。分类定
+/// 义本身保留（[missavCategoryOf] 等按 tid 的解析不断链）。
+const kMissavRowExcludedTids = <String>{'actresses', 'actresses/ranking'};
+
+/// 分类行实际出的分类集（框架全集减去 [kMissavRowExcludedTids]，
+/// 顺序＝蜘蛛原序）。
+List<MissavCategory> get kMissavRowCategories => [
   for (final category in kMissavCategories)
+    if (!kMissavRowExcludedTids.contains(category.tid)) category,
+];
+
+/// 分类行（只出 MissAV 框架，顺序＝蜘蛛原序，胶囊只带名字
+/// 不带计数——2026-11-29 用户令；2026-11-30 10:56 起行内
+/// 不含女优一览/女优排行，见 [kMissavRowExcludedTids]）。
+List<CatalogCategory> missavCategoryRow() => [
+  for (final category in kMissavRowCategories)
     CatalogCategory(category.rowId, category.name),
 ];
 
@@ -170,6 +182,11 @@ const kMissavCategoryAliases = <String, List<String>>{
 
 /// 每个 MissAV 分类的可匹配名（显示名 + tid 尾段 slug +
 /// 别名，都归一化）：库分类名对着这组名做模糊匹配。
+/// 分类的可匹配名全集（公开版，关联作品页给挂载库原生
+/// 分类名对账用；口径与映射内部一致）。
+List<String> missavMatchNames(MissavCategory category) =>
+    _missavMatchNames(category);
+
 List<String> _missavMatchNames(MissavCategory category) {
   final slug = category.tid.split('/').last;
   return {

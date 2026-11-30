@@ -282,9 +282,17 @@ void main() {
     });
 
     test('18AV 已进 Dart 直连源表（竞速同层）', () {
+      // 整搬后注册表口径（2026-11-30 测试处置）：可浏览源
+      // 表是 123AV/PH 两源（id 用移植版拼写 av123/ph）；
+      // 18AV 在线路/竞速全集里同层（只竞速不浏览），按 id
+      // 取得到。凡人基点的三源同表形态随整搬换代。
       expect(
         kActressOnlineSources.map((s) => s.id),
-        containsAllInOrder(['123av', 'pornhub', 'av18']),
+        containsAllInOrder(['av123', 'ph']),
+      );
+      expect(
+        kActressLineSources.map((s) => s.id),
+        contains('av18'),
       );
       expect(actressOnlineSourceById('av18'), isNotNull);
     });

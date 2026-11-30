@@ -19,7 +19,6 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
-import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 

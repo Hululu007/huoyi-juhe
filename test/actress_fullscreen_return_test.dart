@@ -23,7 +23,6 @@ import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
 import 'package:fqapp/actress/actress_adapter_repository.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
-import 'package:fqapp/actress/actress_inline_player.dart';
 import 'package:fqapp/actress/actress_javdb_api.dart';
 import 'package:fqapp/actress/actress_library_db.dart';
 import 'package:fqapp/actress/actress_work_detail_page.dart';

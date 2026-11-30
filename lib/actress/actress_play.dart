@@ -13,10 +13,26 @@ class ActressPlayCandidate {
   const ActressPlayCandidate({
     required this.detail,
     required this.episodeIndex,
+    this.probeMs,
   });
 
   final DramaDetail detail;
   final int episodeIndex;
+
+  /// 本条线路的实测响应耗时（毫秒）：探活（搜索+详情）耗时
+  /// 与起播前预检（resolve + 首分片验活）耗时之和，由竞速
+  /// 链在候选验活通过时回填；其他来源（在线源/py 探活）在
+  /// 各自的探活落点回填。详情页按它给候选排速度序：最快的
+  /// 交给播放器，其余按序备选；播成功后随线路进缓存，下次
+  /// 打开同作品先按上次最快序试。未测过为 null，排序垫底。
+  final int? probeMs;
+
+  /// 带着新测速值的副本（原候选不变）。
+  ActressPlayCandidate withProbeMs(int ms) => ActressPlayCandidate(
+    detail: detail,
+    episodeIndex: episodeIndex,
+    probeMs: ms,
+  );
 }
 
 /// 静默换线播放链：点卡后按番号把各站候选排成一条链，挨个试。
@@ -44,8 +60,9 @@ class ActressPlayCandidate {
 ///   尚未起跑的波次不再起跑、直接判无源，在途探活跑完、结果照收；
 /// - 无番号的作品走标题模式：按标题搜全部可见站，取标题相符的命中
 ///   （每站首个）成链，其余流程相同；
-/// - 每推一个候选前都查 [LocalStore.allowsSource] 并校验 profileEpoch
-///   未变（与详情页 `_playCrossSite` 同一范式），用户切了身份立即停；
+/// - 每推一个候选前都校验 profileEpoch 未变（与详情页
+///   `_playCrossSite` 同一范式），用户切了身份立即停；源准入
+///   过滤已随门禁整体删除（2026-11-27 用户令），不再按 source 滤候选；
 /// - 播放中途恢复耗尽时，播放器回调里继续调 [nextPlayable] 换下一个，
 ///   链耗尽才让播放器原错误界面留着；
 /// - 来源信息只在内部流转，调用方绝不向界面暴露候选的站源身份。
@@ -175,6 +192,13 @@ class ActressPlayChain {
 
   Set<String> get triedSources => Set.unmodifiable(_triedSources);
 
+  /// 本轮有没有哪家探活真正应答过（回了 found/empty 都算
+  /// 应答；全是失败/超时/无对应站不算）：调用方据它区分
+  /// “真没找到”与“搜索全失败”两种全灭文案。
+  var _probeAnswered = false;
+
+  bool get probeAnswered => _probeAnswered;
+
   /// 重试重探：把待探波次、候选队列与已试记录恢复到建链时的状态，
   /// 下一次 [nextPlayable] 从头再探一遍（重试按钮用；不复用上次
   /// 的死地址，也不复用上次已判死的候选）。
@@ -213,8 +237,20 @@ class ActressPlayChain {
       if (store.profileEpoch != profileEpoch) return null;
       if (_next < _candidates.length) {
         final candidate = _candidates[_next++];
+        // 凡人口径（整搬批定版恢复）：候选先过
+        // LocalStore.allowsSource 源准入（与身份/可见源绑
+        // 定，不允许的站源直接跳过、不预检不解址），再校验
+        // 身份代际；移植版注里「源门禁整体删除」是火蚁侧口
+        // 径，不适用凡人。预检耗时计入候选测速（探活耗时 +
+        // 预检耗时，见 ActressPlayCandidate.probeMs）：详情
+        // 页按总耗时排序，最快的先播。
         if (!store.allowsSource(candidate.detail.drama.source)) continue;
-        if (await _resolves(candidate, profileEpoch)) return candidate;
+        final resolveWatch = Stopwatch()..start();
+        if (await _resolves(candidate, profileEpoch)) {
+          final totalMs =
+              (candidate.probeMs ?? 0) + resolveWatch.elapsedMilliseconds;
+          return candidate.withProbeMs(totalMs);
+        }
         continue;
       }
       if (overBudget()) return null;
@@ -356,6 +392,12 @@ class ActressPlayChain {
     for (var i = next; i < plans.length; i++) {
       pending.add(plans[i]);
     }
+    for (final result in results.values) {
+      if (result.status == CrossSiteProbeStatus.found ||
+          result.status == CrossSiteProbeStatus.empty) {
+        _probeAnswered = true;
+      }
+    }
     final out = <ActressPlayCandidate>[];
     for (final plan in plans) {
       final result = results[plan.provider.id];
@@ -369,6 +411,9 @@ class ActressPlayChain {
         ActressPlayCandidate(
           detail: version.detail,
           episodeIndex: version.lines.first.episodeIndex,
+          // 探活耗时（搜索+详情）是测速的第一段，预检耗时
+          // 在 nextPlayable 里累加（见 ActressPlayCandidate）。
+          probeMs: result.latency.inMilliseconds,
         ),
       );
     }
@@ -386,6 +431,8 @@ class ActressPlayChain {
     try {
       final page = await repository.searchAcross(siteIds, titleQuery);
       hits = page.items;
+      // 搜索通道跑通了就算应答（有没有命中是另一回事）。
+      _probeAnswered = true;
     } catch (_) {
       return const [];
     }
@@ -411,6 +458,7 @@ class ActressPlayChain {
         if (next >= picked.length) return;
         final hit = picked[next++];
         try {
+          final detailWatch = Stopwatch()..start();
           final detail = await repository.detail(hit);
           final lines = crossSiteLinesOf(detail);
           if (lines.isEmpty) continue;
@@ -418,6 +466,7 @@ class ActressPlayChain {
             ActressPlayCandidate(
               detail: detail,
               episodeIndex: lines.first.episodeIndex,
+              probeMs: detailWatch.elapsedMilliseconds,
             ),
           );
         } catch (_) {

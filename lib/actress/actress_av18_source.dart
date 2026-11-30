@@ -54,6 +54,7 @@ class Av18ActressSource extends ActressOnlineSource {
     required String query,
     required int page,
     required ActressOnlineFetch fetch,
+    ActressOnlinePostJsonFetch? postJsonFetch,
   }) async {
     final url = query.trim().isNotEmpty
         ? av18SearchUrl(query.trim(), page)

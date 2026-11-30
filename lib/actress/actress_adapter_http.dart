@@ -2,8 +2,9 @@
 //
 // 覆盖魔蚁三个原文件在女优库里的实际用量：
 // - lib/content_http.dart：ContentResponse / ContentHttp /
-//   decodeContentBytes（只用 getRaw + 解码；postForm/postJson/getBytes/
-//   fetchDecoded 女优库没用到，未搬）；
+//   decodeContentBytes（getRaw + 解码；postJson/getBytes 在整搬
+//   后被 actress_online_sources / actress_avatar 用到，已补齐
+//   同签名实现；postForm/fetchDecoded 仍无调用方，未搬）；
 // - lib/feed_playability.dart：验活探针 probeStreamHead /
 //   feedProbePlayable（FeedPlayabilityVerifier 是首页推荐流用的，
 //   女优库没用到，未搬）；
@@ -173,6 +174,84 @@ class ContentHttp {
     } on SocketException {
       throw AppFailure('无法连接内容源');
     }
+  }
+
+  /// POST JSON 正文（火蚁 ContentHttp.postJson 同签名）：搬运
+  /// 件 actress_online_sources 的 AV01 搜索接口用。非 200 抛
+  /// [AppFailure]（火蚁同语义），响应按字符集解码回文本。
+  Future<String> postJson(
+    String url,
+    Map<String, dynamic> json, {
+    Map<String, String> headers = const {},
+    Duration timeout = contentTimeout,
+    bool preserveEmptyHeaders = false,
+  }) async {
+    final client = _currentClient;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw AppFailure('内容源地址无效');
+    }
+    try {
+      final request = await client.postUrl(uri).timeout(timeout);
+      request.followRedirects = true;
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        headers['User-Agent'] ?? contentUserAgent,
+      );
+      headers.forEach((key, value) {
+        if (key.toLowerCase() == 'user-agent') return;
+        if (value.isEmpty && !preserveEmptyHeaders) return;
+        request.headers.set(key, value);
+      });
+      request.headers.contentType = ContentType.parse(
+        'application/json; charset=UTF-8',
+      );
+      request.write(jsonEncode(json));
+      final response = await request.close().timeout(timeout);
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>().timeout(timeout);
+        throw AppFailure('内容源返回 ${response.statusCode}');
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(timeout)) {
+        builder.add(chunk);
+        if (builder.length > _maxContentBytes) {
+          throw AppFailure('内容源返回的数据过大');
+        }
+      }
+      final responseHeaders = <String, String>{};
+      response.headers.forEach((name, values) {
+        if (values.isNotEmpty) responseHeaders[name] = values.join(', ');
+      });
+      return decodeContentBytes(
+        builder.takeBytes(),
+        contentType: responseHeaders['content-type'],
+      );
+    } on AppFailure {
+      rethrow;
+    } on TimeoutException {
+      throw AppFailure('内容源连接超时');
+    } on HandshakeException {
+      throw AppFailure('内容源证书校验失败');
+    } on SocketException {
+      throw AppFailure('无法连接内容源');
+    }
+  }
+
+  /// GET 原始字节（火蚁 ContentHttp.getBytes 同签名）：搬运
+  /// 件 actress_avatar 取图字节用。非 200 抛 [AppFailure]
+  /// （火蚁同语义；[getRaw] 本身不按状态码抛错，这里补判）。
+  Future<Uint8List> getBytes(
+    String url, {
+    Map<String, String> headers = const {},
+    Duration timeout = const Duration(seconds: 90),
+    bool preserveEmptyHeaders = false,
+  }) async {
+    final raw = await getRaw(url, headers: headers, timeout: timeout);
+    if (raw.statusCode != HttpStatus.ok) {
+      throw AppFailure('内容源返回 ${raw.statusCode}');
+    }
+    return raw.bodyBytes;
   }
 
   /// GET 并返回原始响应（状态码/响应头/字节），非 200 不抛错。

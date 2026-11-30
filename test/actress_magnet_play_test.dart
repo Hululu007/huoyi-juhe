@@ -13,6 +13,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
 import 'package:fqapp/actress/actress_adapter_repository.dart';
@@ -320,6 +322,10 @@ void main() {
     late Directory cacheDir;
 
     setUp(() {
+      // 进页自动起播（裁决 #13）会真建内嵌播放器，其
+      // initState 读播放倍速偏好——给 SharedPreferences
+      // 一个空 mock，免插件缺失异常顶掉等待态流程。
+      SharedPreferences.setMockInitialValues({});
       store = LocalStore();
       cacheDir = Directory.systemTemp.createTempSync('actress_magnet_test_');
     });
@@ -520,30 +526,48 @@ void main() {
             .isNotEmpty,
       );
       await tester.tap(find.byKey(const ValueKey('work-detail-magnet-play')));
+      // 等待态双形态（整搬后页面口径）：还没起播时是海报区
+      // 等待卡（work-detail-magnet-wait）；进页自动起播
+      // （裁决 #13）已在播时是磁力区等待小注
+      // （work-detail-magnet-wait-note）。本页有库线路、
+      // 自动起播先行，实际出现的是小注形态——两边都认，
+      // 断言的是「等待实显 + 取消回原样」本身。
       await _until(
         tester,
-        () => find
-            .byKey(const ValueKey('work-detail-magnet-wait'))
-            .evaluate()
-            .isNotEmpty,
+        () =>
+            find
+                .byKey(const ValueKey('work-detail-magnet-wait'))
+                .evaluate()
+                .isNotEmpty ||
+            find
+                .byKey(const ValueKey('work-detail-magnet-wait-note'))
+                .evaluate()
+                .isNotEmpty,
       );
       expect(find.text('离线中 30%'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('work-detail-magnet-play-cancel')),
-        findsOneWidget,
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('work-detail-magnet-play-cancel')),
-      );
+      final cancelKey =
+          find
+              .byKey(const ValueKey('work-detail-magnet-play-cancel'))
+              .evaluate()
+              .isNotEmpty
+          ? const ValueKey('work-detail-magnet-play-cancel')
+          : const ValueKey('work-detail-magnet-play-cancel-note');
+      expect(find.byKey(cancelKey), findsOneWidget);
+      await tester.tap(find.byKey(cancelKey));
       await tester.pump(const Duration(milliseconds: 100));
       expect(
         find.byKey(const ValueKey('work-detail-magnet-wait')),
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('work-detail-poster-play')),
-        findsOneWidget,
+        find.byKey(const ValueKey('work-detail-magnet-wait-note')),
+        findsNothing,
       );
+      // 回原样：磁力播放钮恢复可用（不再置灰）。
+      final playBtn = tester.widget<TextButton>(
+        find.byKey(const ValueKey('work-detail-magnet-play')),
+      );
+      expect(playBtn.onPressed, isNotNull);
       // 放行被取消轮询的挂起延时，别让假时钟留尾。
       await tester.pump(const Duration(seconds: 5));
     });

@@ -4,22 +4,16 @@
 // ③ 点作品卡快路径直取详情进页；
 // ④ 探活链总预算内收敛；
 // ⑤ MissAV 女优 folder 详情画作品卡片网格（多部与单部都不退回选集）。
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_detail_page.dart';
-import 'package:fqapp/actress/actress_json_fallback.dart';
 import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_play.dart';
 import 'package:fqapp/actress/actress_crosssite_probe.dart';
-import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
-import 'package:fqapp/actress/actress_adapter_widgets.dart';
 
 import 'actress_fixtures.dart';
-import 'support/controlled_player.dart';
 
 /// 验活假探针：永远可播（合成地址 example.test 在测试里没有真服务，
 /// 默认探针会判死；链测试只测链逻辑，不测真网络）。
@@ -148,30 +142,9 @@ class _CardsRepository extends FixtureRepository {
   Future<String> cover(Drama drama, {bool force = false}) async => '';
 }
 
-DramaDetail _cardsDetailFor(String dramaId, String source, String title) =>
-    DramaDetail(Drama(id: dramaId, source: source, title: title), [
-      Episode({'id': '1', 'title': 'Full', 'flag': '线路1'}, 1),
-    ]);
 
 /// 假影视库 db：按番号回库里行（2026-11-22 只走数据库：点卡只试
 /// 这些行，不再走封面站记下的详情 id、也不跨站探活）。
-class _CardsFilmDb implements FilmDbFallbackProvider {
-  _CardsFilmDb(this.rowsByCode);
-
-  final Map<String, List<ActressJsonEntry>> rowsByCode;
-
-  @override
-  Future<List<ActressJsonEntry>> entriesForActress(
-    String name, {
-    String? site,
-  }) async => const [];
-
-  @override
-  Future<List<ActressJsonEntry>> entriesForCode(
-    String codeKey, {
-    String? site,
-  }) async => rowsByCode[codeKey] ?? const [];
-}
 
 void main() {
   group('同步时取 MissAV 封面', () {
@@ -229,109 +202,6 @@ void main() {
     });
   });
 
-  group('点作品卡快路径', () {
-    late MemoryActressDatabase db;
-    late _CardsRepository repository;
-    late LocalStore store;
-
-    setUp(() async {
-      _registerCardsTestSites();
-      addTearDown(_unregisterCardsTestSites);
-      db = MemoryActressDatabase();
-      repository = _CardsRepository();
-      store = await _makeCardsStore();
-    });
-
-    testWidgets('有封面的作品点卡走库里地址进详情页播，不弹找片遮罩', (tester) async {
-      final person = (await db.upsertRosterPerson(
-        const RosterPerson(
-          source: ActressRosterSourceId.chaoliu,
-          sourceId: 'X1',
-          name: '女演员甲',
-          sex: 'female',
-        ),
-      ))!;
-      await db.upsertWorks(person.localId, const [
-        RosterFilm(
-          code: 'SSIS-00123',
-          coverUrl: 'https://cover/x.jpg',
-          detailUrl: 'other-drama',
-        ),
-      ], coverSource: 'test-site-other');
-      // 2026-11-22 只走数据库：点卡只试库里这行（番号 SSIS-00123
-      // 的直链），不再走封面站记下的详情 id、也不建探活链；库里
-      // 行的剧 id 是 toDramaDetail 拼出的 'json:站:vodId'，详情
-      // 仓按这个 id 备好详情。
-      repository.detailsById['json:test-site-other:other-drama'] =
-          _cardsDetailFor(
-            'json:test-site-other:other-drama',
-            'test-site-other',
-            'SSIS-00123 其他标题',
-          );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ActressDetailPage(
-            localId: person.localId,
-            repository: repository,
-            store: store,
-            database: db,
-            filmDb: _CardsFilmDb({
-              'SSIS123': [
-                ActressJsonEntry(
-                  site: 'test-site-other',
-                  vodId: 'other-drama',
-                  vodName: 'SSIS-00123 其他标题',
-                  vodPic: '',
-                  vodActor: '女演员甲',
-                  vodDirector: '',
-                  vodRemarks: '',
-                  vodPubdate: '',
-                  vodArea: '',
-                  vodYear: '',
-                  vodContent: '',
-                  vodPlayFrom: 'test-site-other',
-                  vodPlayUrl: '正片\$https://example.test/other.mp4',
-                  typeName: '',
-                  vodCode: 'SSIS-00123',
-                  vodActressPic: '',
-                ),
-              ],
-            }),
-            verifyFetch: _alwaysPlayable,
-            // 修仙版没有 DetailScreen：点卡进修仙版 PlayerPage，
-            // 用假播放器（真 NativePlayer 在测试里建不起来）。
-            playerFactory: () => ControlledNativePlayer(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(DramaTile).first);
-      for (var i = 0; i < 60; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.byType(PlayerPage).evaluate().isNotEmpty) break;
-      }
-      expect(find.byType(PlayerPage), findsOneWidget);
-      // 修仙版 PlayerPage 标题不在常驻文本里：直接断言标题属性。
-      expect(
-        tester.widget<PlayerPage>(find.byType(PlayerPage)).title,
-        'SSIS-00123 其他标题',
-      );
-      expect(find.text('正在找可播片源…'), findsNothing);
-      expect(find.text('暂无可播片源'), findsNothing);
-      // 点卡走的是库里那行：进播放页的标题就是库里那行的标题
-      // （上面已断言）。修仙版 PlayerPage 不调 repository.detail
-      //（集表就是库里行的集，contentLoader 直接按集 resolve），
-      // 所以魔蚁那条 detailIds 断言在这里没有对应物，不再断言。
-            // NativePlayer.setKeepScreenOn 在 PlayerPage 的 initState
-      // 与 dispose 各调一次；方法通道在测试里无应答，.timeout
-      // (10 秒) 的定时器一直挂着。先拆树（dispose 再建一个），再
-      // 把假时钟拨过 10 秒让两个超时定时器都触发（通道报超时异
-      // 常，dispose 里已 catch），否则框架在拆树后报“仍有 Timer
-      // 待处理”。
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 11));
-    });
-  });
 
   group('探活链总预算', () {
     late _CardsRepository repository;

@@ -1,391 +1,219 @@
-import 'actress_adapter_http.dart'
-    show FeedProbeFetch, feedProbePlayable, probeStreamHead;
-import 'actress_adapter_models.dart'
-    show AppFailure, Drama, PlaybackPlan;
-import 'actress_adapter_repository.dart' show AppRepository;
-import 'actress_models.dart' show actressCanonicalCode;
-import 'actress_online_parse.dart';
-import 'actress_online_sources.dart';
-import 'actress_work_detail_page.dart' show ActressPlayTarget;
+import 'actress_adapter_repository.dart';
+import 'actress_crosssite_probe.dart';
 
-/// py 桥：演员库经仓储既有 py 客户端机件（SourceRegistry →
-/// PySiteContentClient → PyBridge）调 seed_missav /
-/// seed_chaoliu 种子蜘蛛，只做「按番号搜 + 取流」与浏览取卡。
-/// 桥本身是仓储层现成机件的薄封装，不重造引擎通道
-/// （2026-11-27 盘点路径 A）。
-///
-/// 取流纪律（与 Dart 直连线同尺）：
-/// - 只收 parse=0 直链：仓储 resolve 对 parse=1 的 py 回包
-///   直接抛错，这里一律按无结果处理，绝不递给播放器；
-/// - 潮流索引线递送前轻验（探针验活）：验死自动落 MJV
-///   现拉线，不把死地址递出去（蜘蛛本体只在索引未命中时
-///   落现拉、命中但死不落——这一层在桥上补齐）；
-/// - 失败只内部回 null，不向界面抛英文原文。
-class ActressPyBridge {
-  ActressPyBridge(this.repository, {FeedProbeFetch? verifyFetch})
-    : verifyFetch = verifyFetch ?? probeStreamHead;
+// 凡人基点 py 桥（ActressPyBridge 与 MissAV/潮流页签源）整搬
+// 后拆居 actress_py_bridge.dart，此处转发保持消费方导入不变。
+export 'actress_py_bridge.dart';
+import 'actress_adapter_models.dart';
+import '../services/py_bridge.dart';
+import 'actress_models.dart';
+import 'actress_online_sources.dart' show actressCodeKey;
 
-  final AppRepository repository;
+/// py 复用在线源（2026-11-26 六源扩线口径修正）：AVDB、
+/// JavMenu、MemoJav、MissAV 四源在组装树里已有现成 py 站
+/// 源（assets/py_spiders/ 的 avdb.py / javmenu.py /
+/// memojav.py / missav.py），不新写 Dart 取流，直接复用
+/// 既有 py 蜘蛛链做在线线路查询——与 who's py 链同路子：
+/// 按番号走仓库 searchProgress（蜘蛛 searchContent）→
+/// detail（detailContent）→ resolve（playerContent，
+/// parse=0 直链 + dict 头）。状态如实回填线路区/竞速。
+class ActressPyLineSource {
+  const ActressPyLineSource({
+    required this.id,
+    required this.label,
+    this.lazy = false,
+  });
 
-  /// 索引线递送前轻验探针（默认走壳级同款 probeStreamHead）。
-  final FeedProbeFetch verifyFetch;
+  /// 蜘蛛 key（同时是 Drama.source / 站点 id）。
+  final String id;
 
-  static const missavSiteId = 'seed_missav';
-  static const chaoliuSiteId = 'seed_chaoliu';
+  /// 线路区显示名。
+  final String label;
 
-  /// 一部作品走 detail → resolve 的通用取流：集优先选标题
-  /// 带 [preferMark] 的（如 MJV 的 720P），没有就第一集。
-  Future<ActressPlayTarget?> playDrama(
-    Drama drama, {
-    String preferMark = '',
-  }) async {
-    try {
-      final detail = await repository.detail(drama);
-      if (detail.episodes.isEmpty) return null;
-      var episode = detail.episodes.first;
-      if (preferMark.isNotEmpty) {
-        for (final row in detail.episodes) {
-          if (row.title.contains(preferMark)) {
-            episode = row;
-            break;
-          }
+  /// 懒查询：默认不自动查、点「点击查询」才查（重源用）。
+  final bool lazy;
+}
+
+/// py 复用线路表（顺序按 AvPlay「在线播放」页签的提及序：
+/// AVDB、JavMenu、MemoJav、MissAV）。
+const kActressPyLineSources = <ActressPyLineSource>[
+  ActressPyLineSource(id: 'avdb', label: 'AVDB'),
+  ActressPyLineSource(id: 'javmenu', label: 'JavMenu'),
+  ActressPyLineSource(id: 'memojav', label: 'MemoJav'),
+  ActressPyLineSource(id: 'missav', label: 'MissAV', lazy: true),
+];
+
+/// 竞速里走 py 链的三路（MissAV 不在此列：女优页竞速已有
+/// who's/MissAV 直达详情的 B 路，不重复查）。
+const kActressPyRaceSourceIds = <String>['avdb', 'javmenu', 'memojav'];
+
+/// 慢源表（2026-11-29 渐进接入批）：javmenu、memojav 按番
+/// 号实搜耗时 91–124 秒（上一批蜘蛛实拉实证），远超跨站探
+/// 活单站 10 秒与竞速链总预算 45 秒——在那两条短预算链里
+/// 它们必然被超时误杀成「未找到」，资源明明有（SSIS-001
+/// 在 javmenu 实搜 23 命中）。这两家只在自动接入/在线播放
+/// 区这一路单独放长时限后台探（见 [kActressSlowPyLineTimeout]），
+/// 不动跨站探活与竞速链的既有预算。
+const kActressSlowPyLineSourceIds = <String>{'javmenu', 'memojav'};
+
+/// 慢源在自动接入/在线播放区的探活总时限：覆盖实测最慢的
+/// 124 秒还留余量。只用在这一路（详情页慢源后台探活与在线
+/// 播放区 py 行），超时按 failed 论（标「搜索失败」），不
+/// 许拖到无限等、也不许冒充未找到。
+const kActressSlowPyLineTimeout = Duration(seconds: 150);
+
+bool actressIsSlowPyLineSource(String sourceId) =>
+    kActressSlowPyLineSourceIds.contains(sourceId);
+
+/// 一次 py 链命中的全套：命中的剧目、详情（集的 id 是蜘蛛
+/// 播放 id）、已解析的播放计划（直链 + 头）。
+class ActressPyLineHit {
+  const ActressPyLineHit({
+    required this.drama,
+    required this.detail,
+    required this.plan,
+  });
+
+  final Drama drama;
+  final DramaDetail detail;
+  final PlaybackPlan plan;
+}
+
+/// py 链探活三态：found 有可播线路；empty 搜索/详情/
+/// 解析都跑通了但真没有（对不上番号、无集数、只有解析型
+/// 计划）；failed 是某一步抛错（网络/蜘蛛异常）——线路区
+/// 必须分开显示，不许把 failed 装成「未找到」（2026-11-28
+/// 用户令）。
+enum ActressPyLineProbeStatus { found, empty, failed }
+
+/// 按番号在 py 链里探一条可播线路（[actressPyLineHit] 的
+/// 三态版）：
+/// - MissAV 特殊：蜘蛛按番号直达详情（detailContent 吃番
+///   号本身，与女优页竞速 B 路同口径），不走搜索；
+/// - 其余三源：先 searchProgress 按番号搜，标题或 id 归一
+///   后含番号才认命中（对不上不算找到、不拿别片充数），
+///   再 detail + resolve 首集；
+/// - resolve 出解析型计划（needsParse）或空地址都算没查
+///   到（线路只认 parse=0 真直链，与全壳口径一致）；
+/// - 任一步抛错回 failed + null，不编线路。
+/// - [timeout]：整段探活（搜+详情+解析）的总时限，超时按
+///   failed 论；不传时不限时（既有调用方口径不变）。慢源在
+///   自动接入/在线播放区传 [kActressSlowPyLineTimeout]。
+Future<(ActressPyLineProbeStatus, ActressPyLineHit?)> actressPyLineProbe({
+  required AppRepository repository,
+  required String sourceId,
+  required String code,
+  Duration? timeout,
+}) {
+  Future<(ActressPyLineProbeStatus, ActressPyLineHit?)> run() =>
+      _actressPyLineProbeRun(
+        repository: repository,
+        sourceId: sourceId,
+        code: code,
+      );
+  if (timeout == null) return run();
+  // 长时限探活（慢源）除了整段总时限，还要把桥单步时限同
+  // 步放长到同一量级：javmenu/memojav 单次 searchContent
+  // 本身实测 91–124 秒，只放总时限会被桥默认 70 秒单步硬
+  // 顶先掐断、还连带 dispose 蜘蛛（2026-11-29 搜索腿修复
+  // 批）。区作用域只罩住本探活的异步链：同链的 search/
+  // detail/resolve 三步都吃长值，链外一切调用（含并发的
+  // 快源探活与竞速）仍是默认 70 秒。
+  return PyBridge.withStepTimeout(timeout, run).timeout(
+    timeout,
+    onTimeout: () => (ActressPyLineProbeStatus.failed, null),
+  );
+}
+
+Future<(ActressPyLineProbeStatus, ActressPyLineHit?)>
+_actressPyLineProbeRun({
+  required AppRepository repository,
+  required String sourceId,
+  required String code,
+}) async {
+  final target = actressCodeKey(code);
+  if (target.isEmpty) return (ActressPyLineProbeStatus.empty, null);
+  try {
+    Drama? drama;
+    if (sourceId == 'missav') {
+      drama = Drama(id: code.trim(), source: 'missav', title: code.trim());
+    } else {
+      final page = await repository.searchProgress(sourceId, code.trim());
+      for (final item in page.items) {
+        // 序号前缀兼容（2026-11-29）：旧包含判定之外，标题/id
+        // 提出来的番号与目标等价键集合有交集也认。
+        final hitCode = extractAvId(title: item.title, id: item.id);
+        if (actressCodeKey(item.title).contains(target) ||
+            actressCodeKey(item.id).contains(target) ||
+            (hitCode != null && avCodeKeysOverlap(hitCode, code))) {
+          drama = item;
+          break;
         }
       }
-      final PlaybackPlan plan = await repository.resolve(
-        detail.drama,
-        episode,
-      );
-      if (plan.needsParse) return null;
-      final url = plan.url.trim();
-      final uri = Uri.tryParse(url);
-      if (uri == null || uri.host.isEmpty) return null;
-      if (uri.scheme != 'http' && uri.scheme != 'https') return null;
-      return ActressPlayTarget(url, plan.headers);
-    } catch (_) {
-      return null;
+      if (drama == null) return (ActressPyLineProbeStatus.empty, null);
     }
-  }
-
-  /// MissAV 线：按番号搜 seed_missav，命中（标题/编号含
-  /// 目标番号）后取流。只接搜 + 取流，不做浏览面解析。
-  /// 种子先定形为规范形（渠道序号前缀已剥，见
-  /// [actressCanonicalCode]）：带前缀的番号原样发给蜘蛛
-  /// 只会查无此物。
-  Future<ActressPlayTarget?> playMissavByCode(String code) async {
-    code = actressCanonicalCode(code);
-    final hits = await _search(missavSiteId, code);
-    final target = actressCodeKey(code);
-    for (final hit in hits) {
-      final inTitle = actressCodeKey(hit.title).contains(target);
-      final inId = actressCodeKey(hit.id).contains(target);
-      if (target.isNotEmpty && (inTitle || inId)) {
-        final play = await playDrama(hit);
-        if (play != null) return play;
-      }
+    final detail = await repository.detail(drama);
+    if (detail.episodes.isEmpty) {
+      return (ActressPyLineProbeStatus.empty, null);
     }
-    return null;
-  }
-
-  /// 潮流索引线：seed_chaoliu 的 code_<番号> 详情直达
-  /// jpcode:<番号>（蜘蛛 _resolve_code 先查索引 buckets）。
-  /// 拿到地址先轻验：验活才递送；验死/取不到 → 落 MJV
-  /// 现拉线（[playChaoliuLive]），不递死地址。
-  Future<ActressPlayTarget?> playChaoliuIndex(String code) async {
-    code = actressCanonicalCode(code);
-    final drama = Drama(
-      id: 'code_$code',
-      source: chaoliuSiteId,
-      title: code,
+    final plan = await repository.resolve(drama, detail.episodes.first);
+    if (plan.needsParse || plan.url.trim().isEmpty) {
+      return (ActressPyLineProbeStatus.empty, null);
+    }
+    return (
+      ActressPyLineProbeStatus.found,
+      ActressPyLineHit(drama: drama, detail: detail, plan: plan),
     );
-    final target = await playDrama(drama);
-    if (target != null && await _verify(target)) return target;
-    return playChaoliuLive(code);
+  } catch (_) {
+    return (ActressPyLineProbeStatus.failed, null);
   }
+}
 
-  /// MJV 现拉线：seed_chaoliu 站内搜索的本体卡
-  /// （ctype#num#slug）→ 详情解密 → play.php 取 720P。
-  /// 整链约 45 秒（盘点实测），调用方须给独立超时预算、
-  /// 不进主竞速总闸（详情页作后补线，见
-  /// actress_work_detail_page.dart）。
-  Future<ActressPlayTarget?> playChaoliuLive(String code) async {
-    code = actressCanonicalCode(code);
-    final hits = await _search(chaoliuSiteId, code);
-    final target = actressCodeKey(code);
-    for (final hit in hits) {
-      if (!hit.id.contains('#')) continue;
-      final ctype = hit.id.split('#').first;
-      if (const {'novel', 'cg', 'cwp', '18H', 'doujin'}.contains(ctype)) {
-        continue;
-      }
-      final inTitle = actressCodeKey(hit.title).contains(target);
-      final inSlug = actressCodeKey(hit.id).contains(target);
-      if (target.isNotEmpty && !inTitle && !inSlug) continue;
-      final play = await playDrama(hit, preferMark: '720');
-      if (play != null) return play;
-    }
-    return null;
-  }
-
-  /// 浏览取卡（MissAV / 潮流页签用）：query 非空走搜索，
-  /// 否则走分类目录。卡的 pageUrl 暂存种子内的作品 id，
-  /// resolvePlay 时凭它回仓储取详情。
-  ///
-  /// 失败不许吞成空表（2026-11-27 整类堵，与 18AV 同尺）：
-  /// 仓储/蜘蛛真失败时抛 [AppFailure] 中文原因，界面显错
-  /// 不显「暂时没有内容」；只有真查无结果才回空表。
-  Future<List<OnlineVideoCard>> browseCards({
-    required String siteId,
-    required String category,
-    required String query,
-    required int page,
-  }) async {
-    try {
-      final result = await repository.catalog(
-        siteId,
-        page: page,
-        query: query,
-        category: query.trim().isNotEmpty ? '' : category,
-      );
-      return [
-        for (final drama in result.items)
-          OnlineVideoCard(
-            pageUrl: drama.id,
-            title: drama.title,
-            cover: drama.cover,
-            duration: drama.description,
-          ),
-      ];
-    } catch (error) {
-      if (error is AppFailure) rethrow;
-      throw AppFailure('这个源暂时取不到内容，点按重试');
-    }
-  }
-
-  /// 浏览卡点播：凭卡里暂存的作品 id 回仓储 detail+resolve。
-  Future<ActressPlayTarget?> playFromCard(
-    String siteId,
-    OnlineVideoCard card,
-  ) => playDrama(
-    Drama(
-      id: card.pageUrl,
-      source: siteId,
-      title: card.title,
-      cover: card.cover,
-    ),
-    preferMark: siteId == chaoliuSiteId ? '720' : '',
+/// 按番号在 py 链里查一条可播线路：探活的兼容包装，命中
+/// 回全套、其余（真没有/失败）一律回 null，不抛错、不编
+/// 线路。需要区分失败与没有的调用方用 [actressPyLineProbe]。
+Future<ActressPyLineHit?> actressPyLineHit({
+  required AppRepository repository,
+  required String sourceId,
+  required String code,
+  Duration? timeout,
+}) async {
+  final (_, hit) = await actressPyLineProbe(
+    repository: repository,
+    sourceId: sourceId,
+    code: code,
+    timeout: timeout,
   );
-
-  Future<List<Drama>> _search(String siteId, String query) async {
-    try {
-      final page = await repository.searchAcross([siteId], query);
-      return page.items;
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  Future<bool> _verify(ActressPlayTarget target) async {
-    try {
-      final uri = Uri.tryParse(target.url);
-      if (uri == null || uri.host.isEmpty) return false;
-      final response = await verifyFetch(
-        target.url,
-        target.headers,
-        const Duration(seconds: 8),
-      );
-      return feedProbePlayable(uri, response);
-    } catch (_) {
-      return false;
-    }
-  }
+  return hit;
 }
 
-/// MissAV 页签源（py 桥）：py 蜘蛛有首页/分类/搜索，浏览
-/// 走仓储 catalog，点播走仓储 detail+resolve。[fetch] 不用
-/// （py 桥不走 HTTP 取数函数），签名与 Dart 直连源一致。
-class MissavPySource extends ActressOnlineSource {
-  MissavPySource(this.bridge);
-
-  final ActressPyBridge bridge;
-
-  @override
-  String get id => 'missav';
-
-  @override
-  String get label => 'MissAV';
-
-  @override
-  String get site => 'https://www.missav123.nl';
-
-  /// 页签 = missav.py 分类的视频子集（女优一览/类型/发行商
-  /// 是索引下钻页、不作一级页签）。
-  @override
-  List<OnlineTabOption> get primaryTabs => const [
-    OnlineTabOption(id: 'release', name: '新作上市', value: 'release'),
-    OnlineTabOption(id: 'new', name: '最近更新', value: 'new'),
-    OnlineTabOption(
-      id: 'chinese-subtitle',
-      name: '中文字幕',
-      value: 'chinese-subtitle',
-    ),
-    OnlineTabOption(
-      id: 'uncensored-leak',
-      name: '无码流出',
-      value: 'uncensored-leak',
-    ),
-    OnlineTabOption(id: 'today-hot', name: '今日热门', value: 'today-hot'),
-    OnlineTabOption(id: 'fc2', name: 'FC2', value: 'fc2'),
-  ];
-
-  @override
-  List<OnlineTabOption> get secondaryTabs => const [];
-
-  @override
-  String get defaultPrimaryId => 'release';
-
-  @override
-  String get defaultSecondaryId => '';
-
-  @override
-  Future<List<OnlineVideoCard>> fetchCards({
-    required String primaryId,
-    required String secondaryId,
-    required String query,
-    required int page,
-    required ActressOnlineFetch fetch,
-  }) => bridge.browseCards(
-    siteId: ActressPyBridge.missavSiteId,
-    category: actressPickTab(primaryTabs, primaryId).value,
-    query: query,
-    page: page,
+/// py 命中转直链详情（线路区点播用，形状与
+/// actressOnlinePlayDetail 一致：direct 集 + 播放头，交给
+/// 正式播放器起播）。
+DramaDetail actressPyLineDetail({
+  required ActressPyLineSource source,
+  required String code,
+  required ActressPyLineHit hit,
+}) {
+  final title = hit.drama.title.isNotEmpty ? hit.drama.title : code;
+  final drama = Drama(
+    id: hit.drama.id,
+    source: source.id,
+    sourceId: hit.drama.id,
+    title: title,
+    cover: hit.drama.cover,
+    tags: [code],
   );
-
-  @override
-  Future<ActressOnlinePlay> resolvePlay(
-    OnlineVideoCard card, {
-    required ActressOnlineFetch fetch,
-  }) async {
-    final target = await bridge.playFromCard(
-      ActressPyBridge.missavSiteId,
-      card,
-    );
-    if (target == null) {
-      throw AppFailure('这个视频暂时取不到播放地址');
-    }
-    return ActressOnlinePlay(
-      streamUrl: target.url,
-      headers: target.headers,
-      detail: OnlineDetailInfo(title: card.title, poster: card.cover),
-    );
-  }
-
-  @override
-  Future<OnlineDetailInfo?> fetchInfo(
-    OnlineVideoCard card, {
-    required ActressOnlineFetch fetch,
-  }) async => OnlineDetailInfo(title: card.title, poster: card.cover);
+  return DramaDetail(
+    drama,
+    [
+      Episode({
+        'id': hit.plan.url,
+        'title': '正片',
+        'direct': true,
+        'headers': hit.plan.headers,
+      }, 1),
+    ],
+    backdrop: hit.drama.cover,
+  );
 }
-
-/// 潮流页签源（py 桥）：chaoliu.py 的浏览面就是 MJV 本体
-/// 分类/搜索（索引 buckets 只出番号直查、不出浏览卡），
-/// 页签 = MJV 视频分类子集。MJV 本体不单设页签（与潮流
-/// 共用同一种子、浏览面重复），只进详情页竞速后补线。
-class ChaoliuPySource extends ActressOnlineSource {
-  ChaoliuPySource(this.bridge);
-
-  final ActressPyBridge bridge;
-
-  @override
-  String get id => 'chaoliu';
-
-  @override
-  String get label => '潮流';
-
-  @override
-  String get site => 'https://mjv011.com';
-
-  @override
-  List<OnlineTabOption> get primaryTabs => const [
-    OnlineTabOption(
-      id: 'chinese',
-      name: '中文字幕',
-      value: 'chinese_random/all',
-    ),
-    OnlineTabOption(id: 'censored', name: '有码', value: 'censored_random/all'),
-    OnlineTabOption(
-      id: 'uncensored',
-      name: '无码',
-      value: 'uncensored_random/all',
-    ),
-    OnlineTabOption(
-      id: 'amateurjav',
-      name: '素人',
-      value: 'amateurjav_random/all',
-    ),
-    OnlineTabOption(
-      id: 'reducing-mosaic',
-      name: '无码破解',
-      value: 'reducing-mosaic_random/all',
-    ),
-  ];
-
-  @override
-  List<OnlineTabOption> get secondaryTabs => const [];
-
-  @override
-  String get defaultPrimaryId => 'chinese';
-
-  @override
-  String get defaultSecondaryId => '';
-
-  @override
-  Future<List<OnlineVideoCard>> fetchCards({
-    required String primaryId,
-    required String secondaryId,
-    required String query,
-    required int page,
-    required ActressOnlineFetch fetch,
-  }) async {
-    final cards = await bridge.browseCards(
-      siteId: ActressPyBridge.chaoliuSiteId,
-      category: actressPickTab(primaryTabs, primaryId).value,
-      query: query,
-      page: page,
-    );
-    // 图库卡（tk_ 前缀）是图片集、不是视频，不进视频页签。
-    return [
-      for (final card in cards)
-        if (!card.pageUrl.startsWith('tk_')) card,
-    ];
-  }
-
-  @override
-  Future<ActressOnlinePlay> resolvePlay(
-    OnlineVideoCard card, {
-    required ActressOnlineFetch fetch,
-  }) async {
-    final target = await bridge.playFromCard(
-      ActressPyBridge.chaoliuSiteId,
-      card,
-    );
-    if (target == null) {
-      throw AppFailure('这个视频暂时取不到播放地址');
-    }
-    return ActressOnlinePlay(
-      streamUrl: target.url,
-      headers: target.headers,
-      detail: OnlineDetailInfo(title: card.title, poster: card.cover),
-    );
-  }
-
-  @override
-  Future<OnlineDetailInfo?> fetchInfo(
-    OnlineVideoCard card, {
-    required ActressOnlineFetch fetch,
-  }) async => OnlineDetailInfo(title: card.title, poster: card.cover);
-}
-
-/// py 桥可浏览源（原生页源条页签用）：MissAV + 潮流。
-/// MJV 本体与潮流共种子、浏览面重复，不单设页签。
-List<ActressOnlineSource> actressPyBrowsableSources(ActressPyBridge bridge) =>
-    [MissavPySource(bridge), ChaoliuPySource(bridge)];

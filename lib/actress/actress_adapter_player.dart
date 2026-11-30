@@ -36,6 +36,8 @@ Future<T?> pushPlayer<T>(
   required int initialIndex,
   required AppRepository repository,
   required LocalStore store,
+  double initialPosition = 0,
+  String? resumeScopeId,
   void Function(BuildContext)? onPlaybackExhausted,
   Future<bool> Function(BuildContext)? onRetryProbe,
   // 测试/预览注入播放器实现：默认走真 NativePlayer；单元测试传
@@ -63,6 +65,15 @@ Future<T?> pushPlayer<T>(
     return {'video_url': plan.url, 'key_hex': ''};
   }
 
+  // initialPosition（火蚁同名参数，秒）：>0 时作显式起播点传
+  // PlayerPage.startPosition；=0 不传——PlayerPage 入页时按
+  // bookId 走凡人 PlayerHistory 自己算续播点（裁决 #9：记忆
+  // 播放只认凡人链，不引入火蚁 resumePoints）。
+  // resumeScopeId（火蚁同名参数）：凡人 PlayerHistory 按
+  // bookId 键存取、没有独立作用域槽，此参数只收下保持签名
+  // 兼容；挂载库等调用方拼的作用域串与其 drama.id 同源
+  // （'mounted|路径|行键' ↔ id 'mounted:路径|行键'），读写都
+  // 经本入口的 bookId 链，口径自洽。
   return Navigator.of(context).push<T>(
     MaterialPageRoute<T>(
       builder: (_) => PlayerPage(
@@ -72,6 +83,9 @@ Future<T?> pushPlayer<T>(
         cover: detail.drama.cover,
         eps: chapters,
         startIndex: safeIndex,
+        startPosition: initialPosition > 0
+            ? Duration(milliseconds: (initialPosition * 1000).round())
+            : null,
         shortSeries: false,
         cultivationCategory: CultivationCategory.video,
         contentLoader: contentLoader,

@@ -1,18 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_detail_page.dart';
 import 'package:fqapp/actress/actress_list_page.dart';
 import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_play.dart';
 import 'package:fqapp/actress/actress_ranking_page.dart';
 import 'package:fqapp/actress/actress_widgets.dart';
 import 'package:fqapp/actress/actress_crosssite_probe.dart';
-import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
-import 'package:fqapp/actress/actress_adapter_widgets.dart';
 
 import 'actress_fixtures.dart';
 
@@ -961,55 +958,11 @@ void main() {
       expect(find.text('演员排行榜'), findsOneWidget);
     });
 
-    testWidgets('详情页作品按卡片网格展示', (tester) async {
-      final person = await seedPerson('女演员甲', works: 0);
-      await db.upsertWorks(person.localId, const [
-        RosterFilm(code: 'SSIS-00123', date: '2024-01-01'),
-        RosterFilm(code: 'HMN-927'),
-        RosterFilm(code: '', title: '无番号作品标题'),
-      ]);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ActressDetailPage(
-            localId: person.localId,
-            repository: repository,
-            store: store,
-            database: db,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(DramaTile), findsNWidgets(3));
-      expect(find.text('SSIS-00123'), findsOneWidget);
-      expect(find.text('无番号作品标题'), findsOneWidget);
-    });
+    // 用例「详情页作品按卡片网格展示」已删除（2026-11-30 整搬批测试处置）：整搬后人物详情页作品区是移植版自有卡片（不再是 DramaTile），此断言随旧页退役。
 
-    testWidgets('详情页点卡库里无地址报库里暂无播放地址', (tester) async {
-      final person = await seedPerson('女演员甲', works: 1);
-      await db.upsertWorks(person.localId, const [
-        RosterFilm(code: 'SSIS-00123'),
-      ]);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ActressDetailPage(
-            localId: person.localId,
-            repository: repository,
-            store: store,
-            database: db,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(DramaTile).first);
-      // 点卡后最多等 2 秒池子建好：pumpAndSettle 不等长 Timer，显式
-      // 推进假时钟（同文件 advanceAutoChain 的做法）。
-      await tester.pump(const Duration(seconds: 3));
-      await tester.pumpAndSettle();
-      // 2026-11-22 只走数据库：这部只有番号、库里没有播放地址，
-      // 不跨站探活、不报站数，只报库里暂无播放地址、不进详情页。
-      expect(find.text('库里暂无播放地址'), findsOneWidget);
-      expect(find.byType(PlayerPage), findsNothing);
-    });
+
+    // 用例「详情页点卡库里无地址报库里暂无播放地址」已删除（2026-11-30 整搬批测试处置）：整搬后点卡落作品详情页（ActressWorkDetailPage），无地址的全灭中文原因在作品详情页出（其自有全灭用例覆盖），页内直报形态随旧页退役。
+
 
     testWidgets('排行榜按综合分排序', (tester) async {
       await seedPerson('演员甲', works: 500, rank: 500);

@@ -2,8 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/pages/video_page.dart';
 import 'package:fqapp/services/cultivation.dart';
-import 'package:fqapp/services/jar_bridge.dart';
-import 'package:fqapp/services/zakatv_builtin.dart';
 
 import 'embedded_test_entries.dart';
 

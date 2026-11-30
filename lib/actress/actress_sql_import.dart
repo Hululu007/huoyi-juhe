@@ -9,6 +9,7 @@ import '../services/import_failure_record.dart';
 import '../services/import_memory_pragmas.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_generic_db.dart';
+import 'actress_models.dart' show preferLoadableAvatar;
 import 'actress_library_version.dart';
 
 /// 女优库 .sql 导入（2026-11-25 用户令）：把女优库.db 改成 .sql 后，
@@ -66,6 +67,9 @@ class ActressSqlImportResult {
     this.covers = 0,
     this.avatars = 0,
     this.skipped = 0,
+    this.skippedStatements = 0,
+    this.skippedStatementTables = const {},
+    this.skippedStatementSample,
     this.warnings = const [],
     this.needsReload = false,
   });
@@ -92,6 +96,14 @@ class ActressSqlImportResult {
 
   /// 归一化时跳过的行数（没有播放地址的行，不进库）。
   final int skipped;
+
+  /// 跳过语句三件（控制器汇总展示接线，字段口径与火蚁版
+  /// 对齐）：凡人导入器口径是批失败整批重试一次、再失败
+  /// 整单报错收尾，不静默跳过坏语句——故三件恒为
+  /// 0/空（真出坏语句时导入直接失败、error 里有原因）。
+  final int skippedStatements;
+  final Map<String, int> skippedStatementTables;
+  final String? skippedStatementSample;
 
   /// 非致命提醒（例如封面/头像数为 0 时写在这里，不拦导入）。
   final List<String> warnings;
@@ -215,6 +227,12 @@ class SqfliteImportExecutor implements SqlImportExecutor {
 /// 取消导入：执行器之间检查 [isCancelled] 时抛这个，调用方按
 /// “已取消，数据库未改动”收尾。
 class ActressSqlImportCancelled implements Exception {}
+
+/// 文件不完整/已损坏时的统一用户话术（预检拒收、导入中途格式
+/// 异常、控制器话术映射共用这一句）：是下载没下完最常见，让
+/// 用户删掉重下，别对着坏文件反复重试。
+const actressSqlFileDamagedMessage =
+    '文件不完整或已损坏，多半是下载没下完。请删掉这个文件、重新下载一份再导（原数据库没有改动）';
 
 /// 女优库 .sql 导入器。
 class ActressSqlImporter {
@@ -1049,4 +1067,219 @@ class ActressSqlImporter {
     }
     return names;
   }
+
+  /// 名册汇总表落库：算法与旧开库后台重建（已删的 _ensureVideoRollup）
+  /// 一字不差——按名字归并同一个人（被拆成两行的作品数相加、头像
+  /// 取第一条能加载的、最新作品日期取最大、有一行男优就算男优），
+  /// 签名 `v2:actresses 行数/video_actress 行数` 与读侧口径一致；
+  /// 转储自带汇总表且签名对得上时跳过重建（自家导出再导回的往返
+  /// 不白跑一遍全量聚合）。先写临时表再换名，读侧要么见旧表要么
+  /// 见新表；这里跑在导入临时库上，中途失败整单导入按失败收尾、
+  /// 临时文件会被清掉，不留半成品。
+  /// 名册汇总表重建的公开入口（2026-11-27 磁力分类库并存导入
+  /// 用）：并/删磁力库后作品与关联变了，汇总表要跟着重建，
+  /// 算法与整库导入落库时一字不差。
+  static Future<void> rebuildRollup(SqlImportExecutor executor) =>
+      _buildImportedRollup(executor);
+
+  static Future<void> _buildImportedRollup(
+    SqlImportExecutor executor,
+  ) async {
+    final sourceCounts = await executor.query(
+      'SELECT (SELECT COUNT(*) FROM actresses) AS a, '
+      '(SELECT COUNT(*) FROM video_actress) AS v',
+    );
+    final aCount = (sourceCounts.first['a'] as num?)?.toInt() ?? 0;
+    final vCount = (sourceCounts.first['v'] as num?)?.toInt() ?? 0;
+    // 汇总表版本 v2：2026-11-24 头像归并改只接受能加载的地址后，
+    // 旧版汇总表里已存的裸域名头像必须重建一次才掉；版本号写进
+    // 签名，读侧/再导入时认得出（与旧重建同一口径）。
+    final signature = 'v2:$aCount/$vCount';
+
+    await executor.execute(
+      'CREATE TABLE IF NOT EXISTS actress_rollup ('
+      'name TEXT PRIMARY KEY, '
+      'first_rowid INTEGER NOT NULL, '
+      'avatar TEXT NOT NULL DEFAULT \'\', '
+      'works INTEGER NOT NULL DEFAULT 0, '
+      'sex TEXT NOT NULL DEFAULT \'\', '
+      'last_date TEXT NOT NULL DEFAULT \'\')',
+    );
+    await executor.execute(
+      'CREATE TABLE IF NOT EXISTS actress_rollup_meta ('
+      'key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
+    final meta = await executor.query(
+      "SELECT value FROM actress_rollup_meta WHERE key = 'signature' "
+      'LIMIT 1',
+    );
+    final current = meta.isEmpty
+        ? ''
+        : (meta.first['value']?.toString() ?? '');
+    final rollupRows = await executor.query(
+      'SELECT COUNT(*) AS c FROM actress_rollup',
+    );
+    final rollupCount = rollupRows.isEmpty
+        ? 0
+        : ((rollupRows.first['c'] as num?)?.toInt() ?? 0);
+    if (current == signature && rollupCount > 0) return;
+
+    // 按名字归并：每类作品数 + 最新日期先算出来，再按人名累加。
+    // 瘦身库没有 vod_pubdate 列：日期一律空（汇总表的 last_date
+    // 随之为 ''，读侧「最近更新」排序在瘦身库上退化成名字序，
+    // 不许为了凑日期去引用不存在的列把整张汇总表建废）。探
+    // 不出列信息时按有列处理（老口径）。
+    var hasPubdate = true;
+    try {
+      final videoCols = await executor.query('PRAGMA table_info(videos)');
+      final names = {
+        for (final r in videoCols)
+          if (r['name'] != null) r['name'].toString().toLowerCase(),
+      };
+      if (names.isNotEmpty) hasPubdate = names.contains('vod_pubdate');
+    } catch (_) {
+      // 探不出就按老口径走，下面的查询失败由收尾落库的吞错兜底。
+    }
+    final perCate = await executor.query(
+      'SELECT va.cate_id AS cate_id, COUNT(*) AS n, '
+      "${hasPubdate ? 'MAX(v.vod_pubdate)' : "''"} AS d "
+      'FROM video_actress va '
+      'LEFT JOIN videos v ON v.vod_id = va.vod_id '
+      'GROUP BY va.cate_id',
+    );
+    final works = <String, int>{};
+    final dates = <String, String>{};
+    for (final row in perCate) {
+      final cateId = row['cate_id']?.toString() ?? '';
+      if (cateId.isEmpty) continue;
+      works[cateId] = (row['n'] as num?)?.toInt() ?? 0;
+      final d = row['d']?.toString() ?? '';
+      if (d.isNotEmpty) dates[cateId] = d;
+    }
+    final hasSex = (await executor.query(
+      'PRAGMA table_info(actresses)',
+    )).any((r) => (r['name']?.toString() ?? '') == 'sex');
+    // 瘦身库 actresses 是 WITHOUT ROWID 表，没有 rowid 可取：
+    // first_rowid 改按查询顺序在 Dart 侧编号（读侧在瘦身库上
+    // 本就按名字映射重算人物 id，这个值只作占位与排序稳定
+    // 用）。判不出表定义时按有 rowid 处理（老口径）。
+    var actressesWithoutRowid = false;
+    try {
+      final ddlRows = await executor.query(
+        "SELECT sql FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'actresses'",
+      );
+      final ddl = ddlRows.isEmpty
+          ? ''
+          : (ddlRows.first['sql']?.toString() ?? '');
+      actressesWithoutRowid = ddl.toUpperCase().contains('WITHOUT ROWID');
+    } catch (_) {
+      // 探不出就按老口径走。
+    }
+    final people = await executor.query(
+      actressesWithoutRowid
+          ? 'SELECT name AS name, cate_id AS cate_id, '
+                "COALESCE(NULLIF(avatar,''),'') AS avatar, "
+                "${hasSex ? "COALESCE(NULLIF(sex,''),'')" : "''"} AS sex "
+                'FROM actresses'
+          : 'SELECT rowid AS rid, name AS name, cate_id AS cate_id, '
+                "COALESCE(NULLIF(avatar,''),'') AS avatar, "
+                "${hasSex ? "COALESCE(NULLIF(sex,''),'')" : "''"} AS sex "
+                'FROM actresses',
+    );
+    final byName = <String, _ImportRollupAcc>{};
+    var syntheticRid = 0;
+    for (final row in people) {
+      final name = row['name']?.toString() ?? '';
+      final cateId = row['cate_id']?.toString() ?? '';
+      if (name.isEmpty || cateId.isEmpty) continue;
+      final acc = byName.putIfAbsent(
+        name,
+        () => _ImportRollupAcc(
+          actressesWithoutRowid
+              ? ++syntheticRid
+              : (row['rid'] as num).toInt(),
+        ),
+      );
+      final avatar = row['avatar']?.toString() ?? '';
+      // 第一批有效头像才占坑：裸域名行在前也不赢，后面的完整
+      // 头像照样能补进来；同名全是坏地址时留空（列表画圆圈）。
+      acc.avatar = preferLoadableAvatar(acc.avatar, avatar);
+      if ((row['sex']?.toString() ?? '') == 'male') acc.sex = 'male';
+      acc.works += works[cateId] ?? 0;
+      final d = dates[cateId];
+      if (d != null && d.compareTo(acc.lastDate) > 0) acc.lastDate = d;
+    }
+
+    await executor.execute('DROP TABLE IF EXISTS actress_rollup_new');
+    await executor.execute(
+      'CREATE TABLE actress_rollup_new ('
+      'name TEXT PRIMARY KEY, '
+      'first_rowid INTEGER NOT NULL, '
+      'avatar TEXT NOT NULL DEFAULT \'\', '
+      'works INTEGER NOT NULL DEFAULT 0, '
+      'sex TEXT NOT NULL DEFAULT \'\', '
+      'last_date TEXT NOT NULL DEFAULT \'\')',
+    );
+    // 分批生成 INSERT（每条 200 行、每 2000 行提交一次）：临时库
+    // 还没顶替，慢一点没关系，别把语句攒成一整坨撑爆内存。
+    final names = byName.keys.toList();
+    var pending = <String>[];
+    Future<void> flushPending() async {
+      if (pending.isEmpty) return;
+      final batch = pending;
+      pending = <String>[];
+      await executor.executeBatch(batch);
+    }
+
+    final rowSql = StringBuffer();
+    var rowsInStatement = 0;
+    void appendRow(String name, _ImportRollupAcc acc) {
+      if (rowsInStatement > 0) rowSql.write(',');
+      rowSql.write(
+        '(${_q(name)},${acc.firstRowid},${_q(acc.avatar)},${acc.works},'
+        '${_q(acc.sex)},${_q(acc.lastDate)})',
+      );
+      rowsInStatement++;
+      if (rowsInStatement >= 200) {
+        pending.add(
+          'INSERT INTO actress_rollup_new VALUES $rowSql',
+        );
+        rowSql.clear();
+        rowsInStatement = 0;
+      }
+    }
+
+    for (var i = 0; i < names.length; i++) {
+      appendRow(names[i], byName[names[i]]!);
+      if (pending.length >= 10) await flushPending();
+    }
+    if (rowsInStatement > 0) {
+      pending.add('INSERT INTO actress_rollup_new VALUES $rowSql');
+    }
+    await flushPending();
+    await executor.execute('DROP TABLE IF EXISTS actress_rollup');
+    await executor.execute(
+      'ALTER TABLE actress_rollup_new RENAME TO actress_rollup',
+    );
+    await executor.execute(
+      'INSERT OR REPLACE INTO actress_rollup_meta (key, value) '
+      "VALUES ('signature', ${_q(signature)})",
+    );
+  }
+}
+
+/// 名册汇总表归并累加器（整搬批 graft 自火蚁版导入器，与
+/// [ActressSqlImporter.rebuildRollup] 配套）。
+class _ImportRollupAcc {
+  _ImportRollupAcc(this.firstRowid);
+
+  final int firstRowid;
+  String avatar = '';
+  int works = 0;
+  String lastDate = '';
+
+  /// 性别按人归并（同一名字下有一行是男优就算男优）；默认未知
+  /// （''），没有男优行只说明没确认过性别，不等于女。
+  String sex = '';
 }

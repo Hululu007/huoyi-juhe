@@ -1,8 +1,9 @@
 // 适配层：女优库模块在魔蚁侧依赖的 LocalStore（原 lib/local_store.dart
 // 的子集）。修仙版没有 LocalStore，也没有“身份/ profile”概念。
 //
-// 女优库实际只用这四个成员（其余如收藏/进度/主题全是魔蚁整站用的，
-// 未搬）：
+// 女优库实际只用下面这几个成员（其余如收藏/进度/主题全是魔蚁整站
+// 用的，未搬；resumeStartForScope 是整搬后挂载库详情页新增的
+// 同步断点口，映射见该方法注释）：
 // - visibleSources：可见站源表；
 // - siteVisible(id)：该站当前是否可见（未被用户关掉）；
 // - allowsSource(id)：该站当前是否允许用（与 siteVisible 同口径）；
@@ -88,4 +89,17 @@ class LocalStore extends ChangeNotifier {
     _epoch++;
     notifyListeners();
   }
+
+  /// 按作用域读断点起播秒数（火蚁 LocalStore 同名同步口）：
+  /// 凡人没有同步的作用域断点存储——记忆播放归 PlayerHistory
+  /// （异步、按 bookId 键，裁决 #9），本同步口无数据源，恒回
+  /// 0。这不是丢续播：唯一调用方（挂载库详情页）把返回值作
+  /// pushPlayer 的 initialPosition，0 时适配层不传显式起播
+  /// 点，PlayerPage 入页按 bookId 走 PlayerHistory 自己算续
+  /// 播点，读写同链（见 actress_adapter_player 注释）。
+  double resumeStartForScope(
+    String scopeId,
+    int episodeNumber, {
+    String? source,
+  }) => 0;
 }

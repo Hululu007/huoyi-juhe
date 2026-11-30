@@ -104,7 +104,7 @@ void main() {
   });
 
   group('ActressDbSource 激活与生效路径', () {
-    test('只有外置文件：未激活但外置兜底生效（2026-11-28 兜底令）', () async {
+    test('只有外置文件：兜底已收口、不生效（2026-11-29 只认导入版定版）', () async {
       File(externalDb).writeAsStringSync('EXT');
       final source = fakeSource(
         externalPath: externalDb,
@@ -113,16 +113,18 @@ void main() {
       final status = await source.status();
       expect(status.activated, isFalse);
       expect(status.activation, isNull);
-      // 兜底：外置在且结构探针过关（假计数 42>0）→ 只读生效。
-      expect(status.fallbackActive, isTrue);
-      expect(status.fellBack, isTrue);
-      expect(status.effectivePath, externalDb);
-      expect(await source.effectiveDbPath(), externalDb);
+      // 2026-11-28 兜底令已被 2026-11-29 定版收口：女优库
+      // 只认导入版，外置 .db 改走挂载库——只有外置文件时
+      // 不生效、无可用库（回未导入引导）。
+      expect(status.fallbackActive, isFalse);
+      expect(status.fellBack, isFalse);
+      expect(status.effectivePath, '');
+      expect(await source.effectiveDbPath(), '');
       expect(status.external.exists, isTrue);
       expect(status.imported.exists, isFalse);
-      expect(status.isEffective(ActressDbSlot.external), isTrue);
+      expect(status.isEffective(ActressDbSlot.external), isFalse);
       expect(status.isEffective(ActressDbSlot.imported), isFalse);
-      expect(status.hasUsableLibrary, isTrue);
+      expect(status.hasUsableLibrary, isFalse);
     });
 
     test('兜底不生效：外置结构不过关（作品数 0）→ 回未激活引导', () async {
@@ -140,15 +142,16 @@ void main() {
       expect(status.hasUsableLibrary, isFalse);
     });
 
-    test('兜底退场：导入库被激活后接管、外置不再生效', () async {
+    test('导入库被激活后接管生效', () async {
       File(externalDb).writeAsStringSync('EXT');
       final source = fakeSource(
         externalPath: externalDb,
         importedPath: importedDb,
       );
       var status = await source.status();
-      expect(status.fallbackActive, isTrue);
-      expect(status.effectivePath, externalDb);
+      // 激活前：外置不兜底（2026-11-29 定版）、无生效库。
+      expect(status.fallbackActive, isFalse);
+      expect(status.effectivePath, '');
       // 模拟导入成功：导入库落地＋落激活记录。
       File(importedDb).writeAsStringSync('IMP');
       await source.markActivated(origin: 'import');
@@ -638,17 +641,18 @@ void main() {
       expect(find.byKey(const ValueKey('dual-import-button')), findsOneWidget);
     });
 
-    testWidgets('未激活＋外置过关：兜底态明示、当前标记在外置卡', (tester) async {
+    testWidgets('未激活＋外置过关：兜底已收口、只出未激活引导（2026-11-29 定版）', (
+      tester,
+    ) async {
       await pumpPage(tester, withImported: false);
       expect(find.byKey(const ValueKey('activation-guide')), findsOneWidget);
-      expect(find.textContaining('当前使用外置库兜底（只读）'), findsWidgets);
+      // 只认导入版定版：外置库再完整也不冒充当前库、不
+      // 出兜底字样；外置卡只保留「导入激活」入口。
+      expect(find.textContaining('当前使用外置库兜底（只读）'), findsNothing);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('dual-current-external')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('激活：未激活（当前由外置库兜底'), findsOneWidget);
+      expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
+      expect(find.textContaining('未激活'), findsWidgets);
       // 导入库不存在：没有删除钮。
       expect(find.byKey(const ValueKey('dual-delete-imported')), findsNothing);
     });
