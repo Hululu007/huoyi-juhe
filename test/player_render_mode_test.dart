@@ -207,6 +207,11 @@ void main() {
 
   group('菜单渲染方式行', () {
     testWidgets('接线回调时行出现，点选纹理回调带新值', (tester) async {
+      // 选择弹层在默认 800x600 测试面下会溢出（「纹理」行落到面外
+      // 点不到）：把测试面加高，纯脚手架修正、断言不变。
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
       PlayerRenderMode? picked;
       await tester.pumpWidget(
         _menuApp(
@@ -222,6 +227,9 @@ void main() {
       expect(row, findsOneWidget);
       expect(find.text('渲染方式'), findsOneWidget);
       await tester.tap(row);
+      await tester.pump(const Duration(milliseconds: 350));
+      // 选项在弹层自己的滚动区下方，先滚到可见再点（纯脚手架）。
+      await tester.ensureVisible(find.text('纹理'));
       await tester.pump(const Duration(milliseconds: 350));
       await tester.tap(find.text('纹理'));
       await tester.pump(const Duration(milliseconds: 350));

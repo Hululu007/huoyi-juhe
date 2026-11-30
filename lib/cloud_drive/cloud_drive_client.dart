@@ -26,9 +26,9 @@
 /// synopsis、选集为空，不编数据。
 ///
 /// 播放：engine.resolve 的 PlaybackPlan 映射成 [DramaPlaySource]
-/// （url + headers）。PlaybackPlan.forceMpv（光盘/ISO 强制 mpv）
-/// 在 DramaPlaySource 里没有对应字段，如实丢弃——这类文件在
-/// 修仙版播放器路由里走缺省核，能不能播以真机为准（见交付笔记）。
+/// （url + headers + forceMpv）。PlaybackPlan.forceMpv（光盘/ISO
+/// 强制 mpv）随源透传（镜像批件③）：起播时播放门面据此强制
+/// MPV 并给出提示，不再丢弃后把这类文件送错核必败。
 /// 图片文件引擎已按约定回 `pics://` 地址，原样透传给现有
 /// pics 浏览链路（drama_site_play 对 pics:// 有现成处理）。
 library;
@@ -311,8 +311,11 @@ class CloudDriveContentClient implements DramaSiteContentClient {
       1,
     );
     final plan = await _gateway.resolve(drama, engineEpisode);
-    // forceMpv 无对应字段，如实丢弃（见文件头）。
-    return DramaPlaySource(url: plan.url, headers: plan.headers);
+    return DramaPlaySource(
+      url: plan.url,
+      headers: plan.headers,
+      forceMpv: plan.forceMpv,
+    );
   }
 
   @override

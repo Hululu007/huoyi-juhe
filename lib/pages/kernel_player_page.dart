@@ -55,6 +55,7 @@ class KernelPlayerPage extends StatelessWidget {
     this.downloader,
     this.store,
     this.forceExo = false,
+    this.forceKernel,
   });
 
   final String bookId;
@@ -88,6 +89,12 @@ class KernelPlayerPage extends StatelessWidget {
   /// 本次打开强制走 EXO（MPV 页切回时用）：不改用户保存的内核
   /// 选择，只影响这一次路由。
   final bool forceExo;
+
+  /// 本次打开强制走指定内核（镜像批件③：网盘光盘镜像/ISO/VOB
+  /// 的 forceMpv 经此强制 MPV）：不改用户保存的内核选择，只影响
+  /// 这一次路由；优先级低于 [forceExo]、高于用户偏好，且同样过
+  /// [effectivePlaybackKernel] 的平台门（非安卓仍回 EXO）。
+  final PlaybackKernel? forceKernel;
 
   PlayerPage buildExoPage() {
     return PlayerPage(
@@ -123,6 +130,8 @@ class KernelPlayerPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final kernel = forceExo
         ? PlaybackKernel.exo
+        : forceKernel != null
+        ? effectivePlaybackKernel(forceKernel!)
         : effectivePlaybackKernel(PlayerPreferences.kernel.value);
     if (kernel != PlaybackKernel.mpv) return buildExoPage();
     return MpvPlayerPage(

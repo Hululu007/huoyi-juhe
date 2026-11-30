@@ -45,6 +45,10 @@ class EpisodeSource {
   /// 代理映射前的原始链接（播放地址弹窗展示用）；未经映射时为空。
   final String originalUrl;
 
+  /// 取流响应带的 `force_mpv`（网盘光盘镜像/ISO/VOB 必须 MPV 播，
+  /// 镜像批件③）：随源保留，起播路由据此强制选核。普通源恒 false。
+  final bool forceMpv;
+
   const EpisodeSource(
     this.url, [
     this.keyHex = '',
@@ -53,6 +57,7 @@ class EpisodeSource {
     this.subs = const [],
     this.headers = const {},
     this.originalUrl = '',
+    this.forceMpv = false,
   ]);
 
   EpisodeSource withVariant(EpisodeVariant variant) => EpisodeSource(
@@ -63,6 +68,7 @@ class EpisodeSource {
     subs,
     headers,
     originalUrl,
+    forceMpv,
   );
 
   /// 只换外挂字幕（.sub 批：取源出口做转码／配对预处理时用）。
@@ -74,6 +80,7 @@ class EpisodeSource {
     next,
     headers,
     originalUrl,
+    forceMpv,
   );
 
   factory EpisodeSource.fromResponse(Map<String, dynamic> response) {
@@ -133,6 +140,7 @@ class EpisodeSource {
       parseExternalSubtitles(data['subs'] ?? response['subs']),
       headers,
       (data['original_url'] ?? '').toString().trim(),
+      data['force_mpv'] == true || response['force_mpv'] == true,
     );
   }
 }

@@ -16,10 +16,19 @@ import '../services/loopback_preheat.dart';
 import '../services/mpv_subtitle_delivery.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
+import '../services/player_display_preferences.dart';
 import '../services/player_kernel.dart';
+import '../services/player_panel_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../widgets/player/unified_chrome_spec.dart';
+
+/// MPV 画面模式 → media_kit Video 的 fit（镜像批铺满）：等比铺满
+/// （zoom）放大裁边 cover、完整画面（fit）contain，与 EXO 面
+/// 同一档位语义；默认档位由 [PlayerPanelPreferences.loadFillScreen]
+/// 与存过的画面模式共同决定（未存恒铺满，见偏好文件头）。
+BoxFit mpvVideoFitForMode(PlayerDisplayMode mode) =>
+    mode == PlayerDisplayMode.zoom ? BoxFit.cover : BoxFit.contain;
 
 /// MPV 内核的全屏播放页（多内核批）：经 [KernelPlayerPage] 在
 /// 用户选了 MPV 内核时构建，与 EXO 的 PlayerPage 并列。
@@ -102,6 +111,10 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   List<ExternalSubtitle> _externalSubs = const [];
   bool _defaultSubApplied = false;
   String _subtitleLabel = '关闭';
+
+  /// 画面模式（铺满批）：与 EXO 面同一份落盘状态（loadMode＋
+  /// loadFillScreen 推导，见 _bootstrap），默认等比铺满。
+  PlayerDisplayMode _displayMode = PlayerDisplayMode.zoom;
   double _rate = 1.0;
   bool _controlsVisible = true;
   Map<String, dynamic>? _saved;
@@ -143,6 +156,9 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       _saved = null;
     }
     if (_disposed) return;
+    // 画面模式与 EXO 面同推导（见 _loadDisplayMode）：并发加载、
+    // 不挡起播，读完 setState 换 fit 即可。
+    unawaited(_loadDisplayMode());
     if (widget.eps.isEmpty) {
       setState(() {
         _loading = false;
@@ -151,6 +167,30 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       return;
     }
     await _loadEpisode(_index);
+  }
+
+  /// 画面模式推导（PlayerPage._loadPanelPreferences 同口径）：
+  /// 存过档位按档位、没存过按撑满开关（默认铺满）。偏好读不到
+  /// 就保持默认等比铺满，不挡起播。
+  Future<void> _loadDisplayMode() async {
+    try {
+      final portrait =
+          MediaQuery.orientationOf(context) == Orientation.portrait;
+      final fillScreen = await PlayerPanelPreferences.loadFillScreen(
+        portrait: portrait,
+      );
+      final savedMode = await PlayerDisplayPreferences.loadMode();
+      if (_disposed || !mounted) return;
+      setState(() {
+        _displayMode = savedMode != null && savedMode.appliableNow
+            ? savedMode
+            : fillScreen
+            ? PlayerDisplayMode.zoom
+            : PlayerDisplayMode.fit;
+      });
+    } catch (_) {
+      // 偏好读不到：保持默认等比铺满。
+    }
   }
 
   @override
@@ -595,6 +635,28 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     );
   }
 
+  /// 画面模式切换（铺满批）：与 EXO 面 PlayerPage._setDisplayMode
+  /// 同两支落盘（saveMode＋saveFillScreen），两面互通；拉伸铺满
+  /// 未接布局、不进循环（与 EXO 面 _cycleDisplayMode 同口径）。
+  void _setDisplayMode(PlayerDisplayMode mode) {
+    if (!mode.appliableNow) return;
+    setState(() => _displayMode = mode);
+    unawaited(PlayerDisplayPreferences.saveMode(mode));
+    unawaited(
+      PlayerPanelPreferences.saveFillScreen(mode == PlayerDisplayMode.zoom),
+    );
+    _pokeControls();
+  }
+
+  void _cycleDisplayMode() {
+    final appliable = PlayerDisplayMode.values
+        .where((mode) => mode.appliableNow)
+        .toList();
+    final next =
+        appliable[(appliable.indexOf(_displayMode) + 1) % appliable.length];
+    _setDisplayMode(next);
+  }
+
   void _cycleRate() {
     final rates = PlayerPreferences.playbackRates;
     final current = rates.indexOf(_rate);
@@ -631,7 +693,9 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
               mkv.Video(
                 controller: _controller!,
                 controls: null,
-                fit: BoxFit.contain,
+                // 画面模式（铺满批）：默认等比铺满 cover，可在
+                // 「更多」菜单切回完整画面 contain，与 EXO 互通。
+                fit: mpvVideoFitForMode(_displayMode),
                 // 统一规格写死黑填充，防默认漂移露出非黑留带。
                 fill: UnifiedChromeSpec.stageFillColor,
               )
@@ -922,11 +986,20 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                         unawaited(_showKernelDialog());
                       } else if (value == 'episodes') {
                         unawaited(_showEpisodeSheet());
+                      } else if (value == 'display') {
+                        _cycleDisplayMode();
                       }
                     },
-                    itemBuilder: (context) => const [
-                      PopupMenuItem(value: 'episodes', child: Text('选集')),
-                      PopupMenuItem(value: 'kernel', child: Text('播放器内核')),
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(value: 'episodes', child: Text('选集')),
+                      PopupMenuItem(
+                        value: 'display',
+                        child: Text('画面模式 · ${_displayMode.label}'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'kernel',
+                        child: Text('播放器内核'),
+                      ),
                     ],
                   ),
                 ],

@@ -4067,6 +4067,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 fillScreen: widget.fillScreen,
                 fullScreen: _fullScreen || _windowLandscape,
               ),
+        // 铺满批：主舞台在撑满开时跳过横版降级、16:9 这类宽片源
+        // 也真铺满裁切（用户令的原案正是 16:9 上下留带）。分屏盒
+        // 与竖屏浏览态恒铺满分支不传，口径不变。
+        forceFill:
+            !compact && widget.fillScreen && !_forcePortraitFill(compact: compact),
         panelFraction: compact ? 0 : fraction,
         restingPanelFraction: compact ? 0 : _panelRestFraction,
         fullScreen: _fullScreen || _windowLandscape,
@@ -5020,6 +5025,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         fillScreen: widget.fillScreen,
         fullScreen: _fullScreen,
       ),
+      // 与主舞台同口径：撑满开时卡片定位用的画面矩形也按铺满算，
+      // 否则卡片会贴着降级后的小画面排、与实际画面错位。
+      forceFill: widget.fillScreen,
       fullScreen: _fullScreen,
     ).video;
     // 顶栏（`insets.top + 行高`）与底条（`insets.bottom + 150`）占掉上下两截。

@@ -25,6 +25,8 @@ import 'engine_reading_store.dart';
 import 'game_service.dart';
 import 'library_store.dart';
 import 'midnight_gate.dart';
+import 'player_kernel.dart';
+import 'player_preferences.dart';
 import 'reader_history.dart';
 import 'episode_source_cache.dart';
 import 'local_media_proxy.dart';
@@ -188,6 +190,7 @@ Future<DramaPlaySource> _proxyIfNeeded(
       url: 'pics://${mapped.join('&&')}',
       keyHex: source.keyHex,
       headers: source.headers,
+      forceMpv: source.forceMpv,
       originalUrl: source.originalUrl.isNotEmpty
           ? source.originalUrl
           : source.url,
@@ -211,6 +214,7 @@ Future<DramaPlaySource> _proxyIfNeeded(
     keyHex: source.keyHex,
     headers: source.headers,
     variants: variants,
+    forceMpv: source.forceMpv,
     originalUrl: source.originalUrl.isNotEmpty
         ? source.originalUrl
         : source.url,
@@ -633,6 +637,17 @@ Future<void> openDramaSitePlayback(
         ),
       );
     case PlayUrlKind.video:
+      // 镜像批件③：首集源带 forceMpv（网盘光盘镜像/ISO/VOB）时
+      // 强制 MPV 起播；只有真改道（用户所选核不是 MPV）才出声
+      // 提示，不许无声换核。普通源恒按用户所选核起播、无回退。
+      final forcedKernel = first.forceMpv ? PlaybackKernel.mpv : null;
+      if (forcedKernel != null &&
+          effectivePlaybackKernel(PlayerPreferences.kernel.value) !=
+              PlaybackKernel.mpv) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('该文件需用 MPV 内核播放，已自动切换')),
+        );
+      }
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
@@ -645,6 +660,7 @@ Future<void> openDramaSitePlayback(
             eps: chapters,
             startIndex: safeIndex,
             shortSeries: true,
+            forceKernel: forcedKernel,
             onAddToShelf: () => addToShelf(kind: shelfKind('video')),
             initialSeriesDetail: initialDetail,
             seriesLoader: initialDetail == null
