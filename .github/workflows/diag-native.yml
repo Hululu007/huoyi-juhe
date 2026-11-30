@@ -1,0 +1,32 @@
+name: Diag Native Test
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+      - name: Pub get
+        working-directory: app
+        run: flutter pub get --enforce-lockfile
+      - name: Run failing test class
+        working-directory: app/android
+        run: ./gradlew :app:testDebugUnitTest --tests "com.fanrenxiuxianguanyingchuan.NativePlayerCreationTest" --no-daemon --max-workers=2 || true
+      - name: Upload test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-test-reports
+          path: |
+            app/build/app/reports/tests/testDebugUnitTest/
+            app/build/app/test-results/testDebugUnitTest/
+          if-no-files-found: warn
