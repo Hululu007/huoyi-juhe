@@ -8,7 +8,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
-import 'package:fqapp/pages/player_page.dart';
+import 'package:fqapp/pages/kernel_player_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
@@ -60,19 +60,30 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(requests, ['短剧:series', '短剧:series']);
-        // 主按钮现在写明要读的集数（`继续观看 · 第2集`）。
-        expect(find.textContaining('继续观看'), findsOneWidget);
-        final context = tester.element(find.byType(DetailPage));
-        await tester.tap(find.byKey(const Key('detail_read_button')));
+        // 主按钮现在写明要读的集数（`继续观看 · 第2集`）；详情页
+        // 已被自动打开的播放页盖住，关 skipOffstage 仍验文案。
+        expect(
+          find.textContaining('继续观看', skipOffstage: false),
+          findsOneWidget,
+        );
+        // 2026-11-30 自动播放令：视频详情页目录落定即自动经内
+        // 核门面开播，不再等点主按钮——断点续播的意图不变，体
+        // 现在自动打开的播放页 startIndex 上。
+        final context = tester.element(
+          find.byType(DetailPage, skipOffstage: false),
+        );
         await tester.idle();
         final page =
             (observer.lastRoute! as MaterialPageRoute).builder(context)
-                as PlayerPage;
+                as KernelPlayerPage;
         expect(page.kind, 'manju');
         expect(page.bookId, 'series');
         expect(page.startIndex, 1);
         expect(page.historyStore, same(store));
         await tester.pumpWidget(const SizedBox.shrink());
+        // 播放页 dispose 的 keep-screen-on 10 秒定时器（既有行
+        // 为）烧完再收尾，免得挂账到下一条用例的收尾断言。
+        await tester.pump(const Duration(seconds: 11));
       },
     );
   }
@@ -615,15 +626,24 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('detail_cover_play_button')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('detail_cover_play_button')));
+    // 海报播放钮仍在（详情页被自动打开的播放页盖住，关
+    // skipOffstage 验在树）；2026-11-30 自动播放令后不用再
+    // 点它——播放页已自动经内核门面打开，kind 仍为 video。
+    expect(
+      find.byKey(const Key('detail_cover_play_button'), skipOffstage: false),
+      findsOneWidget,
+    );
+    final context = tester.element(
+      find.byType(DetailPage, skipOffstage: false),
+    );
     await tester.idle();
-    final context = tester.element(find.byType(DetailPage));
     final page =
         (observer.lastRoute! as MaterialPageRoute).builder(context)
-            as PlayerPage;
+            as KernelPlayerPage;
     expect(page.kind, 'video');
     await tester.pumpWidget(const SizedBox.shrink());
+    // 同上：烧完播放页 dispose 的 10 秒定时器再收尾。
+    await tester.pump(const Duration(seconds: 11));
 
     await tester.pumpWidget(
       MaterialApp(

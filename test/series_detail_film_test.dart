@@ -7,14 +7,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show MethodCall, MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'preview_test_support.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
 import 'package:fqapp/services/drama_site_content.dart';
+import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
+import 'support/controlled_player.dart';
 import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
 
@@ -34,7 +37,13 @@ void main() {
     await Hive.close();
     await directory.delete(recursive: true);
   });
-  setUp(() async => ShelfStore.instance.clear());
+  setUp(() async {
+    // 进页自动播后，内联起播会经 LibraryStore 读播放历史
+    // （SharedPreferences）：不 mock 时插件缺失异常会漏进
+    // 测试壳（生产环境插件恒在）。
+    SharedPreferences.setMockInitialValues({});
+    await ShelfStore.instance.clear();
+  });
 
   Future<void> pumpFilmDetail(
     WidgetTester tester, {
@@ -42,6 +51,7 @@ void main() {
     String title = '抽象三国第一季',
     List<Chapter>? episodes,
     Future<Map<String, dynamic>> Function(String, String)? contentLoader,
+    NativePlayer Function()? playerFactory,
     FilmSiteDetail? siteDetail,
     Future<List<DramaSiteItem>> Function(String)? relatedLoader,
     Future<List<DramaSiteItem>> Function(String)? homeRelatedLoader,
@@ -71,6 +81,7 @@ void main() {
                 ),
             commentLoader: (_) async => const PlayletCommentPage(),
             contentLoader: contentLoader,
+            playerFactory: playerFactory,
             relatedLoader: relatedLoader,
             homeRelatedLoader: homeRelatedLoader,
             onOpenRelatedFilm: onOpenRelatedFilm,
@@ -85,10 +96,24 @@ void main() {
   }
 
   testWidgets('影视区：顶部是内联播放器，下面是毛玻璃详情区', (tester) async {
-    await pumpFilmDetail(tester);
-    // 顶部内联播放器（16:9 黑色区，点海报直接播）。
+    final players = <ControlledNativePlayer>[];
+    await pumpFilmDetail(
+      tester,
+      contentLoader: (itemId, tab) async => {
+        'video_url': 'https://example.invalid/$itemId.mp4',
+      },
+      playerFactory: () {
+        final player = ControlledNativePlayer();
+        players.add(player);
+        return player;
+      },
+    );
+    // 顶部内联播放器（16:9 黑色区）。2026-11-30 用户令「所有
+    // 视频进入详情页自动播放」后，进页即自动起播：播放器已
+    // 建、海报播放钮不在（旧断言「点海报直接播」就此更新）。
     expect(find.byKey(const ValueKey('film-inline-player')), findsOneWidget);
-    expect(find.byKey(const ValueKey('film-inline-play')), findsOneWidget);
+    expect(players, hasLength(1));
+    expect(find.byKey(const ValueKey('film-inline-play')), findsNothing);
     // 毛玻璃详情：标题 / 集数 / 站源 / 加入追剧。
     expect(find.byKey(const ValueKey('film-detail-title')), findsOneWidget);
     expect(find.text('抽象三国第一季'), findsOneWidget);
@@ -128,8 +153,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('series-episode-1')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
-    // 注入的取流被调到，且拿到的是第 2 集的 itemId。
-    expect(loaded, ['ep-1']);
+    // 进页自动播先起第 1 集（2026-11-30 自动播放令），点选集
+    // 后注入的取流被调到第 2 集——两次都走注入取流、不走番茄。
+    expect(loaded, ['ep-0', 'ep-1']);
     // 取流失败后内联播放器给重试入口，不静默黑屏。
     expect(find.byKey(const ValueKey('film-inline-retry')), findsOneWidget);
   });

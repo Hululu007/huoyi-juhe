@@ -127,6 +127,7 @@ class JavdbDetailSections extends StatefulWidget {
     this.onAutoPlayLine,
     this.onProbeFound,
     this.autoPlaySuppressed = false,
+    this.entryAutoPlay = false,
     this.reserveEnabled = false,
     this.onReserveChanged,
   });
@@ -158,6 +159,14 @@ class JavdbDetailSections extends StatefulWidget {
   /// true 时探活与接入照常，自动播不触发；由 true 变 false
   /// （宿主判定数据库无线路落定）时再补触发。
   final bool autoPlaySuppressed;
+
+  /// 进页自动播开门（2026-11-30 用户令「所有视频进入详情页
+  /// 自动播放」）：宿主判定本页没有本站可播线路（目录为空/
+  /// 全禁用/目录加载失败）后置 true，等于「在线页签已开」
+  /// ——已探到的 found 行直接按现行竞速口径起播，不必等
+  /// 用户点开页签。默认 false（演员库宿主不传，行为不变）；
+  /// 宿主有本站线路时绝不置 true，本站内联起播优先。
+  final bool entryAutoPlay;
 
   /// 预约模式（片库详情页开）：点线路 chip = 预约/取消预
   /// 约（明确选中态），不再是无条件点播；关时 chip 照旧
@@ -228,7 +237,9 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
 
   // 预搜/预约状态（2026-11-30）：_onlineTabOpened 是自动播
   // 的门（预搜在解析命中即起跑，但用户没打开过在线页签前
-  // 自动播不触发）；预约三件套只活在本页会话内。
+  // 自动播不触发）；宿主以 entryAutoPlay 开门时同理放行
+  // （片库页本站无线路落定后进页自动播）。预约三件套只活
+  // 在本页会话内。
   var _onlineTabOpened = false;
   String? _reservedProviderId;
   CrossSiteVersion? _reservedVersion;
@@ -260,6 +271,13 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
     // _manualPlayed 挡，多试一次无害。
     if (oldWidget.autoPlaySuppressed && !widget.autoPlaySuppressed) {
       _autoPlayTried.clear();
+      _maybeAutoPlay();
+    }
+    // 进页自动播开门：宿主落定「本站无可播线路」后置 true，
+    // 等同用户打开在线页签——已探到的 found 行直接补触发
+    // 自动播，还在探的落定后经同一门起播。
+    if (!oldWidget.entryAutoPlay && widget.entryAutoPlay) {
+      _onlineTabOpened = true;
       _maybeAutoPlay();
     }
   }
