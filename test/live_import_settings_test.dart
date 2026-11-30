@@ -12,7 +12,6 @@ import 'package:fqapp/services/live_sleep_timer.dart';
 import 'package:fqapp/services/live_sources.dart';
 import 'package:fqapp/services/live_subscriptions.dart';
 import 'package:fqapp/services/platform_channel.dart';
-import 'package:fqapp/services/player_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 直播第 4 包（导入 + 设置接线）验证：

@@ -4,22 +4,16 @@
 // ③ 点作品卡快路径直取详情进页；
 // ④ 探活链总预算内收敛；
 // ⑤ MissAV 女优 folder 详情画作品卡片网格（多部与单部都不退回选集）。
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_detail_page.dart';
-import 'package:fqapp/actress/actress_json_fallback.dart';
 import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_play.dart';
 import 'package:fqapp/actress/actress_crosssite_probe.dart';
-import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
-import 'package:fqapp/actress/actress_adapter_widgets.dart';
 
 import 'actress_fixtures.dart';
-import 'support/controlled_player.dart';
 
 /// 验活假探针：永远可播（合成地址 example.test 在测试里没有真服务，
 /// 默认探针会判死；链测试只测链逻辑，不测真网络）。
@@ -148,30 +142,9 @@ class _CardsRepository extends FixtureRepository {
   Future<String> cover(Drama drama, {bool force = false}) async => '';
 }
 
-DramaDetail _cardsDetailFor(String dramaId, String source, String title) =>
-    DramaDetail(Drama(id: dramaId, source: source, title: title), [
-      Episode({'id': '1', 'title': 'Full', 'flag': '线路1'}, 1),
-    ]);
 
 /// 假影视库 db：按番号回库里行（2026-11-22 只走数据库：点卡只试
 /// 这些行，不再走封面站记下的详情 id、也不跨站探活）。
-class _CardsFilmDb implements FilmDbFallbackProvider {
-  _CardsFilmDb(this.rowsByCode);
-
-  final Map<String, List<ActressJsonEntry>> rowsByCode;
-
-  @override
-  Future<List<ActressJsonEntry>> entriesForActress(
-    String name, {
-    String? site,
-  }) async => const [];
-
-  @override
-  Future<List<ActressJsonEntry>> entriesForCode(
-    String codeKey, {
-    String? site,
-  }) async => rowsByCode[codeKey] ?? const [];
-}
 
 void main() {
   group('同步时取 MissAV 封面', () {
@@ -229,20 +202,6 @@ void main() {
     });
   });
 
-  group('点作品卡快路径', () {
-    late MemoryActressDatabase db;
-    late _CardsRepository repository;
-    late LocalStore store;
-
-    setUp(() async {
-      _registerCardsTestSites();
-      addTearDown(_unregisterCardsTestSites);
-      db = MemoryActressDatabase();
-      repository = _CardsRepository();
-      store = await _makeCardsStore();
-    });
-
-  });
 
   group('探活链总预算', () {
     late _CardsRepository repository;

@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/code_meta_section.dart';
 import 'package:fqapp/actress/jav_code_meta.dart';
-import 'package:fqapp/actress/whos_json_index.dart';
 
 void main() {
   group('JavCodeMeta 解析（紧凑行格式）', () {

@@ -1,25 +1,13 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_detail_page.dart';
-import 'package:fqapp/actress/actress_json_fallback.dart';
-import 'package:fqapp/actress/actress_m3u_index.dart';
-import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_play.dart';
 
 import 'package:fqapp/actress/actress_crosssite_probe.dart';
-import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
-import 'package:fqapp/actress/actress_adapter_widgets.dart';
 
 import 'actress_fixtures.dart';
-import 'support/controlled_player.dart';
 
 /// 演员库点卡播放优化（2026-11-18）：兜底 MJV 优先探查、点卡直进
 /// 详情页起播、封面按番号先走 MJV。兜底站 key 见
@@ -111,82 +99,11 @@ Future<FeedProbeResponse> _playableUnlessDead(
 
 /// 假兜底 json 文档：顶层四键、每行 15 字段同顺序（见
 /// validateActressJsonDocument），只给 whos.json 用。
-String _fakeFallbackDoc(List<Map<String, dynamic>> rows) => jsonEncode({
-  'list': rows,
-  'parse': '',
-  'jx': '',
-  'last_update': '2026-11-20',
-});
 
-Map<String, dynamic> _fakeFallbackRow({
-  required String vodId,
-  required String vodCode,
-  required String vodName,
-  required String playUrl,
-  String vodPic = '',
-  String vodActor = '女演员甲',
-  String vodPlayFrom = 'whos',
-}) => {
-  'vod_id': vodId,
-  'vod_name': vodName,
-  'vod_pic': vodPic,
-  'vod_actor': vodActor,
-  'vod_director': '',
-  'vod_remarks': '',
-  'vod_pubdate': '',
-  'vod_area': '',
-  'vod_year': '',
-  'vod_content': '',
-  'vod_play_from': vodPlayFrom,
-  'vod_play_url': playUrl,
-  'type_name': '',
-  'vod_code': vodCode,
-  'vod_actress_pic': '',
-};
 
 /// 假影视库 db（第一档）：按番号回 DB 行；名字路回空。
-class _FakeFilmDb implements FilmDbFallbackProvider {
-  _FakeFilmDb(this.rowsByCode);
-
-  final Map<String, List<ActressJsonEntry>> rowsByCode;
-
-  @override
-  Future<List<ActressJsonEntry>> entriesForActress(
-    String name, {
-    String? site,
-  }) async => const [];
-
-  @override
-  Future<List<ActressJsonEntry>> entriesForCode(
-    String codeKey, {
-    String? site,
-  }) async => rowsByCode[codeKey] ?? const [];
-}
 
 /// 假 DB 行：直拼 ActressJsonEntry（不走 json 文本）。
-ActressJsonEntry _dbEntry({
-  required String vodId,
-  required String playUrl,
-  String site = 'mjv',
-  String vodName = 'SSIS-00123 库里标题',
-}) => ActressJsonEntry(
-  site: site,
-  vodId: vodId,
-  vodName: vodName,
-  vodPic: '',
-  vodActor: '女演员甲',
-  vodDirector: '',
-  vodRemarks: '',
-  vodPubdate: '',
-  vodArea: '',
-  vodYear: '',
-  vodContent: '',
-  vodPlayFrom: site,
-  vodPlayUrl: '正片\$$playUrl',
-  typeName: '',
-  vodCode: 'SSIS-00123',
-  vodActressPic: '',
-);
 
 void _unregisterFallbackTestSites() {
   for (final site in _allFallbackTestSites) {
@@ -565,124 +482,6 @@ void main() {
     });
   });
 
-  group('点卡直进详情页', () {
-    late MemoryActressDatabase db;
-    late _FallbackRepository repository;
-    late LocalStore store;
-
-    setUp(() async {
-      _registerFallbackTestSites();
-      addTearDown(_unregisterFallbackTestSites);
-      db = MemoryActressDatabase();
-      repository = _FallbackRepository();
-      store = await _makeFallbackStore();
-    });
-
-    Future<ActressPerson> seedPerson() async {
-      final person = (await db.upsertRosterPerson(
-        const RosterPerson(
-          source: ActressRosterSourceId.chaoliu,
-          sourceId: 'X1',
-          name: '女演员甲',
-          sex: 'female',
-        ),
-      ))!;
-      await db.upsertWorks(person.localId, const [
-        RosterFilm(code: 'SSIS-00123', date: '2024-01-01'),
-      ]);
-      return (await db.personById(person.localId))!;
-    }
-
-    /// 错误面板渲染会触发一条既有框架断言（StatusPanel 内
-    /// ExpansionTile 含 ListTile，见 player_sniff_back_test.dart），
-    /// 与本批改动无关，只放行这一条。
-    void suppressKnownListTileAssertion() {
-      final original = FlutterError.onError;
-      FlutterError.onError = (FlutterErrorDetails details) {
-        if (details.toString().contains(
-          'ListTile background color or ink splashes',
-        )) {
-          return;
-        }
-        original?.call(details);
-      };
-      addTearDown(() {
-        FlutterError.onError = original;
-      });
-    }
-
-
-    /// 有界等待详情页出现（播放器内有定时器，不用 pumpAndSettle）。
-    Future<void> pumpUntilDetail(WidgetTester tester) async {
-      for (var i = 0; i < 60; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.byType(PlayerPage).evaluate().isNotEmpty) break;
-      }
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-    }
-
-    /// 假兜底：只有 whos.json 里有一条 SSIS-00123 的行（mjv 那份空），
-    /// 播放地址由调用方定。2026-11-22 只走数据库后，详情页不再读
-    /// 这些 json 行——这里只用来回归“给了 json 行也不进播放池”
-    /// （见“第一档本地 db 活的”）。localJsonDir 传空临时目录：
-    /// 不传时 load() 会调 getApplicationDocumentsDirectory()，
-    /// widget 测试里它永远不返回（见 testWidgets FakeAsync +
-    /// async dart:io 挂起）。
-    /// mjvPlayUrl 非空时 mjv.json 也补一条同番号行（vod_play_from
-    /// 须写 mjv：mjv011.json 是规范文件，站按 vod_play_from 认，
-    /// 写 whos 会与 whos 行同键被合并掉）。
-    Future<ActressJsonFallback> fakeFallbackWithRow({
-      required String playUrl,
-      String? mjvPlayUrl,
-    }) async {
-      final temp = Directory.systemTemp.createTempSync();
-      addTearDown(() {
-        try {
-          temp.deleteSync(recursive: true);
-        } catch (_) {}
-      });
-      File('${temp.path}/whos.json').writeAsStringSync(
-        _fakeFallbackDoc([
-          _fakeFallbackRow(
-            vodId: 'ssis-row-1',
-            vodCode: 'SSIS-00123',
-            vodName: 'SSIS-00123 存的标题',
-            playUrl: playUrl,
-          ),
-        ]),
-      );
-      if (mjvPlayUrl != null) {
-        File('${temp.path}/mjv011.json').writeAsStringSync(
-          _fakeFallbackDoc([
-            _fakeFallbackRow(
-              vodId: 'mjv-row-1',
-              vodCode: 'SSIS-00123',
-              vodName: 'SSIS-00123 MJV 死链标题',
-              playUrl: mjvPlayUrl,
-              vodPlayFrom: 'mjv',
-            ),
-          ]),
-        );
-      }
-      final fallback = ActressJsonFallback(
-        localJsonDir: temp,
-        // m3u 索引给空 manifest：只走数据库后 json/m3u 行都不进池，
-        // 这里留空只是不让它干扰。
-        m3uIndex: WhosM3uIndex(
-          bytesReader: (_) async =>
-              Uint8List.fromList(gzip.encode(utf8.encode('{}'))),
-        ),
-      );
-      await fallback.load();
-      return fallback;
-    }
-
-
-
-
-  });
 
   // 暂缓：'嗅探页接受加载失败回调' 未移植——SniffWebViewPage 是
   // 魔蚁 playback_sniffer.dart 的嗅探页，修仙版没有等价物；

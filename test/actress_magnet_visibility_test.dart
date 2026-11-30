@@ -17,14 +17,12 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
 import 'package:fqapp/actress/actress_adapter_repository.dart';
-import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_db_manage_page.dart';
 import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/actress/actress_javdb_api.dart';

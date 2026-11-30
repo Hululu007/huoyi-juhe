@@ -17,7 +17,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_generic_db.dart';
 import 'package:fqapp/actress/actress_list_page.dart';
 import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_nvku_cache.dart';
@@ -39,7 +38,6 @@ class _FakeDb implements ActressDatabase {
 
   final Future<List<ActressPerson>> Function() onListPersons;
   var listPersonsCalls = 0;
-  var throwNoDbOnGenericReader = false;
 
   @override
   Future<ActressPerson?> personById(int localId) async => null;
@@ -125,20 +123,6 @@ class _FakeDb implements ActressDatabase {
   Future<({bool reloaded, String? error})> reloadIfChanged({
     bool force = false,
   }) async => (reloaded: false, error: null);
-
-  @override
-  Future<GenericDbReader?> genericReader() async {
-    if (throwNoDbOnGenericReader) {
-      throw const ActressNoExternalDbException('未找到外置数据库');
-    }
-    return null;
-  }
-
-  @override
-  bool get isVideoLibrary => false;
-
-  @override
-  String? get openFallbackNote => null;
 
   @override
   Future<void> close() async {}
@@ -406,29 +390,4 @@ INSERT INTO per_cate VALUES ('c1', '甲'), ('c1', '乙');
     expect(dbText.contains('PRAGMA query_only'), isTrue);
   });
 
-  testWidgets(
-    '无库时 JSON 顶首页：名单由内置 who\'s 索引顶上',
-    (tester) async {
-      final store = await _makeStore();
-      final db = _FakeDb(onListPersons: () async => const [])
-        ..throwNoDbOnGenericReader = true;
-      await tester.pumpWidget(_page(db, store));
-      // 索引是真资源（26MB 目录 gz）：真异步等第一张人物卡出现。
-      await _settleUntil(
-        tester,
-        () => find
-            .byKey(const ValueKey('actress-person-list'))
-            .evaluate()
-            .isNotEmpty,
-        maxRounds: 300,
-      );
-      expect(
-        find.byKey(const ValueKey('actress-person-list')),
-        findsOneWidget,
-        reason: '无库时演员库首页应由 who\'s JSON 名单顶上，不是空态',
-      );
-      expect(db.listPersonsCalls, 0, reason: 'JSON 顶首页不查数据库名单');
-    },
-    timeout: const Timeout(Duration(minutes: 5)),
-  );
 }
