@@ -259,6 +259,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       if (!mounted) return;
       _autoQueue = queue;
       queue.disposalVersion.addListener(_onDisposalChanged);
+      queue.organizeVersion.addListener(_onDisposalChanged);
       _queueWasActive = queue.progress.value.active;
       queue.progress.addListener(_onQueueProgress);
       await _reloadVirtualDisposed();
@@ -350,6 +351,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   void dispose() {
     _generation++;
     _autoQueue?.disposalVersion.removeListener(_onDisposalChanged);
+    _autoQueue?.organizeVersion.removeListener(_onDisposalChanged);
     _autoQueue?.progress.removeListener(_onQueueProgress);
     _searchController.dispose();
     super.dispose();

@@ -39,6 +39,7 @@ import 'pan_scrape_adapters_impl.dart';
 import 'pan_scrape_cache.dart';
 import 'pan_scrape_identify.dart';
 import 'pan_scrape_move_executor.dart';
+import 'pan_scrape_organize.dart';
 import 'pan_scrape_service.dart';
 import 'pan_scrape_settings.dart';
 
@@ -85,6 +86,8 @@ class PanAutoJob {
     required this.folderId,
     required this.fingerprint,
     required this.isFolder,
+    this.folderName = '',
+    this.folderPath = '',
     this.attempts = 0,
     this.errorStreak = 0,
     this.waitStreak = 0,
@@ -97,6 +100,12 @@ class PanAutoJob {
   final String fileId;
   String name;
   String folderId;
+
+  /// 所在夹的名与全路径（发现时带入；整理规划判「已在
+  /// 现成女优专辑内」靠夹名、记录位置同步靠路径）。老存
+  /// 档缺省空——规划按普通夹处理，安全侧。
+  String folderName;
+  String folderPath;
   String fingerprint;
   final bool isFolder;
 
@@ -125,6 +134,8 @@ class PanAutoJob {
     'f': fileId,
     'n': name,
     'dir': folderId,
+    if (folderName.isNotEmpty) 'dn': folderName,
+    if (folderPath.isNotEmpty) 'dp': folderPath,
     'fp': fingerprint,
     if (isFolder) 'fo': 1,
     'a': attempts,
@@ -141,6 +152,8 @@ class PanAutoJob {
       fileId: json['f']?.toString() ?? '',
       name: json['n']?.toString() ?? '',
       folderId: json['dir']?.toString() ?? '',
+      folderName: json['dn']?.toString() ?? '',
+      folderPath: json['dp']?.toString() ?? '',
       fingerprint: json['fp']?.toString() ?? '',
       isFolder: json['fo'] == 1,
       attempts: (json['a'] as num?)?.toInt() ?? 0,
@@ -192,12 +205,75 @@ class PanAutoDisposalJob {
   }
 }
 
-/// 队列持久状态存取（待刮＋待处置＋已办指纹账）。
+/// 一条待整理任务（刮成后归入媒体库）：挂刮削＋处置之
+/// 后、低优先。规划所需的元数据在入队时从刮削结果带入
+/// （番号/标题/女优名单），执行时再按当时位置复算规划。
+class PanAutoOrganizeJob {
+  const PanAutoOrganizeJob({
+    required this.providerId,
+    required this.fileId,
+    required this.name,
+    required this.fromFolderId,
+    required this.fromFolderName,
+    required this.fromFolderPath,
+    required this.code,
+    required this.title,
+    required this.actresses,
+  });
+
+  final String providerId;
+  final String fileId;
+  final String name;
+  final String fromFolderId;
+  final String fromFolderName;
+  final String fromFolderPath;
+
+  /// 刮削元数据（规划输入）：番号、标题、女优名单（有序，
+  /// 第一位＝主女优）。
+  final String code;
+  final String title;
+  final List<String> actresses;
+
+  String get itemKey => panAutoItemKey(providerId, fileId);
+
+  Map<String, dynamic> toJson() => {
+    'p': providerId,
+    'f': fileId,
+    'n': name,
+    'from': fromFolderId,
+    'dn': fromFolderName,
+    'dp': fromFolderPath,
+    'code': code,
+    't': title,
+    'act': actresses,
+  };
+
+  factory PanAutoOrganizeJob.fromJson(Map<String, dynamic> json) {
+    return PanAutoOrganizeJob(
+      providerId: json['p']?.toString() ?? '',
+      fileId: json['f']?.toString() ?? '',
+      name: json['n']?.toString() ?? '',
+      fromFolderId: json['from']?.toString() ?? '',
+      fromFolderName: json['dn']?.toString() ?? '',
+      fromFolderPath: json['dp']?.toString() ?? '',
+      code: json['code']?.toString() ?? '',
+      title: json['t']?.toString() ?? '',
+      actresses: [
+        if (json['act'] is List)
+          for (final e in json['act'] as List)
+            if (e != null && e.toString().isNotEmpty) e.toString(),
+      ],
+    );
+  }
+}
+
+/// 队列持久状态存取（待刮＋待处置＋待整理＋已办指纹账）。
 abstract class PanAutoQueueStore {
   Future<
     ({
       List<PanAutoJob> pending,
       List<PanAutoDisposalJob> disposals,
+      List<PanAutoOrganizeJob> organizes,
       Map<String, String> done,
     })
   >
@@ -205,6 +281,7 @@ abstract class PanAutoQueueStore {
   Future<void> save({
     required List<PanAutoJob> pending,
     required List<PanAutoDisposalJob> disposals,
+    required List<PanAutoOrganizeJob> organizes,
     required Map<String, String> done,
   });
 }
@@ -228,6 +305,7 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
     ({
       List<PanAutoJob> pending,
       List<PanAutoDisposalJob> disposals,
+      List<PanAutoOrganizeJob> organizes,
       Map<String, String> done,
     })
   >
@@ -236,11 +314,11 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
       final prefs = await _prefsProvider();
       final raw = prefs.getString(storageKey);
       if (raw == null || raw.isEmpty) {
-        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], done: <String, String>{});
+        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{});
       }
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) {
-        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], done: <String, String>{});
+        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{});
       }
       return (
         pending: [
@@ -251,6 +329,11 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
           for (final row in decoded['disposals'] as List? ?? const [])
             if (row is Map<String, dynamic>) PanAutoDisposalJob.fromJson(row),
         ],
+        // 老存档没有 organizes 键 → 空（整理是新功能，无旧账）。
+        organizes: [
+          for (final row in decoded['organizes'] as List? ?? const [])
+            if (row is Map<String, dynamic>) PanAutoOrganizeJob.fromJson(row),
+        ],
         done: {
           for (final entry
               in (decoded['done'] as Map? ?? const {}).entries)
@@ -258,7 +341,7 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
         },
       );
     } catch (_) {
-      return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], done: <String, String>{});
+      return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{});
     }
   }
 
@@ -266,6 +349,7 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
   Future<void> save({
     required List<PanAutoJob> pending,
     required List<PanAutoDisposalJob> disposals,
+    required List<PanAutoOrganizeJob> organizes,
     required Map<String, String> done,
   }) async {
     try {
@@ -282,6 +366,7 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
         jsonEncode({
           'pending': [for (final job in pending) job.toJson()],
           'disposals': [for (final job in disposals) job.toJson()],
+          'organizes': [for (final job in organizes) job.toJson()],
           'done': doneTrimmed,
         }),
       );
@@ -295,6 +380,7 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
 class PanAutoQueueMemoryStore implements PanAutoQueueStore {
   List<PanAutoJob> savedPending = [];
   List<PanAutoDisposalJob> savedDisposals = [];
+  List<PanAutoOrganizeJob> savedOrganizes = [];
   Map<String, String> savedDone = {};
 
   @override
@@ -302,12 +388,14 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
     ({
       List<PanAutoJob> pending,
       List<PanAutoDisposalJob> disposals,
+      List<PanAutoOrganizeJob> organizes,
       Map<String, String> done,
     })
   >
   load() async => (
     pending: [...savedPending],
     disposals: [...savedDisposals],
+    organizes: [...savedOrganizes],
     done: {...savedDone},
   );
 
@@ -315,10 +403,12 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
   Future<void> save({
     required List<PanAutoJob> pending,
     required List<PanAutoDisposalJob> disposals,
+    required List<PanAutoOrganizeJob> organizes,
     required Map<String, String> done,
   }) async {
     savedPending = [...pending];
     savedDisposals = [...disposals];
+    savedOrganizes = [...organizes];
     savedDone = {...done};
   }
 }
@@ -425,9 +515,18 @@ class PanScrapeAutoQueue {
     this.maxPagesPerFolder = 200,
     this.maxFoldersPerRound = 300,
     this.maxDiscoveredPerRound = 5000,
+    PanOrganizeMover? organizeMover,
+    PanOrganizeStore? organizeStore,
+    PanAdRestorer? organizeRestorer,
+    this.organizeDelay = const Duration(seconds: 2),
+    bool organizeEnabled = true,
   }) : _service = service,
        _sleeper = sleeper ?? ((d) => Future<void>.delayed(d)),
-       _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+       _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
+       _organizeMover = organizeMover,
+       _organizeStore = organizeStore ?? PanOrganizeMemoryStore(),
+       _organizeRestorer = organizeRestorer,
+       _organizeEnabled = organizeEnabled;
 
   PanScrapeService _service;
   final PanDriveFolderLister lister;
@@ -438,6 +537,24 @@ class PanScrapeAutoQueue {
   final PanAdRestorer adRestorer;
   final Future<void> Function(Duration) _sleeper;
   final int Function() _nowMs;
+
+  /// 整理移动（注入点）：未注入＝本实例不做整理（页面手
+  /// 动路径与旧测试装配不受影响）；生产装配走引擎
+  /// organizeMoveToFolderPath。
+  final PanOrganizeMover? _organizeMover;
+
+  /// 整理账本（移动日志/回退凭据/防重复整理）。
+  final PanOrganizeStore _organizeStore;
+
+  /// 整理回退（注入点）：把文件移回原夹 id，复用广告回
+  /// 退同形签名（引擎 moveDriveFileToFolderById）。
+  final PanAdRestorer? _organizeRestorer;
+
+  /// 相邻两件整理之间的间隔（防封控：整理与刮削同一节
+  /// 流口径、串行慢走，不为整理猛刷接口）。测试可注入零。
+  final Duration organizeDelay;
+
+  bool _organizeEnabled;
 
   /// 刮削并发（与设置档 concurrency 对齐，装配时传入）。
   final int concurrency;
@@ -477,9 +594,14 @@ class PanScrapeAutoQueue {
   /// 处置账本变更计数（页面据此重读虚拟集中集合）。
   final ValueNotifier<int> disposalVersion = ValueNotifier(0);
 
+  /// 整理账本变更计数（页面据此重读海报墙——记录位置已
+  /// 随移动同步更新）。
+  final ValueNotifier<int> organizeVersion = ValueNotifier(0);
+
   final _pending = <PanAutoJob>[];
   final _inFlight = <String, PanAutoJob>{};
   final _disposals = <PanAutoDisposalJob>[];
+  final _organizes = <PanAutoOrganizeJob>[];
   final _doneFp = <String, String>{};
   final _disposedKeys = <String>{};
   final _loggedIn = <String>{};
@@ -489,9 +611,25 @@ class PanScrapeAutoQueue {
   final _discoveryCapped = <String, bool>{};
   final _scrapeDoneCount = <String, int>{};
   final _folderNames = <String, String>{};
-  final _latestOffer = <String, ({CloudDriveFile file, String folderId})>{};
+  final _folderPaths = <String, String>{};
+  final _latestOffer =
+      <String, ({CloudDriveFile file, String folderId, String folderName, String folderPath})>{};
   var _disposing = false;
+  var _organizing = false;
   var _restored = false;
+
+  /// 待整理任务数（测试与记账用）。
+  int get pendingOrganizeCount => _organizes.length;
+
+  /// 整理账本（页面/回退入口读）。
+  PanOrganizeStore get organizeStore => _organizeStore;
+
+  /// 设置变更后改整理开关（关了不再新入队，在队任务执行
+  /// 时也会再查一次）。
+  void setOrganizeEnabled(bool enabled) {
+    _organizeEnabled = enabled;
+    if (enabled) unawaited(_maybeRunOrganizes());
+  }
 
   /// 夹外同类（exe/apk/html/txt）观察计数：不扩判、只上报
   /// （实现批报告取数；真机实数待真账号跑一轮后才有）。
@@ -526,6 +664,7 @@ class PanScrapeAutoQueue {
       final state = await stateStore.load();
       _pending.addAll(state.pending);
       _disposals.addAll(state.disposals);
+      _organizes.addAll(state.organizes);
       _doneFp.addAll(state.done);
     } catch (_) {
       // 状态读不回就从空起：发现轮靠指纹会把没刮的重新喂回。
@@ -562,6 +701,7 @@ class PanScrapeAutoQueue {
     _discovering.remove(providerId);
     _pending.removeWhere((job) => job.providerId == providerId);
     _disposals.removeWhere((job) => job.providerId == providerId);
+    _organizes.removeWhere((job) => job.providerId == providerId);
     _scrapeDoneCount.remove(providerId);
     _discoveredCount.remove(providerId);
     _discoveryCapped.remove(providerId);
@@ -607,7 +747,10 @@ class PanScrapeAutoQueue {
       _discoveryGen[providerId] == gen && _loggedIn.contains(providerId);
 
   Future<void> _discover(String providerId, String rootId, int gen) async {
-    final queue = <({String id, String name})>[(id: rootId, name: '')];
+    final queue = <({String id, String name, String path})>[
+      (id: rootId, name: '', path: ''),
+    ];
+    _folderPaths['$providerId|$rootId'] = '';
     final visited = <String>{};
     var firstRequest = true;
 
@@ -650,13 +793,18 @@ class PanScrapeAutoQueue {
           providerId,
           folderId: current.id,
           folderName: current.name,
+          folderPath: current.path,
           files: result.files,
         );
         for (final file in result.files) {
           if (!file.isFolder) continue;
           _folderNames['$providerId|${file.id}'] = file.name;
+          final childPath = current.path.isEmpty
+              ? file.name
+              : '${current.path}/${file.name}';
+          _folderPaths['$providerId|${file.id}'] = childPath;
           if (file.name != panAdFolderName) {
-            queue.add((id: file.id, name: file.name));
+            queue.add((id: file.id, name: file.name, path: childPath));
           }
         }
         _emitProgress();
@@ -691,6 +839,7 @@ class PanScrapeAutoQueue {
       providerId,
       folderId: folderId,
       folderName: folderName,
+      folderPath: _folderPaths['$providerId|$folderId'] ?? '',
       files: newFiles,
     );
   }
@@ -700,6 +849,7 @@ class PanScrapeAutoQueue {
     String providerId, {
     required String folderId,
     required String folderName,
+    String folderPath = '',
     required List<CloudDriveFile> files,
   }) {
     if (!_loggedIn.contains(providerId)) return;
@@ -740,7 +890,14 @@ class PanScrapeAutoQueue {
         continue;
       }
       if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
-      _enqueueScrape(providerId, file, folderId, fingerprint);
+      _enqueueScrape(
+        providerId,
+        file,
+        folderId,
+        fingerprint,
+        folderName: folderName,
+        folderPath: folderPath,
+      );
     }
     unawaited(_persist());
     _emitProgress();
@@ -751,14 +908,21 @@ class PanScrapeAutoQueue {
     String providerId,
     CloudDriveFile file,
     String folderId,
-    String fingerprint,
-  ) {
+    String fingerprint, {
+    String folderName = '',
+    String folderPath = '',
+  }) {
     final itemKey = panAutoItemKey(providerId, file.id);
     final inFlight = _inFlight[itemKey];
     if (inFlight != null) {
       // 在途期间又喂到新指纹：记下，完事后补一单新的。
       if (inFlight.fingerprint != fingerprint) {
-        _latestOffer[itemKey] = (file: file, folderId: folderId);
+        _latestOffer[itemKey] = (
+          file: file,
+          folderId: folderId,
+          folderName: folderName,
+          folderPath: folderPath,
+        );
       }
       return;
     }
@@ -768,6 +932,8 @@ class PanScrapeAutoQueue {
         // 同 id 改名/换内容：更新任务并强制首跑绕缓存。
         job.name = file.name;
         job.folderId = folderId;
+        job.folderName = folderName;
+        job.folderPath = folderPath;
         job.fingerprint = fingerprint;
         job.forceFirst = true;
         job.attempts = 0;
@@ -784,6 +950,8 @@ class PanScrapeAutoQueue {
         fileId: file.id,
         name: file.name,
         folderId: folderId,
+        folderName: folderName,
+        folderPath: folderPath,
         fingerprint: fingerprint,
         isFolder: file.isFolder,
         // 已办账里有旧指纹、这次指纹变了（改名/换内容）：
@@ -806,6 +974,9 @@ class PanScrapeAutoQueue {
       unawaited(_runJob(job));
     }
     unawaited(_maybeRunDisposals());
+    // 整理排在处置之后：处置非空时本调用会被其守卫挡下，
+    // 处置排空后由其 finally 再链过来。
+    unawaited(_maybeRunOrganizes());
   }
 
   PanAutoJob? _takeDueJob() {
@@ -844,6 +1015,8 @@ class PanScrapeAutoQueue {
           dirty.file,
           dirty.folderId,
           panAutoFingerprint(job.providerId, dirty.file),
+          folderName: dirty.folderName,
+          folderPath: dirty.folderPath,
         );
       }
       unawaited(_persist());
@@ -863,6 +1036,7 @@ class PanScrapeAutoQueue {
   void _handleOutcome(PanAutoJob job, PanScrapeOutcome outcome) {
     if (outcome.meta != null) {
       _markDone(job);
+      _afterScrapeSuccess(job, outcome);
       return;
     }
     // 文件夹只刮名补封面、永不处置：没刮到也算本轮办完。
@@ -953,6 +1127,8 @@ class PanScrapeAutoQueue {
     } finally {
       _disposing = false;
       _emitProgress();
+      // 处置排空后轮到整理（刮削→处置→整理的低优先序）。
+      unawaited(_maybeRunOrganizes());
     }
   }
 
@@ -1013,6 +1189,178 @@ class PanScrapeAutoQueue {
   }
 
   // -------------------------------------------------------------------------
+  // 自动整理（刮削＋处置之后低优先：两队列全空才开工、一次一件、件间间隔）
+  // -------------------------------------------------------------------------
+
+  /// 刮成后的整理入队＋位置对齐：记录先按发现位置对齐
+  /// （整理移动后再按新位置改写）；带番号的视频才入队，
+  /// 规划判「已在目标夹」的不入队。文件夹只刮名补封面、
+  /// 永不整理；非视频文件不整理。
+  void _afterScrapeSuccess(PanAutoJob job, PanScrapeOutcome outcome) {
+    if (job.isFolder) return;
+    if (!_loggedIn.contains(job.providerId)) return;
+    final meta = outcome.meta!;
+    unawaited(
+      _service.cache.markLocation(job.itemKey, job.folderId, job.folderPath),
+    );
+    if (!_organizeEnabled || _organizeMover == null) return;
+    if (kindFromExtension(job.name) != CloudFileKind.video) return;
+    final code = meta.code.isNotEmpty
+        ? meta.code
+        : (outcome.identity.code ?? '');
+    final plan = panOrganizePlanFor(
+      code: code,
+      title: meta.title,
+      actresses: meta.actresses,
+      currentFolderId: job.folderId,
+      currentFolderName: job.folderName,
+    );
+    if (plan.action != PanOrganizeAction.move) return;
+    if (_organizes.any((o) => o.itemKey == job.itemKey)) return;
+    _organizes.add(
+      PanAutoOrganizeJob(
+        providerId: job.providerId,
+        fileId: job.fileId,
+        name: job.name,
+        fromFolderId: job.folderId,
+        fromFolderName: job.folderName,
+        fromFolderPath: job.folderPath,
+        code: code,
+        title: meta.title,
+        actresses: meta.actresses,
+      ),
+    );
+    unawaited(_persist());
+    unawaited(_maybeRunOrganizes());
+  }
+
+  Future<void> _maybeRunOrganizes() async {
+    if (_organizing) return;
+    if (!_organizeEnabled || _organizeMover == null) return;
+    if (_pending.isNotEmpty || _inFlight.isNotEmpty) return;
+    if (_disposing || _disposals.isNotEmpty) return;
+    if (_organizes.isEmpty) return;
+    _organizing = true;
+    try {
+      while (_pending.isEmpty &&
+          _inFlight.isEmpty &&
+          _disposals.isEmpty &&
+          !_disposing) {
+        // 只取已登录网盘的任务：落盘续跑时登录集合可能还
+        // 没喂进来，未登录的留在队里等登录差分到达再跑，
+        // 不许静默丢掉。
+        final idx = _organizes.indexWhere(
+          (job) => _loggedIn.contains(job.providerId),
+        );
+        if (idx < 0) break;
+        final job = _organizes.removeAt(idx);
+        await _runOrganize(job);
+        unawaited(_persist());
+        if (_organizes.isNotEmpty) await _sleeper(organizeDelay);
+      }
+    } finally {
+      _organizing = false;
+      _emitProgress();
+    }
+  }
+
+  Future<void> _runOrganize(PanAutoOrganizeJob job) async {
+    if (!_loggedIn.contains(job.providerId)) return;
+    if (!_organizeEnabled) return;
+    // 已整理过且未回退：不重复移（账本是防重复的凭据）。
+    if (await _organizeStore.hasActiveOrganized(job.itemKey)) return;
+    final plan = panOrganizePlanFor(
+      code: job.code,
+      title: job.title,
+      actresses: job.actresses,
+      currentFolderId: job.fromFolderId,
+      currentFolderName: job.fromFolderName,
+    );
+    if (plan.action == PanOrganizeAction.skip) return;
+    if (plan.action == PanOrganizeAction.alreadyInPlace) {
+      unawaited(
+        _service.cache.markLocation(
+          job.itemKey,
+          job.fromFolderId,
+          job.fromFolderPath,
+        ),
+      );
+      return;
+    }
+    PanOrganizeMoveResult result;
+    try {
+      result = await _organizeMover!(
+        providerId: job.providerId,
+        fileId: job.fileId,
+        anchorFolderId: plan.anchorFolderId,
+        segments: plan.segments,
+      );
+    } catch (e) {
+      result = PanOrganizeMoveResult(moved: false, reason: '移动失败：$e');
+    }
+    await _organizeStore.record(
+      PanOrganizeRecord(
+        itemKey: job.itemKey,
+        providerId: job.providerId,
+        fileId: job.fileId,
+        name: job.name,
+        fromFolderId: job.fromFolderId,
+        fromFolderPath: job.fromFolderPath,
+        toFolderId: result.targetFolderId,
+        toFolderPath: result.targetFolderPath,
+        ok: result.moved,
+        reason: result.moved ? result.reason : '跳过：${result.reason}',
+        atMs: _nowMs(),
+      ),
+    );
+    if (result.moved) {
+      // 移动后同步更新刮削记录的位置：海报墙凭记录组墙、
+      // 点卡凭条目键直达，位置跟上新夹才对得上账。
+      await _service.cache.markLocation(
+        job.itemKey,
+        result.targetFolderId,
+        result.targetFolderPath,
+      );
+      organizeVersion.value++;
+    }
+    _emitProgress();
+  }
+
+  /// 回退一条整理：走引擎移回原夹，成功才销账并把记录
+  /// 位置改回原位置；移不回去回 false、账本保留（文件仍
+  /// 在媒体库里可人工移回）。
+  Future<bool> restoreOrganized(String itemKey) async {
+    PanOrganizeRecord? target;
+    for (final record in await _organizeStore.all()) {
+      if (record.itemKey == itemKey && record.ok && !record.restored) {
+        target = record;
+      }
+    }
+    if (target == null) return false;
+    final restorer = _organizeRestorer;
+    if (restorer == null) return false;
+    var moved = false;
+    try {
+      moved = await restorer(
+        providerId: target.providerId,
+        fileId: target.fileId,
+        targetFolderId: target.fromFolderId,
+      );
+    } catch (_) {
+      moved = false;
+    }
+    if (!moved) return false;
+    await _organizeStore.markRestored(itemKey);
+    await _service.cache.markLocation(
+      itemKey,
+      target.fromFolderId,
+      target.fromFolderPath,
+    );
+    organizeVersion.value++;
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
   // 记账
   // -------------------------------------------------------------------------
 
@@ -1021,6 +1369,7 @@ class PanScrapeAutoQueue {
       await stateStore.save(
         pending: _pending,
         disposals: _disposals,
+        organizes: _organizes,
         done: _doneFp,
       );
     } catch (_) {}
@@ -1107,6 +1456,32 @@ class PanScrapeAutoBootstrap {
         );
         return result.moved;
       },
+      organizeMover: ({required providerId, required fileId, required anchorFolderId, required segments}) async {
+        final resolved = await CloudDriveFactory.engine();
+        final result = await resolved.organizeMoveToFolderPath(
+          providerId: providerId,
+          fileId: fileId,
+          anchorFolderId: anchorFolderId,
+          segments: segments,
+        );
+        return PanOrganizeMoveResult(
+          moved: result.moved,
+          targetFolderId: result.targetFolderId,
+          targetFolderPath: result.targetFolderPath,
+          reason: result.reason,
+        );
+      },
+      organizeStore: PanOrganizePrefsStore(),
+      organizeRestorer: ({required providerId, required fileId, required targetFolderId}) async {
+        final resolved = await CloudDriveFactory.engine();
+        final result = await resolved.moveDriveFileToFolderById(
+          providerId: providerId,
+          fileId: fileId,
+          targetFolderId: targetFolderId,
+        );
+        return result.moved;
+      },
+      organizeEnabled: settings.autoOrganize,
       concurrency: settings.concurrency,
     );
     engine.onFolderPageRefreshed = (providerId, folderId, newFiles) {
@@ -1128,6 +1503,7 @@ class PanScrapeAutoBootstrap {
   static Future<void> reloadSettings(PanScrapeSettings settings) async {
     final queue = _queue;
     if (queue == null) return;
+    queue.setOrganizeEnabled(settings.autoOrganize);
     queue.reloadSettings(
       await _buildService(
         settings,

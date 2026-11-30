@@ -39,6 +39,7 @@ class PanScrapeSettings {
     required this.enabledCategories,
     required this.archiveViewEnabled,
     required this.realMoveEnabled,
+    this.autoOrganize = true,
   });
 
   /// 进文件夹后台增量自动刮（不挡浏览/播放）。调查 §4.6：
@@ -132,6 +133,14 @@ class PanScrapeSettings {
   /// 在 pan_scrape_archive，编排在 pan_scrape_archiver）。
   final bool realMoveEnabled;
 
+  /// 刮成后自动整理到「媒体库」（2026-11-30 用户定版，
+  /// 镜像火蚁同令）：**默认开**——识别成功（有番号）的视
+  /// 频自动按女优专辑/番号夹归入媒体库，只移动不改名、
+  /// 逐条留日志可回退（规划与账本在 pan_scrape_organize，
+  /// 编排在后台队列尾部低优先）。与分类归档是两套结构，
+  /// 互不替代。老存档缺此键按开处理。
+  final bool autoOrganize;
+
   List<String> chainFor(String kind) => [
     for (final site in chains[kind] ?? const <String>[])
       if (enabledSites.contains(site)) site,
@@ -153,6 +162,7 @@ class PanScrapeSettings {
     Set<String>? enabledCategories,
     bool? archiveViewEnabled,
     bool? realMoveEnabled,
+    bool? autoOrganize,
   }) {
     return PanScrapeSettings(
       autoScrape: autoScrape ?? this.autoScrape,
@@ -175,6 +185,7 @@ class PanScrapeSettings {
       enabledCategories: enabledCategories ?? this.enabledCategories,
       archiveViewEnabled: archiveViewEnabled ?? this.archiveViewEnabled,
       realMoveEnabled: realMoveEnabled ?? this.realMoveEnabled,
+      autoOrganize: autoOrganize ?? this.autoOrganize,
     );
   }
 
@@ -188,6 +199,7 @@ class PanScrapeSettings {
     'enabledCategories': enabledCategories.toList(),
     'archiveViewEnabled': archiveViewEnabled,
     'realMoveEnabled': realMoveEnabled,
+    'autoOrganize': autoOrganize,
   };
 
   factory PanScrapeSettings.fromJson(
@@ -238,6 +250,7 @@ class PanScrapeSettings {
           json['archiveViewEnabled'] as bool? ?? defaults.archiveViewEnabled,
       realMoveEnabled:
           json['realMoveEnabled'] as bool? ?? defaults.realMoveEnabled,
+      autoOrganize: json['autoOrganize'] as bool? ?? defaults.autoOrganize,
     );
   }
 }
@@ -424,6 +437,7 @@ abstract final class PanScrapeDefaults {
     enabledCategories: defaultEnabledCategories,
     archiveViewEnabled: true,
     realMoveEnabled: true,
+    autoOrganize: true,
   );
 }
 

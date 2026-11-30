@@ -117,6 +117,18 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
                   _apply(_settings.copyWith(realMoveEnabled: v ?? false)),
             ),
             CheckboxListTile(
+              key: const ValueKey('pan-setting-auto-organize'),
+              title: const Text('自动整理到媒体库'),
+              subtitle: const Text(
+                '识别成功（有番号）的视频自动归入网盘根目录「媒体库」：'
+                '按女优分专辑、专辑内一个番号一夹；已在女优专辑里的'
+                '只在专辑内归夹。只移动不改名，每次移动留日志可回退',
+              ),
+              value: _settings.autoOrganize,
+              onChanged: (v) =>
+                  _apply(_settings.copyWith(autoOrganize: v ?? true)),
+            ),
+            CheckboxListTile(
               key: const ValueKey('pan-setting-cdn-rewrite'),
               title: const Text('JavDB 无水印图通道'),
               subtitle: const Text('封面图走 tp.spfcas.com（未实证，默认关）'),
