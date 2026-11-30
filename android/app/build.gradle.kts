@@ -209,6 +209,20 @@ dependencies {
     testImplementation("org.mockito:mockito-core:5.23.0")
 }
 
+// media3 版本锁定：video_player_android 2.13.0（随 video_player 2.14.1 进树）
+// 传递依赖 media3 1.9.2，会把本模块声明的 1.4.1 顶掉（Gradle 取最高版）。
+// 1.9.2 的 ExoPlayer 静态初始化在 JVM 单测里因 Build.FINGERPRINT 为 null 而
+// NPE（Util.isRunningOnEmulator），且原生播放器一直按 1.4.1 验证——所有
+// media3 请求一律改写回 1.4.1，不许传递依赖静默升级。
+configurations.all {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "androidx.media3") {
+            useVersion("1.4.1")
+            because("media3 pinned to 1.4.1; transitive upgrades from video_player_android must not win")
+        }
+    }
+}
+
 flutter {
     source = "../.."
 }
