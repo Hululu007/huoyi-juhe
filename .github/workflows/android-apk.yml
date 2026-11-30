@@ -579,9 +579,12 @@ jobs:
               apk = pathlib.Path(f'build/app/outputs/flutter-apk/app-{abi}-release.apk')
               with zipfile.ZipFile(apk) as archive:
                   native = [name for name in archive.namelist() if name.startswith('lib/') and name.endswith('.so')]
-              unexpected = [name for name in native if any(token in name.lower() for token in ('libmpv', 'libavcodec', 'libavformat', 'libavutil', 'libmediakitandroid'))]
+              # 2026-11-30 多内核定版后更新本门：MPV/media_kit 原生库是用户
+              # 点名要进包的第二内核（EXO/MPV/MDK 三核），不再算越界；真正
+              # 要拦的是已按令退役的 IJK 三件与已拆除的 TG 原生库 libtdjson。
+              unexpected = [name for name in native if any(token in name.lower() for token in ('ijk', 'libtdjson'))]
               if unexpected:
-                  raise SystemExit(f'Android must retain ExoPlayer without desktop media libraries: {unexpected}')
+                  raise SystemExit(f'Android must not ship retired IJK or Telegram native libraries: {unexpected}')
               rows.append({'abi': abi, 'size_bytes': apk.stat().st_size, 'native_libraries': native})
           print(json.dumps(rows, indent=2))
           pathlib.Path('build/ci-artifacts/android-media-boundary.json').write_text(json.dumps(rows, indent=2))
