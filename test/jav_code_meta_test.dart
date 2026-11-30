@@ -253,7 +253,7 @@ void main() {
   group('CodeMetaSection 组件', () {
     testWidgets('命中时只显示演员与导演', (tester) async {
       await tester.pumpWidget(
-        const MaterialApp(
+        MaterialApp(
           home: Scaffold(
             body: CodeMetaSection(
               dramaId: 'json:chaoliu:abp-188',
@@ -284,7 +284,7 @@ void main() {
 
     testWidgets('只有番号、无导演无演员时什么都不画', (tester) async {
       await tester.pumpWidget(
-        const MaterialApp(
+        MaterialApp(
           home: Scaffold(
             body: CodeMetaSection(
               dramaId: 'json:chaoliu:cnth-302',
@@ -299,7 +299,7 @@ void main() {
 
     testWidgets('查不到时什么都不画', (tester) async {
       await tester.pumpWidget(
-        const MaterialApp(
+        MaterialApp(
           home: Scaffold(
             body: CodeMetaSection(
               dramaId: 'some-spider-id-12345',

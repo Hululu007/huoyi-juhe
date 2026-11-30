@@ -12,7 +12,6 @@
 // 6. 无库时 JSON 顶首页：假库抛 ActressNoExternalDbException，
 //    名单由内置 who's 索引顶上（真资源，真异步加载）。
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

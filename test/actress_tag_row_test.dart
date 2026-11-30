@@ -10,21 +10,10 @@
 //   库里 avatarUrl，有就显示照片。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_list_page.dart';
 import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_widgets.dart';
-import 'package:fqapp/actress/actress_adapter_store.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import 'actress_fixtures.dart';
 
-Future<LocalStore> _makeStore() async {
-  SharedPreferences.setMockInitialValues({});
-  final store = LocalStore();
-  addTearDown(store.dispose);
-  return store;
-}
 
 /// 首屏 _bootstrap 里有真异步文件 IO（绑目录/读库选择/叠加断点），
 /// FakeAsync 里定步 pump 永远等不到它完成（见 AGENTS.md 2026-11-18
@@ -32,32 +21,7 @@ Future<LocalStore> _makeStore() async {
 /// 用真时间轮询、块内 pump。点胶囊后的重载是纯内存库查询，假
 /// 时间 pump 就够，见 _waitFor。顶栏有输入框（光标动画一直动），
 /// 不能用 pumpAndSettle。
-Future<void> _settle(WidgetTester tester) async {
-  await tester.runAsync(() async {
-    for (var i = 0; i < 30; i++) {
-      await Future.delayed(const Duration(milliseconds: 200));
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-  });
-}
 
-/// 首屏链路（_bootstrap → 概览 → 列表）要跑好几轮异步查询，定步
-/// 20 次有时不够：在上限内一直 pump 到目标出现为止。
-Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 60; i++) {
-    if (finder.evaluate().isNotEmpty) return;
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-}
-
-/// _waitFor 的反向：一直 pump 到目标消失为止。点“男优”后不能等
-/// 男优出现（首屏全部里他本来就在），要等女演员卡片被新列表换掉。
-Future<void> _waitForGone(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 60; i++) {
-    if (finder.evaluate().isEmpty) return;
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-}
 
 void main() {
   group('ActressTagFilter 枚举（已退役出页面，口径留痕）', () {
@@ -79,59 +43,6 @@ void main() {
   });
 
   group('女优 tab 框架分类行', () {
-    late MemoryActressDatabase db;
-    late LocalStore store;
-
-    setUp(() async {
-      db = MemoryActressDatabase();
-      store = await _makeStore();
-    });
-
-    Future<ActressPerson> seedPerson(
-      String name, {
-      String sex = 'female',
-      int works = 0,
-      String avatarUrl = '',
-      List<RosterFilm> films = const [],
-    }) async {
-      final person = (await db.upsertRosterPerson(
-        RosterPerson(
-          source: ActressRosterSourceId.chaoliu,
-          sourceId: 'id-$name',
-          name: name,
-          sex: sex,
-          avatarUrl: avatarUrl,
-          worksHint: works,
-        ),
-      ))!;
-      final rows = films.isNotEmpty
-          ? films
-          : [
-              for (var i = 0; i < works; i++) RosterFilm(code: 'TST-${i + 1}'),
-            ];
-      if (rows.isNotEmpty) {
-        await db.upsertWorks(
-          person.localId,
-          rows,
-          site: ActressRosterSourceId.chaoliu.name,
-        );
-      }
-      return (await db.personById(person.localId))!;
-    }
-
-    Future<void> pumpPage(WidgetTester tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ActressListPage(
-            repository: FixtureRepository(),
-            store: store,
-            database: db,
-          ),
-        ),
-      );
-      await _settle(tester);
-    }
-
     // 退役（2026-11-30 整搬续办）：原「框架行在位／点无
     // 码筛人／点男优」三例断言凡人名单页自有 MissAV 框
     // 架分类行（key actress-missav-category-*）与旧的按

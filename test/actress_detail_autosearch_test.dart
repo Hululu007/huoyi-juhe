@@ -12,7 +12,6 @@ import 'package:fqapp/actress/actress_adapter_http.dart';
 import 'package:fqapp/actress/actress_adapter_models.dart';
 import 'package:fqapp/actress/actress_adapter_repository.dart';
 import 'package:fqapp/actress/actress_library_db.dart';
-import 'package:fqapp/actress/actress_online_parse.dart';
 import 'package:fqapp/actress/actress_work_detail_page.dart';
 
 import 'support/controlled_player.dart';
