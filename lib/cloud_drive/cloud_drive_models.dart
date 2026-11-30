@@ -669,7 +669,7 @@ class PlaybackPlan {
   final bool needsParse;
 
   /// 强制走 mpv（media_kit）播放：光盘类（ISO/VIDEO_TS/BDMV）只有
-  /// mpv 能播，原生/ijk 播不了；引擎在取流时置真，播放器路由时
+  /// mpv 能播，原生核播不了；引擎在取流时置真，播放器路由时
   /// 认它（与 decryptionKey 的强制 mpv 语义一致）。复制方法必须透传。
   final bool forceMpv;
 
