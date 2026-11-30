@@ -27,6 +27,7 @@ import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/film_detail_fill.dart';
 import '../services/library_store.dart';
+import '../services/native_player.dart' show NativePlayer;
 import '../services/player_history.dart';
 import '../services/shelf_store.dart';
 import '../services/watched_episodes.dart' show WatchedEpisodes, watchedIndexes;
@@ -107,6 +108,7 @@ class SeriesDetailPage extends StatefulWidget {
     this.engineSiteId = '',
     this.shelfKind = 'video',
     this.javdbClient,
+    this.playerFactory,
   });
 
   final String seriesId;
@@ -202,6 +204,10 @@ class SeriesDetailPage extends StatefulWidget {
   /// JavDB 三件用的客户端（测试/预览注入缝）；为空时页面现建一个。
   final JavdbApiClient? javdbClient;
 
+  /// 内联播放器的播放器工厂（测试缝，透传给 [FilmInlinePlayer]）；
+  /// 生产为空走真播放器。
+  final NativePlayer Function()? playerFactory;
+
   @override
   State<SeriesDetailPage> createState() => _SeriesDetailPageState();
 }
@@ -287,6 +293,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 影视区内联播放器的键：选集切集与全屏都经它调播放器。
   final _inlinePlayerKey = GlobalKey<FilmInlinePlayerState>();
 
+  /// 进页自动播（2026-11-30 用户令「所有视频进入详情页自动
+  /// 播放」）：影视风味只裁决一次——本站有可播集走内联起播；
+  /// 本站无可播线路（目录为空/全禁用/加载失败）改开在线搜线
+  /// 的进页自动播门（[_entryAutoPlayOnline]）。短剧风味不走
+  /// 这里（无内联面，宿主契约是关详情回宿主播放，见报告）。
+  bool _entryAutoPlayDone = false;
+  bool _entryAutoPlayOnline = false;
+
   /// JavDB 三件客户端：注入优先，否则现建（本页此前没有现成实例）。
   late final JavdbApiClient _javdb = widget.javdbClient ?? JavdbApiClient();
 
@@ -337,6 +351,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       _historyDone = true;
       _syncEpisodes();
     });
+    _maybeEntryAutoPlay();
   }
 
   void _syncEpisodes() {
@@ -810,6 +825,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   Future<void> _loadEpisodes() async {
     if (widget.episodes.isNotEmpty || widget.seriesId.isEmpty) {
       _episodesDone = true;
+      _maybeEntryAutoPlay();
       return;
     }
     setState(() {
@@ -833,12 +849,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         _episodesDone = true;
         _syncEpisodes();
       });
+      _maybeEntryAutoPlay();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _episodesDone = true;
         _episodesFailed = true;
       });
+      _maybeEntryAutoPlay();
     }
   }
 
@@ -896,6 +914,36 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (_detail.episodeLabel.isNotEmpty) parts.add(_detail.episodeLabel);
     if (_detail.playCount > 0) parts.add('${_detail.playLabel}次播放');
     return parts.join(' · ');
+  }
+
+  /// 进页自动播裁决（影视风味，只跑一次）：等历史落定才定起播
+  /// 集（断点续播口径——[_currentIndex] 由 [_syncEpisodes] 按
+  /// 历史对齐，内联起播内部再按同一历史取续播点）。本站有可
+  /// 播集 → 下一帧走 [_playInline] 内联起播（当前集禁用时顺延
+  /// 第一条可播集，全禁用则不起）；本站无可播线路 → 开在线
+  /// 搜线的进页自动播门，第一条探到的可用线经宿主回调推整页
+  /// 播放器（内核门面）。全灭时两边都不动，停在详情页看既有
+  /// 错误态/空态，不关页不跳走。
+  void _maybeEntryAutoPlay() {
+    if (_entryAutoPlayDone || !_isFilmSite) return;
+    if (!_historyDone) return;
+    _entryAutoPlayDone = true;
+    final hasPlayable = _episodes.any((episode) => !episode.disabled);
+    if (!hasPlayable) {
+      if (!_entryAutoPlayOnline) {
+        setState(() => _entryAutoPlayOnline = true);
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      var target = _currentIndex.clamp(0, _episodes.length - 1);
+      if (_episodes[target].disabled) {
+        target = _episodes.indexWhere((episode) => !episode.disabled);
+        if (target < 0) return;
+      }
+      _playInline(target);
+    });
   }
 
   /// 影视区选集点按：不在这里推整页播放器，改由顶部内联播放器起播
@@ -1375,6 +1423,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     episodes: _episodes,
     episodeIndex: _currentIndex,
     contentLoader: widget.contentLoader,
+    playerFactory: widget.playerFactory,
     onBack: () => Navigator.of(context).maybePop(),
     onFullscreen: _openInlineFullscreen,
     onEpisodeChanged: (index) {
@@ -1503,6 +1552,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                   onPlayLine: _playJavdbOnlineLine,
                   localPlans: _localPlansForJavdbSections,
                   onAutoPlayLine: _autoPlayJavdbOnlineLine,
+                  // 进页自动播（2026-11-30）：本站无可播线路
+                  // 落定后开门，在线搜线第一条可用自动开播。
+                  entryAutoPlay: _entryAutoPlayOnline,
                   // 预约切线（2026-11-30）：片库页开预约模
                   // 式，点候选 = 预约，起播判死先切预约线。
                   reserveEnabled: true,

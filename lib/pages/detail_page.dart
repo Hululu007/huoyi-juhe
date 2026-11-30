@@ -155,6 +155,9 @@ class _DetailPageState extends State<DetailPage> {
   int? _resumeTime;
   bool _opening = false;
   bool _autoOpened = false;
+
+  /// 视频类进页自动播只触发一次（见 [_maybeAutoPlayVideo]）。
+  bool _videoAutoPlayed = false;
   ChapterDownload? _download;
 
   /// 目录联网失败时查到的本地整本缓存；非空即给出「从缓存阅读」入口。
@@ -358,6 +361,7 @@ class _DetailPageState extends State<DetailPage> {
     });
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
+    unawaited(_maybeAutoPlayVideo());
 
     await _applyExtras(extrasFuture, generation);
     if (!mounted || generation != _loadGeneration) return;
@@ -1449,6 +1453,21 @@ class _DetailPageState extends State<DetailPage> {
     }
     _autoOpened = true;
     await _openLastPosition(replace: true);
+  }
+
+  /// 视频类详情页进页自动播（2026-11-30 用户令「所有视频进入
+  /// 详情页自动播放」）：目录落定且有可播集时只自动开播一次，
+  /// 走与海报播放钮完全相同的 [_openLastPosition]（断点续播 +
+  /// 内核门面 KernelPlayerPage，不绕门面）。目录为空（加载
+  /// 失败/无集数）时不触发，停在详情页看错误与重试；等一帧
+  /// 确认本页仍是当前路由且用户没抢先手点开播才动手。
+  Future<void> _maybeAutoPlayVideo() async {
+    if (!_isVideo || _videoAutoPlayed || _allChapters.isEmpty) return;
+    _videoAutoPlayed = true;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _opening) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    await _openLastPosition();
   }
 
   void _openSourceSwitch() {
