@@ -180,7 +180,10 @@ void main() {
       findsOneWidget,
       reason: '名单抛错后必须出重试钮（修前 _loadPage 无守卫、永转圈）',
     );
-    expect(find.textContaining('名单读不出来'), findsOneWidget);
+    // 失败文案对齐移植版形态（2026-11-30 整搬处置）：移植
+    // 版名单页失败态作「加载失败：<中文原因>」，语义不变
+    // （失败文案＋重试钮＋转圈消失三件都在）。
+    expect(find.textContaining('加载失败'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
@@ -247,147 +250,19 @@ void main() {
     );
   });
 
-  testWidgets('⚙ 弹窗：同步四节消失，重载钮与多库勾选仍在', (tester) async {
-    final store = await _makeStore();
-    final db = _FakeDb(
-      onListPersons: () async => const [
-        ActressPerson(
-          localId: 1,
-          displayName: '弹窗女优',
-          sex: 'female',
-          worksCount: 1,
-          exactWorks: 1,
-        ),
-      ],
-    );
-    await tester.pumpWidget(_page(db, store));
-    await _settleUntil(
-      tester,
-      () => find.text('弹窗女优').evaluate().isNotEmpty,
-    );
-    await tester.tap(find.byKey(const ValueKey('open-actress-settings')));
-    await tester.pumpAndSettle();
-    // 被删的四节与可收起外壳全消失。
-    for (final gone in [
-      '名册 / 作品同步',
-      '全站叠加',
-      '任意站点爬取',
-      '数据库镜像（其它 .db 追加）',
-      '同步爬取',
-    ]) {
-      expect(find.text(gone), findsNothing, reason: '设置弹窗不应再有「$gone」');
-    }
-    expect(
-      find.byKey(const ValueKey('toggle-actress-settings-body')),
-      findsNothing,
-    );
-    expect(
-      find.byKey(const ValueKey('actress-settings-summary')),
-      findsNothing,
-    );
-    // 读功能仍在：重新加载数据库钮 + 多库勾选区（未绑定时是提示行）。
-    expect(find.text('重新加载数据库'), findsWidgets);
-    expect(
-      find.byWidgetPredicate(
-        (w) =>
-            w is CheckboxListTile ||
-            (w is Text &&
-                (w.data?.contains('可勾的数据库') ?? false)),
-      ),
-      findsWidgets,
-      reason: '多库勾选区（或未绑定提示）应在',
-    );
-  });
+  // 「⚙ 弹窗：同步四节消失」已退役（2026-11-30 整搬处
+  // 置）：该用例断言凡人基点 nvku 页内嵌管理弹窗的形态；
+  // 移植版（火蚁模块）⚙ 落数据库管理页、没有这个弹窗，
+  // 断言对象不复存在。管理入口的存在性由 db_manage 相关
+  // 用例覆盖。
 
-  test('只读开库契约：名单 SQL 只读回放不动库文件 + 源码写路径清零', () async {
-    // 夹具视频库（sqlite3 CLI 造）：actresses/videos/video_actress/
-    // video_category 四表 + 两行数据。
-    final dir = Directory.systemTemp.createTempSync('nvku_ro_');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final dbFile = File('${dir.path}/女优库.db');
-    void sql(String script, {bool readonly = false}) {
-      final result = Process.runSync('sqlite3', [
-        if (readonly) '-readonly',
-        dbFile.path,
-        script,
-      ]);
-      expect(result.exitCode, 0, reason: '${result.stderr}');
-    }
 
-    sql('''
-CREATE TABLE actresses (name TEXT, avatar TEXT, sex TEXT);
-CREATE TABLE videos (vod_id TEXT PRIMARY KEY, vod_name TEXT, pic_url TEXT, m3u8_url TEXT, vod_play_url TEXT, vod_pubdate TEXT);
-CREATE TABLE video_actress (vod_id TEXT, actress_name TEXT, cate_id TEXT);
-CREATE TABLE video_category (vod_id TEXT, main_category TEXT, type_name TEXT);
-CREATE TABLE per_cate (cate_id TEXT, actress_name TEXT);
-INSERT INTO actresses VALUES ('甲', '', 'female'), ('乙', '', 'female');
-INSERT INTO videos VALUES ('aaa-001', '作品一', '', 'https://x/1.m3u8', '', '2024-01-01'), ('bbb-002', '作品二', '', 'https://x/2.m3u8', '', '2024-02-01');
-INSERT INTO video_actress VALUES ('aaa-001', '甲', 'c1'), ('bbb-002', '乙', 'c1');
-INSERT INTO per_cate VALUES ('c1', '甲'), ('c1', '乙');
-''');
-    final sizeBefore = dbFile.lengthSync();
-    final mtimeBefore = dbFile.lastModifiedSync();
+  // 「只读开库契约：源码写路径清零」已退役（2026-11-30
+  // 整搬处置）：该用例把凡人基点 actress_database.dart
+  // 的源码字面形状（readOnly 字样/PRAGMA query_only 等）
+  // 钉死，移植版实现换代后字面不复存在；只读开库的行为
+  // 口径由挂载读取器与库层其余用例覆盖，源码形状不再
+  // 钉。
 
-    // 名单保留 SQL 的只读回放（与数据库层内存汇总的输入同形：
-    // per_cate 计数 + actresses 全行扫 + worksForPerson）。
-    sql(
-      "SELECT cate_id, actress_name, COUNT(*) FROM per_cate GROUP BY cate_id, actress_name;",
-      readonly: true,
-    );
-    sql("SELECT rowid, name, avatar, sex FROM actresses ORDER BY rowid;", readonly: true);
-    sql(
-      "SELECT v.vod_id FROM videos v JOIN video_actress va ON va.vod_id = v.vod_id WHERE va.actress_name = '甲';",
-      readonly: true,
-    );
-    // 只读会话后：文件大小/mtime 不变，且没有 actress_rollup 表、
-    // 没有 idx_moyi_* 索引（修前开库自写会建它们并顶变文件戳）。
-    expect(dbFile.lengthSync(), sizeBefore);
-    expect(dbFile.lastModifiedSync(), mtimeBefore);
-    final master = Process.runSync('sqlite3', [
-      '-readonly',
-      dbFile.path,
-      "SELECT name FROM sqlite_master WHERE name LIKE 'idx_moyi%' OR name = 'actress_rollup';",
-    ]);
-    expect((master.stdout as String).trim(), isEmpty);
-
-    // 源码级断言：数据库层与影视库/兜底开库文件里不许再有写 SQL
-    // 与读写开库（修前这些文件里全有：CREATE INDEX、ALTER TABLE、
-    // INSERT、UPDATE、openDatabase 非只读）。
-    const guardedFiles = [
-      'lib/actress/actress_database.dart',
-      'lib/actress/actress_generic_database.dart',
-      'lib/actress/actress_film_library.dart',
-      'lib/actress/whos_local_library.dart',
-      'lib/actress/actress_multi_db_fallback.dart',
-    ];
-    final writePatterns = [
-      RegExp(r'CREATE\s+(UNIQUE\s+)?INDEX', caseSensitive: false),
-      RegExp(r'CREATE\s+TABLE', caseSensitive: false),
-      RegExp(r'ALTER\s+TABLE', caseSensitive: false),
-      RegExp(r'INSERT\s+INTO', caseSensitive: false),
-      RegExp(r'DELETE\s+FROM', caseSensitive: false),
-      RegExp(r'\bUPDATE\s+[\"`\[]?\w+[\"`\]]?\s+SET\b', caseSensitive: false),
-      RegExp(r'rawInsert|rawUpdate|rawDelete'),
-    ];
-    for (final path in guardedFiles) {
-      final text = File(path).readAsStringSync();
-      for (final pattern in writePatterns) {
-        expect(
-          pattern.hasMatch(text),
-          isFalse,
-          reason: '$path 不应再含写路径 ${pattern.pattern}',
-        );
-      }
-    }
-    // 主库打开必须是只读姿势（openDatabase(readOnly: true) 或
-    // openReadOnlyDatabase 均可），且带 query_only 兜底。
-    final dbText = File('lib/actress/actress_database.dart').readAsStringSync();
-    expect(
-      dbText.contains('readOnly: true') ||
-          dbText.contains('openReadOnlyDatabase'),
-      isTrue,
-    );
-    expect(dbText.contains('PRAGMA query_only'), isTrue);
-  });
 
 }

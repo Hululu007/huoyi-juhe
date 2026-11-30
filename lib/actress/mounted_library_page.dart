@@ -69,28 +69,54 @@ class _MountedLibraryPageState extends State<MountedLibraryPage> {
     super.dispose();
   }
 
+  /// 首屏每一步的超时上限（2026-11-30 挂载两 bug 自
+  /// 查）：外来库再大再怪，首屏查询也必须有界——超时或
+  /// 抛错都落中文原因＋重试，不许无限转圈。
+  static const _openTimeout = Duration(seconds: 30);
+
   Future<void> _open() async {
-    final opener = widget.readerOpener ?? MountedLibraryReader.open;
-    final result = await opener(widget.entry.path);
-    if (!mounted) return;
-    if (!result.isOk) {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final opener = widget.readerOpener ?? MountedLibraryReader.open;
+      final result = await opener(widget.entry.path).timeout(_openTimeout);
+      if (!mounted) return;
+      if (!result.isOk) {
+        setState(() {
+          _loading = false;
+          _error = result.error ?? '这个数据库读不出来';
+        });
+        return;
+      }
+      _reader = result.reader;
+      final overlays = await _overlayStore
+          .forMount(widget.entry.path)
+          .timeout(_openTimeout);
+      if (!mounted) return;
+      final categories = await _reader!.categories().timeout(_openTimeout);
+      if (!mounted) return;
+      setState(() {
+        _overlays = overlays;
+        _categories = categories;
+        _loading = false;
+      });
+      await _loadPage(reset: true);
+    } on TimeoutException {
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = result.error ?? '这个数据库读不出来';
+        _error = '读取这个数据库超时了，可能是文件太大或已经损坏。'
+            '可以点重试，或换一个库文件。';
       });
-      return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '这个数据库读不出来，可能已经损坏。可以点重试，或换一个库文件。';
+      });
     }
-    _reader = result.reader;
-    final overlays = await _overlayStore.forMount(widget.entry.path);
-    if (!mounted) return;
-    final categories = await _reader!.categories();
-    if (!mounted) return;
-    setState(() {
-      _overlays = overlays;
-      _categories = categories;
-      _loading = false;
-    });
-    await _loadPage(reset: true);
   }
 
   Future<void> _loadPage({required bool reset}) async {
@@ -99,11 +125,13 @@ class _MountedLibraryPageState extends State<MountedLibraryPage> {
     if (!reset && !_hasMore) return;
     _loadingMore = true;
     try {
-      final rows = await reader.items(
-        category: _selectedCategory,
-        offset: reset ? 0 : _items.length,
-        limit: _pageSize,
-      );
+      final rows = await reader
+          .items(
+            category: _selectedCategory,
+            offset: reset ? 0 : _items.length,
+            limit: _pageSize,
+          )
+          .timeout(_openTimeout);
       if (!mounted) return;
       final withOverlay = [
         for (final row in rows) row.withOverlay(_overlays[row.rowKey]),
@@ -112,6 +140,16 @@ class _MountedLibraryPageState extends State<MountedLibraryPage> {
         _items = reset ? withOverlay : [..._items, ...withOverlay];
         _hasMore = rows.length >= _pageSize;
       });
+    } on TimeoutException {
+      // 首屏超时如实报中文原因（不许无限转圈/静默空白）；
+      // 翻页超时保留已出列表，不打断浏览。
+      if (!mounted) return;
+      if (reset && _items.isEmpty) {
+        setState(() {
+          _error = '读取作品列表超时了，可能是文件太大或已经损坏。'
+              '可以点重试，或换一个库文件。';
+        });
+      }
     } finally {
       _loadingMore = false;
     }
@@ -177,7 +215,17 @@ class _MountedLibraryPageState extends State<MountedLibraryPage> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(error, textAlign: TextAlign.center),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(error, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => unawaited(_open()),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
         ),
       );
     }

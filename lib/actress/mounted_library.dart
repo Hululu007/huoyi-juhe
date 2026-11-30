@@ -777,11 +777,51 @@ String _quoteIdent(String ident) => '"${ident.replaceAll('"', '""')}"';
 /// 段（分类/标题/封面/播放链接，外加番号列捎带），其余字
 /// 段一律不读。认不出作品表时回中文原因、不崩。
 class MountedLibraryReader {
-  MountedLibraryReader._(this._db, this._mapping, this._useRowId);
+  MountedLibraryReader._(
+    this._db,
+    this._mapping,
+    this._useRowId, {
+    List<GenericDbRelation> relations = const [],
+  }) : _relations = relations;
 
   final Database _db;
   final GenericDbTableMapping _mapping;
   final bool _useRowId;
+
+  /// 跨表关联（分类器给出）：作品表自己没有播放地址列时
+  /// （瘦身库就是这样——地址在 video_play_urls 副表里），
+  /// 按它去副表取址。2026-11-30 挂载两 bug 自查：此前读
+  /// 取器只认同表列，瘦身库挂载后分类计数照常出、作品列
+  /// 表却因取不到播放列恒空——计数与列表就此对不上。
+  final List<GenericDbRelation> _relations;
+
+  /// 播放地址的副表关联（没有为 null）。
+  GenericDbRelation? get _playRelation {
+    for (final relation in _relations) {
+      if (relation.columnFor(GenericDbRole.playUrl) != null) {
+        return relation;
+      }
+    }
+    return null;
+  }
+
+  /// 播放地址表达式：同表列优先；没有列时用副表标量子查
+  /// 询（按外键 CAST 文本对齐——两边键类型可能一个 TEXT
+  /// 一个 INTEGER，不 CAST 一条都连不上；一作品多址时取
+  /// 排序第一条，详情页会再按需补全）。
+  String? get _playExpr {
+    final column = _playColumn;
+    if (column != null) return _quoteIdent(column);
+    final relation = _playRelation;
+    if (relation == null) return null;
+    final playCol = relation.columnFor(GenericDbRole.playUrl)!;
+    return '(SELECT ${_quoteIdent(playCol)} FROM '
+        '${_quoteIdent(relation.table)} WHERE '
+        'CAST(${_quoteIdent(relation.foreignKey)} AS TEXT) = '
+        'CAST(${_quoteIdent(_mapping.table)}.'
+        '${_quoteIdent(relation.primaryKey)} AS TEXT) '
+        'ORDER BY ${_quoteIdent(playCol)} LIMIT 1)';
+  }
 
   String get tableName => _mapping.table;
 
@@ -838,7 +878,14 @@ class MountedLibraryReader {
           useRowId = false;
         }
       }
-      return MountedOpenResult.ok(MountedLibraryReader._(db, works, useRowId));
+      return MountedOpenResult.ok(
+        MountedLibraryReader._(
+          db,
+          works,
+          useRowId,
+          relations: schema.relations,
+        ),
+      );
     } catch (_) {
       await db.close();
       return MountedOpenResult.failed('这个数据库读不出来，可能已经损坏');
@@ -906,8 +953,8 @@ class MountedLibraryReader {
     int limit = 60,
   }) async {
     final titleCol = _titleColumn;
-    final playCol = _playColumn;
-    if (titleCol == null || playCol == null) return const [];
+    final playExpr = _playExpr;
+    if (titleCol == null || playExpr == null) return const [];
     final coverCol = _coverColumn;
     final codeCol = _codeColumn;
     final categoryCol = _categoryColumn;
@@ -919,7 +966,7 @@ class MountedLibraryReader {
       if (coverCol != null) '${_quoteIdent(coverCol)} AS __cover',
       if (categoryCol != null) '${_quoteIdent(categoryCol)} AS __cat',
       if (codeCol != null) '${_quoteIdent(codeCol)} AS __code',
-      '${_quoteIdent(playCol)} AS __play',
+      '$playExpr AS __play',
     ];
     final where = _categoryWhere(category);
     try {

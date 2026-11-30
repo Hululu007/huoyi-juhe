@@ -1230,8 +1230,15 @@ class GenericDbReader {
       final vodIdCol = _worksVodIdColumn();
       final categoryCol = mapping.columnFor(GenericDbRole.category);
       if (_videoCategoryTable() != null && vodIdCol != null) {
+        // 两边都 CAST 成文本再连（对账统一，2026-11-30 挂
+        // 载两 bug 自查）：外来库里作品表 vod_id 与分类表
+        // vod_id 类型可能一个 TEXT 一个 INTEGER，不 CAST
+        // 时 IN 一条都命中不了——分类计数（直接读分类表）
+        // 照常出、点开列表恒空，正是实报症状。同文件副表
+        // 搜索/筛选路径早就两边 CAST，这里对齐。
         clauses.add(
-          '${_quote(vodIdCol)} IN (SELECT vod_id FROM "video_category" '
+          'CAST(${_quote(vodIdCol)} AS TEXT) IN '
+          '(SELECT CAST(vod_id AS TEXT) FROM "video_category" '
           'WHERE main_category = ?)',
         );
         args.add(wanted);
