@@ -67,6 +67,9 @@ class ActressSqlImportResult {
     this.covers = 0,
     this.avatars = 0,
     this.skipped = 0,
+    this.skippedStatements = 0,
+    this.skippedStatementTables = const {},
+    this.skippedStatementSample,
     this.warnings = const [],
     this.needsReload = false,
   });
@@ -93,6 +96,14 @@ class ActressSqlImportResult {
 
   /// 归一化时跳过的行数（没有播放地址的行，不进库）。
   final int skipped;
+
+  /// 跳过语句三件（控制器汇总展示接线，字段口径与火蚁版
+  /// 对齐）：凡人导入器口径是批失败整批重试一次、再失败
+  /// 整单报错收尾，不静默跳过坏语句——故三件恒为
+  /// 0/空（真出坏语句时导入直接失败、error 里有原因）。
+  final int skippedStatements;
+  final Map<String, int> skippedStatementTables;
+  final String? skippedStatementSample;
 
   /// 非致命提醒（例如封面/头像数为 0 时写在这里，不拦导入）。
   final List<String> warnings;
@@ -216,6 +227,12 @@ class SqfliteImportExecutor implements SqlImportExecutor {
 /// 取消导入：执行器之间检查 [isCancelled] 时抛这个，调用方按
 /// “已取消，数据库未改动”收尾。
 class ActressSqlImportCancelled implements Exception {}
+
+/// 文件不完整/已损坏时的统一用户话术（预检拒收、导入中途格式
+/// 异常、控制器话术映射共用这一句）：是下载没下完最常见，让
+/// 用户删掉重下，别对着坏文件反复重试。
+const actressSqlFileDamagedMessage =
+    '文件不完整或已损坏，多半是下载没下完。请删掉这个文件、重新下载一份再导（原数据库没有改动）';
 
 /// 女优库 .sql 导入器。
 class ActressSqlImporter {
