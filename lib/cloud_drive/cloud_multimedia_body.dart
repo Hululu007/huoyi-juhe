@@ -44,6 +44,7 @@ import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import 'cloud_cover_scrape.dart';
 import 'cloud_drive_client.dart';
+import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
 import 'pan_scrape_adapter.dart';
 import 'pan_scrape_ad_disposal.dart';
@@ -143,6 +144,9 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   var _loading = false;
   var _error = '';
   var _warning = '';
+
+  /// _error 是否为限流友好提示（普通文字色、不是故障红字）。
+  var _errorIsNotice = false;
 
   /// 刮削后的展示副本（条目 key → 副本），原条目身份不变。
   final _display = <String, DramaSiteItem>{};
@@ -376,6 +380,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       setState(() {
         _loading = false;
         _error = '';
+        _errorIsNotice = false;
         _warning = '';
       });
       return;
@@ -392,6 +397,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
           _warning = cached.warning;
           _loading = false;
           _error = '';
+          _errorIsNotice = false;
         });
         unawaited(_enrichAll(cached.entries, generation));
         unawaited(_refreshInBackground(key, query, generation));
@@ -402,6 +408,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     setState(() {
       _loading = true;
       _error = '';
+      _errorIsNotice = false;
       if (clearFirst) _entries = const [];
     });
     try {
@@ -418,9 +425,26 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _loading = false;
-        _error = _errorText(error);
+        if (isScrapeRateLimitError(error)) {
+          // 限流不是故障（镜像批件①）：友好文案＋普通色，
+          // 不许显成故障红字；其余失败原样不动。
+          _error = '${_currentDriveName()} 请求太频繁，已自动放慢，稍后继续';
+          _errorIsNotice = true;
+        } else {
+          _error = _errorText(error);
+          _errorIsNotice = false;
+        }
       });
     }
+  }
+
+  /// 当前视图所属网盘名（限流文案用）：下钻中取所在盘、
+  /// 否则取选中盘；聚合视图取第一家。
+  String _currentDriveName() {
+    if (_drillStack.isNotEmpty) return _driveName(_drillStack.last.providerId);
+    if (_selectedSource.isNotEmpty) return _driveName(_selectedSource);
+    if (_drives.isNotEmpty) return _driveName(_providerIdOf(_drives.first));
+    return '网盘';
   }
 
   /// 缓存命中后的静默刷新：现拉与缓存比对，有变化才换上并回写；
@@ -753,24 +777,97 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
 
   /// 点继续观看卡：重建条目走既有打开链，播放器打开后
   /// 按历史自动续播（续播判定在播放侧，本页不重复实现）。
+  /// 文件条目先按墙卡同口径种条目直达（见 [_openWallFile]）。
   void _onTapContinueWatching(PanContinueWatchingEntry entry) {
-    _onTapEntry(
-      _PanEntry(
-        entry.providerId,
-        DramaSiteItem(id: entry.itemId, title: entry.title, cover: entry.cover),
+    final panEntry = _PanEntry(
+      entry.providerId,
+      DramaSiteItem(id: entry.itemId, title: entry.title, cover: entry.cover),
+    );
+    unawaited(
+      _openWallFile(
+        providerId: entry.providerId,
+        itemId: entry.itemId,
+        fileName: entry.fileName,
+        panEntry: panEntry,
       ),
     );
   }
 
-  /// 点墙上卡片：按缓存条目键重建页面条目，走既有打开链
-  /// （文件进详情/播放、文件夹切文件夹视图下钻）。
+  /// 点墙上卡片（2026-11-30 镜像批件①直达口径）：文件夹
+  /// 维持原下钻；文件条目凭刮削记录自带的文件名先给引擎
+  /// 种条目再走既有打开链，不再依赖实时列表回填——回填
+  /// 失败不许把用户弹去文件夹视图或打开坏详情页，定位
+  /// 不了就留在墙面给中文原因。
   void _onTapWallEntry(PanMediaWallEntry entry) {
     final panEntry = _PanEntry(
       entry.providerId,
       DramaSiteItem(id: entry.itemId, title: entry.title, cover: entry.cover),
     );
-    if (entry.isFolder) setState(() => _showWall = false);
+    if (entry.isFolder) {
+      setState(() => _showWall = false);
+      _onTapEntry(panEntry);
+      return;
+    }
+    unawaited(
+      _openWallFile(
+        providerId: entry.providerId,
+        itemId: entry.itemId,
+        fileName: entry.fileName,
+        panEntry: panEntry,
+      ),
+    );
+  }
+
+  /// 墙上文件条目的直达打开：文件名缺（老记录）→ 不导
+  /// 航、留在墙面给原因；有文件名 → 经登记表取该站客户
+  /// 端，是网盘客户端就先种条目，种成才走原打开链，种
+  /// 不成（未登录等）同样留在墙面给原因。取不到网盘客
+  /// 户端（测试注入打开链等情形）不误伤、直接走原链。
+  Future<void> _openWallFile({
+    required String providerId,
+    required String itemId,
+    required String fileName,
+    required _PanEntry panEntry,
+  }) async {
+    if (fileName.isEmpty) {
+      _showWallNotice('这条记录是早先刮的，缺文件名没法直达，进文件夹打开一次就恢复');
+      return;
+    }
+    DramaSiteContentClient? client;
+    try {
+      client = await SourceRegistry.instance.clientFor('cloud:$providerId');
+    } catch (_) {
+      client = null;
+    }
+    if (!mounted) return;
+    if (client is CloudDriveContentClient) {
+      final seeded = await client.seedFileEntry(
+        fileId: _wallFileIdOf(itemId),
+        fileName: fileName,
+      );
+      if (!mounted) return;
+      if (!seeded) {
+        _showWallNotice('${_driveName(providerId)} 还没登录或暂时取不到这条文件，先在文件夹里打开一次');
+        return;
+      }
+    }
     _onTapEntry(panEntry);
+  }
+
+  /// 条目 id → 网盘文件 id：墙条目是 dramaId 形
+  /// （`<网盘>:<文件id>`），继续观看是历史 id 形
+  /// （`cloud:<网盘>:<文件id>`），都归一到文件 id。
+  String _wallFileIdOf(String itemId) {
+    var id = itemId;
+    if (id.startsWith('cloud:')) id = id.substring('cloud:'.length);
+    return CloudDriveEngine.fileIdOf(id);
+  }
+
+  void _showWallNotice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   /// 墙上长按强刮：身份由稳定钥匙重建（缓存里没有原始
@@ -931,7 +1028,10 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
-                color: Theme.of(context).colorScheme.error,
+                // 限流提示用普通文字色，不显故障红。
+                color: _errorIsNotice
+                    ? Theme.of(context).colorScheme.onSurfaceVariant
+                    : Theme.of(context).colorScheme.error,
               ),
             ),
           ),

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/cloud_drive/cloud_drive_client.dart';
+import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_models.dart';
 import 'package:fqapp/cloud_drive/cloud_multimedia_body.dart';
 import 'package:fqapp/cloud_drive/pan_media_wall.dart';
@@ -59,6 +60,12 @@ class _FakeGateway implements CloudCatalogGateway {
   @override
   Future<PlaybackPlan> resolve(Drama drama, Episode episode) =>
       throw UnimplementedError();
+
+  @override
+  Future<bool> seedFileEntry({
+    required String providerId,
+    required CloudDriveFile file,
+  }) async => false;
 }
 
 void main() {

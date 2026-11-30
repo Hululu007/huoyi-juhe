@@ -5,9 +5,10 @@
 /// 队列、缓存写逻辑、广告处置、网盘接口一律不在本文件。
 ///
 /// 分组口径与页面文件夹视图同一套：分类判定复用
-/// [panClassify]（12 类定稿），缓存记录没存原始文件名，
-/// 识别结果由记录的稳定钥匙（identityKey）＋meta 重建
-/// （film 型把年份/季号从钥匙拆回，电视剧判定不丢）。
+/// [panClassify]（12 类定稿），识别结果由记录的稳定钥
+/// 匙（identityKey）＋meta 重建（film 型把年份/季号从钥
+/// 匙拆回，电视剧判定不丢）；记录另存原始文件名
+/// （fileName），只供点卡直达种条目，不参与分类判定。
 library;
 
 import 'dart:async';
@@ -47,6 +48,7 @@ class PanMediaWallEntry {
     required this.scraped,
     required this.isFolder,
     this.meta,
+    this.fileName = '',
   });
 
   /// 缓存条目键（网盘id|条目id），强刮与处置匹配认它。
@@ -85,6 +87,10 @@ class PanMediaWallEntry {
 
   final bool isFolder;
   final PanScrapedMeta? meta;
+
+  /// 原始文件名（刮削记录带出）：点卡直达时给引擎种条目
+  /// 用；老记录为空串，点卡时如实提示、不硬跳。
+  final String fileName;
 }
 
 /// 一组横滑（分类组）。
@@ -113,6 +119,7 @@ class PanContinueWatchingEntry {
     required this.positionSec,
     required this.durationSec,
     required this.timeMs,
+    this.fileName = '',
   });
 
   final String itemKey;
@@ -128,6 +135,10 @@ class PanContinueWatchingEntry {
   final double positionSec;
   final double durationSec;
   final int timeMs;
+
+  /// 原始文件名（从刮削记录借；借不到为空串，点卡口径
+  /// 与墙条目一致：没文件名不直达、留在墙面给原因）。
+  final String fileName;
 
   double get progress =>
       durationSec > 0 ? (positionSec / durationSec).clamp(0, 1) : 0;
@@ -233,6 +244,7 @@ List<PanContinueWatchingEntry> buildPanContinueWatching({
         positionSec: position,
         durationSec: duration,
         timeMs: (record['time'] as num?)?.toInt() ?? 0,
+        fileName: scraped?.fileName ?? '',
       ),
     );
   }
@@ -358,6 +370,7 @@ PanMediaWallData buildPanMediaWall({
       scraped: meta != null,
       isFolder: itemId.startsWith('folder:'),
       meta: meta,
+      fileName: record.fileName,
     );
   }
 

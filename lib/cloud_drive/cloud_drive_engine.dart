@@ -467,6 +467,20 @@ class CloudDriveEngine {
     _cache[key] = _CachedEntry(file: file, coverSource: coverSource);
   }
 
+  /// 预置一条文件条目进卡片缓存（2026-11-30 镜像批件①：
+  /// 海报墙点卡直达）——墙上条目凭刮削记录自带的文件名
+  /// 直接种进来，详情/播放就不再依赖实时列表回填，冷开
+  /// 也能命中。已有真身（列表回填过的完整条目）不覆盖、
+  /// 只补缺口：缓存里没有该键才种。返回是否就绪（种上
+  /// 或本已有真身都算就绪）；网盘未知回 false。
+  bool seedFileEntry(String providerId, CloudDriveFile file) {
+    if (_provider(providerId) == null) return false;
+    final key = dramaId(providerId, file.id);
+    if (_cache.containsKey(key)) return true;
+    _remember(key, file, CloudCoverSource.placeholder);
+    return true;
+  }
+
   void _rememberGroup(String key, _GroupedEntry entry) {
     if (_groups.length >= _cacheCap) {
       _groups.remove(_groups.keys.first);

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/cloud_drive/cloud_drive_client.dart';
+import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_models.dart';
 import 'package:fqapp/cloud_drive/cloud_multimedia_body.dart';
 import 'package:fqapp/services/drama_site_content.dart';
@@ -39,6 +40,12 @@ class _FakeGateway implements CloudCatalogGateway {
   @override
   Future<PlaybackPlan> resolve(Drama drama, Episode episode) =>
       throw UnimplementedError();
+
+  @override
+  Future<bool> seedFileEntry({
+    required String providerId,
+    required CloudDriveFile file,
+  }) async => false;
 }
 
 Drama _folder(String source, String folderId, String title) => Drama(
@@ -278,6 +285,45 @@ void main() {
       await settle(tester);
       await tester.tap(find.text('某部电影.mkv'));
       await settle(tester);
+      expect(opened, hasLength(1));
+      expect(opened.single.siteId, 'cloud:pan115');
+      expect(opened.single.item.id, 'cloud:pan115:f1');
+    });
+
+    testWidgets('海报墙点卡（镜像批件①）：有文件名记录直达打开链、不弹文件夹视图', (tester) async {
+      final gateway = _FakeGateway({
+        'cloud:pan115||': CatalogPage([
+          _video('cloud:pan115', 'f1', '某部电影.mkv'),
+        ]),
+      });
+      final opened = <({String siteId, DramaSiteItem item})>[];
+      await tester.pumpWidget(
+        scene(
+          CloudMultimediaBody(
+            driveEntries: () => [_drive('pan115', '115网盘')],
+            clientFactory: (id) =>
+                CloudDriveContentClient(providerId: id, gateway: gateway),
+            coverFetcher: (_) async => '',
+            metadataFetcher:
+                ({required String title, String? year, String? typeHint}) async =>
+                    null,
+            onOpenItem: (context, siteId, item) =>
+                opened.add((siteId: siteId, item: item)),
+          ),
+        ),
+      );
+      await settle(tester);
+      // 先切文件夹视图让富集把记录写进刮削缓存（带文件名），
+      // 再切回墙：墙上应有这条卡。
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-wall')));
+      await settle(tester);
+      final wallCard = find.byType(HomeMediaCard);
+      expect(wallCard, findsWidgets);
+      await tester.tap(wallCard.first);
+      await settle(tester);
+      // 直达：走了打开链、没被弹去文件夹视图。
       expect(opened, hasLength(1));
       expect(opened.single.siteId, 'cloud:pan115');
       expect(opened.single.item.id, 'cloud:pan115:f1');

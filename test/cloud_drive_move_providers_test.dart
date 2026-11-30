@@ -223,6 +223,64 @@ void main() {
       );
       expect(requests, isEmpty);
     });
+
+    test('直链自愈（镜像批件①）：无 path 先 filemetas 按 fs_id 补 path 再出链', () async {
+      final requests = <http.Request>[];
+      final client = _recording(requests, (request) {
+        if (request.url.path.contains('multimedia')) {
+          return _json({
+            'errno': 0,
+            'list': [
+              {'fs_id': 888, 'path': '/电影/片.mp4'},
+            ],
+          });
+        }
+        // pcs 下载：resolveRedirects 收到 200 即以请求址为最终址。
+        return http.Response('', 200);
+      });
+      final link = await BaiduProvider().directLink(client, creds, _file('888'));
+      expect(requests, hasLength(2));
+      final metas = requests.first;
+      expect(metas.url.path, contains('multimedia'));
+      expect(metas.url.queryParameters['method'], 'filemetas');
+      expect(metas.url.queryParameters['fsids'], '[888]');
+      expect(metas.url.queryParameters['dlink'], '0');
+      expect(metas.headers['Cookie'], contains('BDUSS=x'));
+      final download = requests.last;
+      expect(download.url.queryParameters['method'], 'download');
+      expect(download.url.queryParameters['path'], '/电影/片.mp4');
+      expect(link.url, contains('method=download'));
+    });
+
+    test('直链自愈补不到：仍报原中文错「缺少文件路径」', () async {
+      final client = _recording(
+        <http.Request>[],
+        (_) => _json({'errno': 0, 'list': <dynamic>[]}),
+      );
+      await expectLater(
+        BaiduProvider().directLink(client, creds, _file('888')),
+        throwsA(
+          isA<CloudDriveException>().having(
+            (e) => e.message,
+            'message',
+            '百度取直链失败：缺少文件路径',
+          ),
+        ),
+      );
+    });
+
+    test('直链已有 path：不发 filemetas、直接出链', () async {
+      final requests = <http.Request>[];
+      final client = _recording(requests, (_) => http.Response('', 200));
+      final link = await BaiduProvider().directLink(
+        client,
+        creds,
+        _file('888', extra: const {'path': '/电影/片.mp4'}),
+      );
+      expect(requests, hasLength(1));
+      expect(requests.single.url.queryParameters['path'], '/电影/片.mp4');
+      expect(link.url, contains('method=download'));
+    });
   });
 
   group('阿里 建夹/移动', () {

@@ -2213,6 +2213,8 @@ class BaiduProvider implements CloudDriveProvider {
   static const _qrLoginUrl =
       'https://passport.baidu.com/v3/login/main/qrbdusslogin';
   static const _xpanUrl = 'https://pan.baidu.com/rest/2.0/xpan/file';
+  static const _multimediaUrl =
+      'https://pan.baidu.com/rest/2.0/xpan/multimedia';
   static const _pcsUrl = 'https://pcs.baidu.com/rest/2.0/pcs/file';
   static const _pageSize = 100;
 
@@ -2615,13 +2617,55 @@ class BaiduProvider implements CloudDriveProvider {
     }
   }
 
+  /// 按 fs_id 补文件路径（2026-11-30 镜像批件①）：种子条
+  /// 目（海报墙直达）只有 id 没有 path 时，用 xpan
+  /// multimedia 的 filemetas 单文件元数据接口按 fs_id 补
+  /// ——这是单文件元数据、不是列表调用，不触发列表限流。
+  /// 补不到回空串，调用方维持原报错。
+  Future<String> _fetchPathByFsId(
+    http.Client client,
+    CloudCredentials credentials,
+    String fsId,
+  ) async {
+    try {
+      final uri = Uri.parse(_multimediaUrl).replace(
+        queryParameters: {
+          'method': 'filemetas',
+          'fsids': '[$fsId]',
+          'dlink': '0',
+        },
+      );
+      final response = await _get(
+        client,
+        uri,
+        headers: _authHeaders(credentials),
+      );
+      if (response.statusCode != 200) return '';
+      final root = _jsonObject(response.body, '百度文件元数据');
+      if (_asInt(root['errno'], -1) != 0) return '';
+      final list = root['list'];
+      if (list is List && list.isNotEmpty) {
+        final first = list.first;
+        if (first is Map<String, dynamic>) return _asString(first['path']);
+      }
+      return '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
   Future<CloudDirectLink> directLink(
     http.Client client,
     CloudCredentials credentials,
     CloudDriveFile file,
   ) async {
-    final path = file.extra['path'] ?? '';
+    var path = file.extra['path'] ?? '';
+    if (path.isEmpty) {
+      // 缺路径先按 fs_id 自愈补一次（种子条目只有 id）；
+      // 补不到维持原中文报错，文案不改。
+      path = await _fetchPathByFsId(client, credentials, file.id);
+    }
     if (path.isEmpty) {
       throw CloudDriveException('百度取直链失败：缺少文件路径');
     }

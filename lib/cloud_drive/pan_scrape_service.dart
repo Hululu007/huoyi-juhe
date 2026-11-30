@@ -196,7 +196,13 @@ class PanScrapeService {
       }
     }
 
-    await cache.put(itemKey, identity.stableKey, merged);
+    // 正负结果都带上原始文件名：海报墙点卡直达靠它种条目。
+    await cache.put(
+      itemKey,
+      identity.stableKey,
+      merged,
+      fileName: identity.rawName,
+    );
     return _outcome(
       identity,
       merged,
