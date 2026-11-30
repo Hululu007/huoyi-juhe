@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'actress_generic_db.dart';
+import 'missav_categories.dart';
 import 'actress_models.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_working_db.dart';
@@ -951,6 +952,7 @@ class MountedLibraryReader {
     String? category,
     int offset = 0,
     int limit = 60,
+    String query = '',
   }) async {
     final titleCol = _titleColumn;
     final playExpr = _playExpr;
@@ -969,11 +971,26 @@ class MountedLibraryReader {
       '$playExpr AS __play',
     ];
     final where = _categoryWhere(category);
+    // 关键词（演员库搜索混排用，2026-11-30 挂载汇总
+    // 令）：标题/番号 LIKE，两列有哪列算哪列。
+    var whereSql = where.$1;
+    final whereArgs = [...where.$2];
+    final q = query.trim();
+    if (q.isNotEmpty) {
+      final likeCols = <String>[
+        _quoteIdent(titleCol),
+        if (codeCol != null) _quoteIdent(codeCol),
+      ];
+      final like = '%${q.replaceAll('%', '').replaceAll('_', '')}%';
+      whereSql += whereSql.isEmpty ? ' WHERE ' : ' AND ';
+      whereSql += '(${likeCols.map((c) => '$c LIKE ?').join(' OR ')})';
+      whereArgs.addAll([for (final _ in likeCols) like]);
+    }
     try {
       final rows = await _db.rawQuery(
         'SELECT ${select.join(', ')} FROM ${_quoteIdent(_mapping.table)}'
-        '${where.$1} ORDER BY $_orderExpr LIMIT ? OFFSET ?',
-        [...where.$2, limit, offset],
+        '$whereSql ORDER BY $_orderExpr LIMIT ? OFFSET ?',
+        [...whereArgs, limit, offset],
       );
       return [
         for (final row in rows)
@@ -1013,4 +1030,64 @@ class MountedLibraryReader {
       // 关不掉不挡页面退出。
     }
   }
+}
+
+
+/// 跨挂载库取作品（2026-11-30 挂载汇总令）：演员库作品
+/// 总流/搜索/关联三处共用。逐库打开、取一页、关库；单
+/// 库失败跳过不挡其他库。[missavCategory] 非空时逐库对
+/// 账：该库自己的分类名归一化后与 MissAV 分类的可匹配
+/// 名对得上的才取（查询用库原生名）；[query] 非空时按
+/// 标题/番号关键词取。
+Future<List<({MountedLibraryEntry entry, MountedLibraryItem item})>>
+fetchMountedWorks({
+  MissavCategory? missavCategory,
+  String query = '',
+  int perMountLimit = 30,
+}) async {
+  final out = <({MountedLibraryEntry entry, MountedLibraryItem item})>[];
+  List<MountedLibraryEntry> entries;
+  try {
+    entries = await MountedLibraryStore.instance.load();
+  } catch (_) {
+    return out;
+  }
+  for (final entry in entries) {
+    try {
+      final opened = await MountedLibraryReader.open(entry.path);
+      if (!opened.isOk) continue;
+      final reader = opened.reader!;
+      try {
+        var rows = <MountedLibraryItem>[];
+        if (missavCategory == null) {
+          rows = await reader.items(limit: perMountLimit, query: query);
+        } else {
+          final matchNames = missavMatchNames(missavCategory).toSet();
+          final ownCategories = await reader.categories();
+          for (final own in ownCategories) {
+            if (!matchNames.contains(normalizeAvCategoryName(own.name))) {
+              continue;
+            }
+            rows = [
+              ...rows,
+              ...await reader.items(
+                category: own.name,
+                limit: perMountLimit,
+                query: query,
+              ),
+            ];
+            if (rows.length >= perMountLimit) break;
+          }
+        }
+        for (final row in rows) {
+          out.add((entry: entry, item: row));
+        }
+      } finally {
+        await reader.close();
+      }
+    } catch (_) {
+      continue;
+    }
+  }
+  return out;
 }

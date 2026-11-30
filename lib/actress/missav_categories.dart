@@ -182,6 +182,11 @@ const kMissavCategoryAliases = <String, List<String>>{
 
 /// 每个 MissAV 分类的可匹配名（显示名 + tid 尾段 slug +
 /// 别名，都归一化）：库分类名对着这组名做模糊匹配。
+/// 分类的可匹配名全集（公开版，关联作品页给挂载库原生
+/// 分类名对账用；口径与映射内部一致）。
+List<String> missavMatchNames(MissavCategory category) =>
+    _missavMatchNames(category);
+
 List<String> _missavMatchNames(MissavCategory category) {
   final slug = category.tid.split('/').last;
   return {

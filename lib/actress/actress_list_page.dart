@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'actress_av_style.dart';
 import 'actress_avatar.dart';
 import 'actress_database.dart';
+import 'actress_category_works_page.dart';
 import 'actress_detail_page.dart';
 import 'javdb_api.dart';
 import 'javdb_actress_merge.dart';
@@ -1953,6 +1954,28 @@ class _ActressListPageState extends State<ActressListPage> {
   }
 
   void _setCategoryFilter(String category) {
+    // 关联语义（2026-11-30 追加令一③）：非「全部」分类
+    // 不再按人物属性筛人（选「中文字幕」出「暂无人物」
+    // 是错的）——打开关联作品页：本地＋挂载＋MissAV 在
+    // 线同分类作品按番号去重混排、标总数。名单本身只
+    // 留「全部」一态（站源作品模式有自己的分类行，不走
+    // 这里）。
+    if (category.isNotEmpty && !_siteWorksMode) {
+      final missav = missavCategoryOf(category);
+      if (missav != null) {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ActressCategoryWorksPage(
+              category: missav,
+              repository: widget.repository,
+              store: widget.store,
+              database: _db,
+            ),
+          ),
+        );
+        return;
+      }
+    }
     if (category == _categoryFilter) {
       // 同类再点原是空转；但映射还没就绪时名单是按空出
       // 的，借这次点按重试读分类清单——这是没就绪态唯一

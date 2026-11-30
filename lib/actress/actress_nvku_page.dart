@@ -21,6 +21,7 @@ import 'javdb_actress_merge.dart';
 import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
 import 'mounted_library.dart';
+import 'mounted_library_detail_page.dart';
 import 'javdb_api.dart';
 import 'javdb_view.dart';
 import 'whos_fallback.dart';
@@ -98,6 +99,7 @@ class ActressNvkuPage extends StatefulWidget {
     this.javdbClient,
     this.localLibrary,
     this.initialQuery = '',
+    this.mountedWorksLoader,
   });
 
   final AppRepository repository;
@@ -121,6 +123,12 @@ class ActressNvkuPage extends StatefulWidget {
   /// 时搜索框与作品流进页即按它搜（整搬批切片 4 接线，代
   /// 替退役原生页的 initialSearchQuery）。
   final String initialQuery;
+
+  /// 挂载汇总取数（测试注入口）：缺省走
+  /// [fetchMountedWorks]（真挂载登记表）。
+  final Future<List<({MountedLibraryEntry entry, MountedLibraryItem item})>>
+      Function({MissavCategory? missavCategory, String query})?
+  mountedWorksLoader;
 
   @override
   State<ActressNvkuPage> createState() => _ActressNvkuPageState();
@@ -196,6 +204,14 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 多地址入口（[ActressAvatarImage]，按名还有 JavDB/潮
   /// 流兜底），单个地址死了不等于这张没头像。
   var _rankAvatars = <({String name, String url})>[];
+
+  /// 挂载汇总（2026-11-30 追加令三）：挂载库作品转成的
+  /// Drama（source='mounted'）按 sourceId 记回查表，点
+  /// 卡时还原挂载条目落挂载详情（播放走它自己的链接）。
+  /// Drama.description 暂存挂载条目的原始播放字段——落盘
+  /// 缓存恢复时凭它重建条目（卡面不显示 description）。
+  final _mountedById =
+      <String, ({MountedLibraryEntry entry, MountedLibraryItem item})>{};
 
   /// 当前分类的尾段链种类：只在默认浏览态（无搜词）挂，
   /// 搜索态维持主流原样。索引型分类（类型/发行商）本地
@@ -689,6 +705,84 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     return (const <Drama>[], _tailDone);
   }
 
+  /// 挂载段（2026-11-30 追加令三）：导入库之后、在线尾
+  /// 段之前。浏览态按当前 MissAV 分类对账取挂载作品，
+  /// 搜索态按关键词取；番号归一去重（导入库已出的不
+  /// 重复出）。取不到/没挂载就静默跳过，不挡主流。
+  Future<void> _appendMounted(int generation) async {
+    if (_drillId != null) return;
+    try {
+      final loader = widget.mountedWorksLoader;
+      final rows = loader != null
+          ? await loader(
+              missavCategory: missavCategoryOf(_category),
+              query: _query,
+            )
+          : _query.isNotEmpty
+          ? await fetchMountedWorks(query: _query, perMountLimit: 30)
+          : await fetchMountedWorks(
+              missavCategory: missavCategoryOf(_category),
+              perMountLimit: 30,
+            );
+      if (!mounted || generation != _generation || rows.isEmpty) return;
+      final dramas = <Drama>[];
+      for (final row in rows) {
+        final item = row.item;
+        final key = '${row.entry.path}|${item.rowKey}';
+        final drama = Drama(
+          id: item.code.isNotEmpty ? item.code : key,
+          source: 'mounted',
+          sourceId: key,
+          title: item.displayTitle,
+          cover: item.displayCover,
+          category: item.category,
+          description: item.rawPlay,
+        );
+        if (_isShown(drama)) continue;
+        _mountedById[key] = row;
+        dramas.add(drama);
+      }
+      if (dramas.isEmpty) return;
+      _registerCodes(dramas);
+      setState(() {
+        _works = [..._works, ...dramas];
+        _hasMore = _mergedHasMore(!_primaryDone);
+      });
+    } catch (_) {
+      // 挂载段失败不挡主流与尾段。
+    }
+  }
+
+  /// 落盘缓存恢复时重建挂载回查表：条目从 Drama 的暂存
+  /// 字段还原（播放走 description 里暂存的原始链接）。
+  void _rebuildMountedLookup(List<Drama> rows) {
+    _mountedById.clear();
+    for (final drama in rows) {
+      if (drama.source != 'mounted') continue;
+      final key = drama.sourceId;
+      final sep = key.indexOf('|');
+      if (sep <= 0) continue;
+      final path = key.substring(0, sep);
+      final rowKey = key.substring(sep + 1);
+      _mountedById[key] = (
+        entry: MountedLibraryEntry(
+          path: path,
+          name: path.split('/').last,
+          sizeBytes: 0,
+          mountedAtMs: 0,
+        ),
+        item: MountedLibraryItem(
+          rowKey: rowKey,
+          title: drama.title,
+          cover: drama.cover,
+          category: drama.category,
+          rawPlay: drama.description,
+          code: actressCodeOfDrama(drama) ?? '',
+        ),
+      );
+    }
+  }
+
   /// 主流已翻完且当前分类够格时，把尾段链下一批接上。
   Future<void> _appendTail(int generation) async {
     if (!_mergeEligible || !_primaryDone || _tailDone || _tailFetching) {
@@ -714,6 +808,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   Future<void> _loadWorks({bool reset = false}) async {
     if (reset) {
       final generation = ++_generation;
+      _mountedById.clear();
       _tailStage = 0;
       _tailPage = 1;
       _tailDone = false;
@@ -743,6 +838,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           _tailPage = cached.tailPage;
           _tailDone = cached.tailDone;
           _primaryDone = cached.primaryDone;
+          _rebuildMountedLookup(cached.rows);
           setState(() {
             _works = cached.rows;
             _page = 2;
@@ -772,6 +868,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         _hasMore = _mergedHasMore(rows.length >= _pageSize);
         _loading = false;
       });
+      await _appendMounted(generation);
+      if (!mounted || generation != _generation) return;
       await _appendTail(generation);
       if (!mounted || generation != _generation) return;
       _persistWorksScreen();
@@ -923,6 +1021,25 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 详情页，没有 JavDB 页签、没有跨站线路接入那套。提不
   /// 出番号的条目照旧走站源形态，不误伤普通条目。
   Future<void> _play(Drama drama) async {
+    // 挂载汇总条目：落挂载详情（按需补全在详情页），播
+    // 放走挂载库自己的链接（2026-11-30 追加令三）。
+    if (drama.source == 'mounted') {
+      final hit = _mountedById[drama.sourceId];
+      if (hit != null) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => MountedLibraryDetailPage(
+              mountPath: hit.entry.path,
+              mountName: hit.entry.name,
+              item: hit.item,
+              repository: widget.repository,
+              store: widget.store,
+            ),
+          ),
+        );
+        return;
+      }
+    }
     // 索引条目（文件夹卡）：点开是下钻到它的作品列表，不
     // 是播放（Drama.isFolder 的目录下钻口径）。
     if (drama.isFolder) {
