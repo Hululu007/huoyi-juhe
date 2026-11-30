@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import 'actress_av_style.dart';
 import 'actress_database.dart';
+import 'missav_categories.dart';
+import 'actress_category_works_page.dart';
 import 'actress_film_library.dart';
 import 'actress_json_fallback.dart';
 import 'actress_models.dart';
@@ -1093,6 +1095,15 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                 selected: _selectedCategory == category.name,
                 onTap: () => _selectCategory(category.name),
               ),
+            // 关联语义（2026-11-30 追加令一③）：选中分类后
+            // 可跳关联作品页——本地＋挂载＋MissAV 在线的
+            // 「本女优×此分类」作品混排标总数。
+            if (_selectedCategory != null)
+              _categoryChip(
+                label: '全部渠道',
+                selected: false,
+                onTap: _openCategoryWorks,
+              ),
           ],
         ),
       ),
@@ -1147,6 +1158,30 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
         label: label,
         selected: selected,
         onTap: onTap,
+      ),
+    );
+  }
+
+  /// 跳「女优×分类」关联作品页（2026-11-30 追加令一
+  /// ③）：库原生分类名先经 MissAV 框架模糊匹配成 tid，
+  /// 匹配不上就用原名开页（本地/挂载段照常、在线段跳
+  /// 过）。
+  void _openCategoryWorks() {
+    final name = _selectedCategory;
+    if (name == null) return;
+    final tid = missavTidForDbName(name);
+    final category = tid != null
+        ? missavCategoryOf(tid)!
+        : MissavCategory('', name);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ActressCategoryWorksPage(
+          category: category,
+          actressName: _person?.displayName ?? '',
+          repository: widget.repository,
+          store: widget.store,
+          database: widget.database,
+        ),
       ),
     );
   }
