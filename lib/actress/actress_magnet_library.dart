@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
+import 'actress_db_import.dart';
 import 'actress_sql_import.dart';
 
 /// 磁力分类库（2026-11-27 用户令）：磁力表格转出的 .sql 并存
@@ -927,3 +929,81 @@ Future<void> backfillMagnetAutoRegistration(
     // 下次换库/重导后导入路还会再登记。
   }
 }
+
+// ── 凡人基点 staging 构建 graft（整搬批切片 3）──────────────
+// 统一导入服务的磁力尾段要先把用户文件落成归一化 staging
+// 库再合并：这套构建件（结果类＋构建函数＋staging 路径）是
+// 凡人基点本文件自带的，与存储实现无关，整搬时随旧存储一
+// 并被换掉、现 graft 回来；合并段已改接上面的
+// SqfliteMagnetLibraryStore.mergeFromStaging。
+
+/// [buildMagnetStagingDb] 的结果：成功带 staging 文件路径，
+/// 失败带中文原因（stagingPath 为 null）。
+class MagnetStagingOutcome {
+  const MagnetStagingOutcome({this.stagingPath, this.error});
+
+  final String? stagingPath;
+  final String? error;
+
+  bool get ok => stagingPath != null;
+}
+
+/// 把用户选的文件落成归一化 staging 库文件（合并前的临时
+/// 库）：.sql/.sql.gz 走现行 [ActressSqlImporter]（以
+/// [stagingPath] 冒充 dbPath 落盘，closeDatabase 传空函数，
+/// 不碰目标库）；.db 走现行 [validateActressDbFile] 验法
+/// （文件头＋结构探测＋作品数>0），过关后整文件复制为
+/// staging。失败回 ok=false 并带原因，staging 不留残件由
+/// 调用方清理。[importer] / [dbValidator] 仅供测试注入
+/// （与 ActressDbImportService 的注入点同口径），生产走
+/// 缺省实现。
+Future<MagnetStagingOutcome> buildMagnetStagingDb(
+  String sourcePath, {
+  required String stagingPath,
+  void Function(ActressSqlImportProgress)? onProgress,
+  bool Function()? isCancelled,
+  ActressSqlImporter? importer,
+  ActressDbValidator? dbValidator,
+}) async {
+  final lower = sourcePath.toLowerCase();
+  if (lower.endsWith('.sql') || lower.endsWith('.gz')) {
+    // 组装接缝（20261127+3）：激活批把女优库版本门放进了共享
+    // 导入器缺省路径；磁力库不是女优库、没有也不该有女优库版本
+    // 字段，它的校验走磁力自己的两道尺（stagingIsMagnetLibrary
+    // 与合并内兜底）。这里只借导入器落 staging 的能力，版本门
+    // 传放行件，免得磁力 .sql 被女优库的门误拒。
+    final result = await (importer ?? ActressSqlImporter()).importFile(
+      sqlPath: sourcePath,
+      dbPath: stagingPath,
+      closeDatabase: () async {},
+      onProgress: onProgress ?? (_) {},
+      isCancelled: isCancelled,
+    );
+    if (!result.ok) {
+      return MagnetStagingOutcome(error: result.error ?? '文件校验没通过');
+    }
+    return MagnetStagingOutcome(stagingPath: stagingPath);
+  }
+  if (lower.endsWith('.db')) {
+    final validation = await (dbValidator ?? validateActressDbFile)(
+      sourcePath,
+    );
+    if (!validation.ok) {
+      return MagnetStagingOutcome(error: validation.error ?? '文件校验没通过');
+    }
+    try {
+      final stagingFile = File(stagingPath);
+      await stagingFile.parent.create(recursive: true);
+      if (await stagingFile.exists()) await stagingFile.delete();
+      await File(sourcePath).copy(stagingPath);
+    } catch (e) {
+      return MagnetStagingOutcome(error: '临时库落盘失败：$e');
+    }
+    return MagnetStagingOutcome(stagingPath: stagingPath);
+  }
+  return const MagnetStagingOutcome(error: '只认 .db、.sql 或 .sql.gz 文件');
+}
+
+/// staging 文件与目标库同目录时的缺省名（与魔蚁同名口径）。
+String magnetStagingPathFor(String targetDbPath) =>
+    path.join(path.dirname(targetDbPath), '.magnet-staging.db');

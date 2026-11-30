@@ -4,10 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../cloud_drive/cloud_115_offline.dart';
+import 'actress_adapter_repository.dart' show Pan115Gateway;
 import 'actress_crosssite_probe.dart';
-import '../magnet_engine_fallback.dart';
-import '../magnet_engine_service.dart';
 import 'actress_database.dart';
 import 'actress_film_library.dart';
 import 'actress_magnet_library.dart';
@@ -529,40 +527,19 @@ Future<List<String>> localMagnetUrlsForCode(
   }
 }
 
-/// 磁力引擎是否已装且开启（P2P 线路出不出现的判定，与片
-/// 库详情页同一把尺）。
-Future<bool> magnetEngineReady() async {
-  try {
-    final store = MagnetEngineStore();
-    final version = await store.installedVersion();
-    return version != null && await store.isEnabled();
-  } catch (_) {
-    return false;
-  }
-}
+/// 【整搬裁决 #8：P2P 不搬】火蚁版磁力点播有 P2P 直连第一
+/// 路（MagnetP2pCoordinator + magnet_engine_* 宿主件）；凡人
+/// 2026-11-27 已取消 P2P 引擎，故启动器只剩 115 离线链一路：
+/// 网关在就走 MagnetOfflinePlayFlow，网关不在回中文失败，
+/// 不留引擎假入口。原 magnetEngineReady /
+/// productionMagnetClient 两件随引擎一并摘除。
 
-/// 生产用引擎客户端来源：服务层拉起回环引擎，起不来回
-/// null（协调器据此自动切 115）。
-Future<MagnetEngineClient?> productionMagnetClient() async {
-  final service = MagnetEngineService();
-  final endpoint = await service.ensureRunning();
-  return endpoint == null ? null : service.clientFor(endpoint);
-}
+enum MagnetLineOutcomeKind { drive, failed }
 
-enum MagnetLineOutcomeKind { p2p, drive, failed }
-
-/// 磁力点播一次的结论：P2P 直达（带回环地址）／落到 115
-/// 离线链（带原链结论）／两路都不通（带中文原因）。
+/// 磁力点播一次的结论：落到 115 离线链（带原链结论）／
+/// 不通（带中文原因）。
 class MagnetLineOutcome {
-  const MagnetLineOutcome._(
-    this.kind, {
-    this.p2pUrl = '',
-    this.driveOutcome,
-    this.message = '',
-  });
-
-  factory MagnetLineOutcome.p2p(String url) =>
-      MagnetLineOutcome._(MagnetLineOutcomeKind.p2p, p2pUrl: url);
+  const MagnetLineOutcome._(this.kind, {this.driveOutcome, this.message = ''});
 
   factory MagnetLineOutcome.drive(
     MagnetPlayOutcome outcome, {
@@ -577,37 +554,19 @@ class MagnetLineOutcome {
       MagnetLineOutcome._(MagnetLineOutcomeKind.failed, message: message);
 
   final MagnetLineOutcomeKind kind;
-  final String p2pUrl;
   final MagnetPlayOutcome? driveOutcome;
 
-  /// P2P 切 115 的说明或失败原因（中文，给用户看）。
+  /// 失败原因（中文，给用户看）。
   final String message;
 }
 
-/// 磁力点播启动器（详情页磁力行点播的唯一入口）：引擎可用
-/// 先走 P2P 直连边下边播，协调器内部按兜底条件自动切 115
-/// 离线链；引擎不可用直接走 115 离线链；两路都没有回中文
-/// 失败原因，不许默默失败。
+/// 磁力点播启动器（详情页磁力行点播的唯一入口）：只走 115
+/// 离线链（凡人口径，见文件头裁决 #8 注记）；网关没接上回
+/// 中文失败原因，不许默默失败。
 class MagnetLineLauncher {
-  MagnetLineLauncher({
-    required this.engineReady,
-    required this.clientProvider,
-    required this.gateway,
-    this.thresholds = const MagnetP2pThresholds(),
-    Future<void> Function(Duration)? delay,
-  }) : _delay = delay;
+  MagnetLineLauncher({required this.gateway});
 
-  final Future<bool> Function() engineReady;
-  final MagnetEngineClientProvider clientProvider;
   final Pan115Gateway? gateway;
-  final MagnetP2pThresholds thresholds;
-  final Future<void> Function(Duration)? _delay;
-
-  MagnetP2pCoordinator? _coordinator;
-
-  /// 本次点播的协调器（页面销毁时停引擎任务用，口径同片库
-  /// 详情页）。
-  MagnetP2pCoordinator? get activeCoordinator => _coordinator;
 
   Future<MagnetLineOutcome> play({
     required String code,
@@ -621,43 +580,12 @@ class MagnetLineLauncher {
     if (magnets.isEmpty) {
       return MagnetLineOutcome.failed('这部作品没有磁力链接');
     }
-    var ready = false;
-    try {
-      ready = await engineReady();
-    } catch (_) {
-      ready = false;
-    }
-    if (ready) {
-      final coordinator = MagnetP2pCoordinator(
-        clientProvider: clientProvider,
-        fallback115: gateway == null
-            ? null
-            : () => MagnetOfflinePlayFlow(
-                gateway!,
-              ).play(code: code, magnetUrls: magnets),
-        thresholds: thresholds,
-        delay: _delay,
-      );
-      _coordinator = coordinator;
-      final result = await coordinator.play(
-        magnet: magnets.first,
-        onUpdate: (update) => onStatus?.call(update.message),
-      );
-      if (result.isP2p) return MagnetLineOutcome.p2p(result.p2pUrl!);
-      if (result.isDrive) {
-        return MagnetLineOutcome.drive(
-          result.driveOutcome!,
-          note: result.switchNote,
-        );
-      }
-      return MagnetLineOutcome.failed(result.failureMessage);
-    }
     if (gateway != null) {
       final outcome = await MagnetOfflinePlayFlow(
         gateway!,
       ).play(code: code, magnetUrls: magnets);
       return MagnetLineOutcome.drive(outcome);
     }
-    return MagnetLineOutcome.failed('磁力引擎没有装，115 网盘也没接上，这部片暂时播不了');
+    return MagnetLineOutcome.failed('115 网盘还没接上，这部片暂时播不了');
   }
 }

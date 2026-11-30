@@ -11,8 +11,8 @@
 // - 播放链接判死 → 按番号走现行跨站索引链（与演员库详情
 //   页同一套：kActressLineSources 并发搜＋测速）取现行链
 //   接替换续播；无番号/站点也没有 → 中文说明，不假播。
-// - 磁力集走磁力批的 MagnetLineLauncher（引擎 P2P 优先、
-//   115 离线兜底），与片库磁力同一入口。
+// - 磁力集走磁力批的 MagnetLineLauncher（凡人口径只走 115
+//   离线链，裁决 #8：P2P 不搬），与片库磁力同一入口。
 // - 补全全程后台跑、不挡播放；全链失败时页面只缺信息、
 //   不报错，播放照常。
 // - 简介：现行站点补全链（JavDB 接口模型/CodeMeta）没有简
@@ -699,8 +699,6 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
       final launcher =
           widget.magnetLauncher ??
           MagnetLineLauncher(
-            engineReady: magnetEngineReady,
-            clientProvider: productionMagnetClient,
             gateway: actressPan115GatewayOf(widget.repository),
           );
       final outcome = await launcher.play(
@@ -712,13 +710,6 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
       );
       if (!mounted) return;
       switch (outcome.kind) {
-        case MagnetLineOutcomeKind.p2p:
-          _dispatchPlay(
-            _episodesDetail([
-              MountedPlayEpisode(name: '正片', url: outcome.p2pUrl),
-            ]),
-            0,
-          );
         case MagnetLineOutcomeKind.drive:
           final drive = outcome.driveOutcome;
           if (drive == null) {

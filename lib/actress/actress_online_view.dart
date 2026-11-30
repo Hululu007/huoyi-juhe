@@ -2,10 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../app_page_route.dart';
 import 'actress_adapter_repository.dart';
-import '../detail_screen.dart';
 import 'actress_adapter_store.dart';
+import 'actress_library_db.dart';
+import 'actress_work_detail_page.dart';
 import 'actress_av_style.dart';
 import 'actress_online_detail.dart';
 import 'actress_online_parse.dart';
@@ -179,43 +179,25 @@ class ActressOnlineSourceViewState extends State<ActressOnlineSourceView> {
   }
 
   Future<void> _playCard(OnlineVideoCard card) async {
-    if (_busyUrl != null) return;
-    setState(() => _busyUrl = card.pageUrl);
-    try {
-      final play = await widget.source.resolvePlay(card, fetch: _fetch);
-      if (!mounted) return;
-      // 2026-11-26 用户令：点卡进作品详情页（照 AvPlay 详情页
-      // 补演员/剧照/信息卡）。详情构造与详情页在线线路区、女
-      // 优页竞速共用一份（actressOnlinePlayDetail）：剧照只
-      // 用详情页自带的、信息行只带真字段；播放走详情页海报/
-      // 选集（direct 集 + 播放头透传）。源站未注册、仓库详
-      // 情会抛错，靠 DetailScreen 对 initialDetail 的兜底落
-      // 到这份候选详情上。
-      final built = actressOnlinePlayDetail(
-        source: widget.source,
-        card: card,
-        play: play,
-      );
-      await Navigator.of(context).push(
-        appPageRoute<void>(
-          settings: const RouteSettings(name: 'detail'),
-          builder: (_) => DetailScreen(
-            drama: built.drama,
-            repository: widget.repository,
-            store: widget.store,
-            pan115Gateway: actressPan115GatewayOf(widget.repository),
-            initialDetail: built.detail,
-          ),
+    // 2026-11-26 用户令：点卡进作品详情页（照 AvPlay 详情页
+    // 补演员/剧照/信息卡）。【整搬批切片 3 落点改接】原火蚁版
+    // 先在本视图现取流、组装候选详情后落其宿主 DetailScreen；
+    // 凡人不搬宿主页（裁决 #1/#19），改落凡人作品详情页的
+    // 在线入口：取流/竞速/补全都在页内完成，进页自动起播
+    // （裁决 #13），全灭时页内给中文原因——本视图不再预取流，
+    // actressOnlinePlayDetail 仍供详情页在线线路区等入口共用。
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: 'detail'),
+        builder: (_) => ActressWorkDetailPage.online(
+          source: widget.source,
+          card: card,
+          fallback: ActressLibraryDbFallback.shared,
+          repository: widget.repository,
+          onlineFetch: _fetch,
         ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(actressOnlineHumanError(e))));
-    } finally {
-      if (mounted) setState(() => _busyUrl = null);
-    }
+      ),
+    );
   }
 
   @override

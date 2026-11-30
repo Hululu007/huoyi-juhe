@@ -2,6 +2,13 @@ import 'dart:convert';
 
 import 'actress_adapter_http.dart';
 import 'actress_adapter_repository.dart';
+import 'actress_av18_source.dart';
+import 'actress_models.dart'
+    show
+        actressCanonicalCode,
+        actressCodeAlnumKey,
+        avCodeKeysOverlap,
+        avCodesMatch;
 import 'actress_online_parse.dart';
 
 /// 演员库在线源（123AV / PH）的取数服务：Dart 直连站点页面，
@@ -106,8 +113,8 @@ abstract class ActressOnlineSource {
     'Referer': '$site/',
   };
 
-  OnlineTabOption _pick(List<OnlineTabOption> tabs, String id) => tabs
-      .firstWhere((row) => row.id == id, orElse: () => tabs.first);
+  OnlineTabOption _pick(List<OnlineTabOption> tabs, String id) =>
+      actressPickTab(tabs, id);
 
   /// 取一页卡片。[query] 非空时走搜索（页签不参与拼址，与站方
   /// 搜索口径一致）。取不到/解析为空回空列表，失败抛 AppFailure。
@@ -127,6 +134,15 @@ abstract class ActressOnlineSource {
     OnlineVideoCard card, {
     required ActressOnlineFetch fetch,
   });
+
+  /// 只拉详情页信息（剧照/演员/字段回填用，不取流）：作品
+  /// 详情页开页后台调用；拉不到回 null，不抛。缺省实现回
+  /// null（凡人基点符号恢复，2026-11-30 整搬批切片 3 graft：
+  /// PH / 123AV 有各自覆写，AV01 / Jable / 18AV 走缺省）。
+  Future<OnlineDetailInfo?> fetchInfo(
+    OnlineVideoCard card, {
+    required ActressOnlineFetch fetch,
+  }) async => null;
 }
 
 /// PH（cn.pornhub.com）：一级排序 + 二级分类，详情页 flashvars
@@ -206,6 +222,16 @@ class PhActressSource extends ActressOnlineSource {
       },
       detail: detail,
     );
+  }
+
+  @override
+  Future<OnlineDetailInfo?> fetchInfo(
+    OnlineVideoCard card, {
+    required ActressOnlineFetch fetch,
+  }) async {
+    final html = await fetch(card.pageUrl, pageHeaders);
+    if (html.isEmpty) return null;
+    return parsePhDetail(html);
   }
 }
 
@@ -299,6 +325,16 @@ class Av123ActressSource extends ActressOnlineSource {
       },
       detail: detail,
     );
+  }
+
+  @override
+  Future<OnlineDetailInfo?> fetchInfo(
+    OnlineVideoCard card, {
+    required ActressOnlineFetch fetch,
+  }) async {
+    final html = await fetch(card.pageUrl, pageHeaders);
+    if (html.isEmpty) return null;
+    return parseAv123Detail(html);
   }
 }
 
@@ -552,6 +588,9 @@ const kActressLineSources = <ActressOnlineSource>[
   PhActressSource(),
   Av01ActressSource(),
   JableActressSource(),
+  // 凡人独有源 18AV（与 MJV 同系统）保留并入线路全集
+  // （整搬对账 #9）；MJV 走 py 线路，不在此表。
+  Av18ActressSource(),
 ];
 
 /// 按 id 取在线源；取不到回 null（'' 是女优库本体，不是在线源）。
@@ -560,4 +599,113 @@ ActressOnlineSource? actressOnlineSourceById(String id) {
     if (source.id == id) return source;
   }
   return null;
+}
+
+/// 按 id 选页签，选不到回第一项（各源 fetchCards 共用）。
+/// （凡人基点符号恢复，2026-11-30 整搬批切片 3 graft。）
+OnlineTabOption actressPickTab(List<OnlineTabOption> tabs, String id) =>
+    tabs.firstWhere((row) => row.id == id, orElse: () => tabs.first);
+
+/// 从一段文本里提取 JAV 番号（详情页补全链的钥匙）：
+/// FC2 系优先，其次「字母+分隔+数字」，再「渠道前缀连写」，
+/// 最后「字母数字连写」整词。提取不到回 null（不硬凑，年份/
+/// 时长这类数字不算）。返回值一律过 [actressCanonicalCode]
+/// 定形为规范形（大写、单连字符、渠道序号前缀已剥）。
+/// （凡人基点符号恢复，2026-11-30 整搬批切片 3 graft。）
+String? actressExtractCode(String text) {
+  if (text.trim().isEmpty) return null;
+  final fc2 = RegExp(
+    r'FC2(?:[- ]?PPV)?[- ]?\d{5,7}',
+    caseSensitive: false,
+  ).firstMatch(text);
+  if (fc2 != null) return actressCanonicalCode(fc2.group(0)!);
+  final separated = RegExp(
+    r'[A-Za-z]{2,8}[- ]\d{2,7}(?![\d])',
+  ).firstMatch(text);
+  if (separated != null) {
+    return actressCanonicalCode(separated.group(0)!);
+  }
+  final prefixedJoined = RegExp(
+    r'(?:^|[^A-Za-z0-9])(0\d{2}[A-Za-z]{2,8}\d{2,7})(?![A-Za-z0-9])',
+  ).firstMatch(text);
+  if (prefixedJoined != null) {
+    return actressCanonicalCode(prefixedJoined.group(1)!);
+  }
+  final joined = RegExp(
+    r'(?:^|[^A-Za-z0-9])([A-Za-z]{2,8}\d{2,7})(?![A-Za-z0-9])',
+  ).firstMatch(text);
+  if (joined != null) return actressCanonicalCode(joined.group(1)!);
+  return null;
+}
+
+/// 一张在线卡的番号（全源统一提取，2026-11-27）：提取顺序：
+/// 源自有坐标（123AV 地址、18AV 地址尾段 slug）→ 卡 id 的
+/// 尾段（py 桥卡 id 形如 ctype#num#slug 或番号本身）→ 标题
+/// 扫描。（凡人基点符号恢复，2026-11-30 整搬批切片 3 graft；
+/// PH 源 id 兼容搬运后的 'ph' 与基点的 'pornhub' 两形。）
+String actressOnlineCardCode(
+  ActressOnlineSource source,
+  OnlineVideoCard card,
+) {
+  if (source.id == '123av') return av123CodeOf(card.pageUrl);
+  if (source.id == 'av18') {
+    final slug = card.pageUrl.split('/').last.replaceAll('.html', '');
+    if (slug.isNotEmpty) return slug.toUpperCase();
+    return '';
+  }
+  if (source.id == 'pornhub' || source.id == 'ph') {
+    // PH 没有番号体系、详情地址是 viewkey（字母数字串会被
+    // 连写式误判），只认标题里明写的番号。
+    return actressExtractCode(card.title) ?? '';
+  }
+  final idTail = card.pageUrl
+      .split('#')
+      .last
+      .split('/')
+      .last
+      .replaceAll('.html', '');
+  final fromId =
+      actressExtractCode(idTail) ?? actressExtractCode(card.pageUrl);
+  if (fromId != null) return fromId;
+  return actressExtractCode(card.title) ?? '';
+}
+
+/// 番号字母数字键（规范形派生、保留前导零，见
+/// [actressCodeAlnumKey]）：123AV/PH 搜索命中判定用。
+/// 空番号不参与匹配（返回空串，调用方按未找到处理）。
+/// （凡人基点符号恢复，2026-11-30 整搬批切片 3 graft。）
+String actressCodeKey(String code) => actressCodeAlnumKey(code);
+
+/// 一张在线卡是否就是这部片：
+/// - 123AV：详情页地址里的番号与目标番号走等价键集合交集
+///   （[avCodesMatch]：渠道前缀、分隔符、数字尾零宽都收敛，
+///   001HMNF-071 与 HMNF-071 算同一部，近似番号不串片）；
+/// - PH：没有番号体系，标题里能提出番号时先走交集判定，
+///   提不出才回落「标题包含目标番号（归一化后）」的旧口径——
+///   对不上不算找到，不拿别的片充数（2026-11-26 用户令）。
+/// （凡人基点符号恢复，2026-11-30 整搬批切片 3 graft。）
+bool actressOnlineCardMatches({
+  required ActressOnlineSource source,
+  required OnlineVideoCard card,
+  required String code,
+}) {
+  final target = actressCodeKey(code);
+  if (target.isEmpty) return false;
+  if (source.id == '123av') {
+    return avCodesMatch(av123CodeOf(card.pageUrl), code);
+  }
+  if (source.id == 'av18') {
+    return av18CardMatches(card, code);
+  }
+  if (source.id == 'av01') {
+    // AV01：slug 命中番号（相等或带 '-' 后缀，Av01Parser
+    // 的 isAv01CandidateMatch 口径，火蚁版判定并入）。
+    return av01CandidateMatches(code, av01SlugOf(card.pageUrl));
+  }
+  if (source.id == 'jable') {
+    return avCodeKeysOverlap(jableSlugOf(card.pageUrl), code);
+  }
+  final fromTitle = actressExtractCode(card.title);
+  if (fromTitle != null) return avCodesMatch(fromTitle, code);
+  return actressCodeKey(card.title).contains(target);
 }

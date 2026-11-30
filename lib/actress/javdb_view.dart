@@ -9,11 +9,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../app_page_route.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_crosssite_probe.dart';
-import '../detail_screen.dart';
 import 'actress_adapter_store.dart';
+import 'actress_library_db.dart';
+import 'actress_work_detail_page.dart';
 import 'actress_adapter_models.dart';
 import 'actress_av_style.dart';
 import 'actress_avatar.dart';
@@ -28,11 +28,14 @@ import 'javdb_image.dart';
 
 export 'javdb_image.dart';
 
-/// 打开一部 JavDB 作品：信息先进 DetailScreen（番号在，跨站
-/// 探活 + 在线线路区自动按番号搜线路；本地库线路经详情页既
-/// 有补线链并入）——播放走既定番号竞速模型，本源不造播放
-/// 链。详情补充（演员/剧照/厂商）先尽力拉一次，拉不到不挡
-/// 开页。
+/// 打开一部 JavDB 作品：落凡人作品详情页（ActressWorkDetailPage
+/// 按番号入口）——页内自有 JavDB 补全链（演员/剧照/厂商按需
+/// 拉取）与番号竞速搜线，本地库线路经详情页既有补线链并入，
+/// 播放走既定番号竞速模型，本源不造播放链。
+/// 【整搬批切片 3 落点改接】原火蚁版落其宿主 DetailScreen 并
+/// 在开页前预拉一次详情补充；凡人不搬宿主页（裁决 #1/#19），
+/// 补全改由作品详情页自己的链完成，预拉段随之取消（store /
+/// client 两参保留签名兼容、已不再使用）。
 Future<void> openJavdbWork(
   BuildContext context, {
   required JavdbMovie movie,
@@ -40,65 +43,29 @@ Future<void> openJavdbWork(
   required LocalStore store,
   JavdbApiClient? client,
 }) async {
-  JavdbMovieExtra extra = const JavdbMovieExtra();
-  if (movie.id.isNotEmpty) {
-    try {
-      extra = await (client ?? JavdbApiClient())
-          .movieExtra(movie.id)
-          .timeout(const Duration(seconds: 6));
-    } catch (_) {
-      // 补充拉不到就只带列表信息开页，不挡。
-    }
-  }
-  if (!context.mounted) return;
-  // 海报：详情自带封面优先（列表卡可能只有小图/缺图），
-  // 没有再用列表卡的 poster。
-  final cover = extra.poster.isNotEmpty ? extra.poster : movie.poster;
-  final drama = Drama(
-    id: movie.number.isNotEmpty ? movie.number : movie.id,
-    source: 'javdb',
-    sourceId: movie.id,
-    title: movie.title.isNotEmpty ? movie.title : movie.number,
-    cover: cover,
-    onlineDate: movie.releaseDate,
-    tags: [if (movie.number.isNotEmpty) movie.number],
-  );
-  final detail = DramaDetail(
-    drama,
-    const [],
-    backdrop: cover,
-    // 剧照：v4 详情的预览图优先；详情没拉到时用列表信封
-    // 自带的 preview_images（免登录真数据，2026-11-27 实测
-    // latest 列表每条都带）——此前两路都没接，剧照区恒空。
-    stills: extra.stills.isNotEmpty ? extra.stills : movie.previewImages,
-    extraInfo: [
-      if (movie.releaseDate.isNotEmpty) ('发行日期', movie.releaseDate),
-      // 接口 duration 单位就是分钟，直接显示（旧实现误当
-      // 秒除以 60，正片只剩「3 分钟」）。
-      if (movie.durationMinutes > 0) ('长度', '${movie.durationMinutes} 分钟'),
-      ...extra.extraInfo,
-    ],
-  );
+  final code = movie.number.isNotEmpty ? movie.number : movie.id;
   await Navigator.of(context).push(
-    appPageRoute(
+    MaterialPageRoute(
       settings: const RouteSettings(name: 'detail'),
-      builder: (_) => DetailScreen(
-        drama: drama,
+      builder: (_) => ActressWorkDetailPage.byCode(
+        code: code,
+        title: movie.title.isNotEmpty ? movie.title : movie.number,
+        poster: movie.poster,
+        fallback: ActressLibraryDbFallback.shared,
         repository: repository,
-        store: store,
-        pan115Gateway: actressPan115GatewayOf(repository),
-        initialDetail: detail,
       ),
     ),
   );
 }
 
 /// 打开一部本地库作品（合并演员页里本地库卡的落点，2026-11-28
-/// 用户令）：点卡直接进这部作品的详情页（DetailScreen，与女优
-/// 详情页点卡同一落点），不许再跳回演员作品列表——演员页只
-/// 是陈列，作品卡就该开作品。库里有现成线路时照女优详情页
-/// 口径带第一条线路进页即播；取不到线路时带番号进页，详情
-/// 页自己的本地库反查＋在线线路区会按番号把线路补上。
+/// 用户令）：点卡直接进这部作品的详情页（凡人作品详情页，与
+/// 女优详情页点卡同一落点），不许再跳回演员作品列表——演员
+/// 页只是陈列，作品卡就该开作品。库里有现成线路时按 vodId
+/// 进本地入口（页内进页自动起播，裁决 #13）；取不到线路时
+/// 带番号进页，详情页自己的本地库反查＋在线搜线会按番号把
+/// 线路补上。【整搬批切片 3 落点改接：原火蚁版落其宿主
+/// DetailScreen，凡人不搬宿主页（裁决 #1/#19）。】
 Future<void> openLocalActressWork(
   BuildContext context, {
   required ActressWork work,
@@ -106,13 +73,13 @@ Future<void> openLocalActressWork(
   required AppRepository repository,
   required LocalStore store,
 }) async {
-  DramaDetail? firstDetail;
+  String? playableVodId;
   final service = FilmLibraryService(database: database);
   try {
     final entries = await service.entriesForCodes([work.codeKey]);
     for (final row in jsonEntriesForWorkCode(entries, work.codeKey)) {
       if (row.playable) {
-        firstDetail = row.toDramaDetail();
+        playableVodId = row.vodId;
         break;
       }
     }
@@ -122,42 +89,28 @@ Future<void> openLocalActressWork(
     await service.close();
   }
   if (!context.mounted) return;
-  if (firstDetail != null) {
+  if (playableVodId != null && playableVodId.isNotEmpty) {
     await Navigator.of(context).push(
-      appPageRoute(
+      MaterialPageRoute(
         settings: const RouteSettings(name: 'detail'),
-        builder: (_) => DetailScreen(
-          drama: firstDetail!.drama,
+        builder: (_) => ActressWorkDetailPage.local(
+          vodId: playableVodId!,
+          fallback: ActressLibraryDbFallback.shared,
           repository: repository,
-          store: store,
-          pan115Gateway: actressPan115GatewayOf(repository),
-          autoPlayOnOpen: true,
-          autoPlayEpisodeIndex: 0,
-          initialDetail: firstDetail,
         ),
       ),
     );
     return;
   }
-  final drama = Drama(
-    id: work.codeDisplay.isNotEmpty ? work.codeDisplay : work.codeKey,
-    source: 'javdb',
-    sourceId: '',
-    title: work.displayTitle,
-    cover: work.coverUrl,
-    onlineDate: work.date,
-    tags: [if (work.codeKey.isNotEmpty) work.codeKey],
-  );
-  final detail = DramaDetail(drama, const [], backdrop: work.coverUrl);
   await Navigator.of(context).push(
-    appPageRoute(
+    MaterialPageRoute(
       settings: const RouteSettings(name: 'detail'),
-      builder: (_) => DetailScreen(
-        drama: drama,
+      builder: (_) => ActressWorkDetailPage.byCode(
+        code: work.codeDisplay.isNotEmpty ? work.codeDisplay : work.codeKey,
+        title: work.displayTitle,
+        poster: work.coverUrl,
+        fallback: ActressLibraryDbFallback.shared,
         repository: repository,
-        store: store,
-        pan115Gateway: actressPan115GatewayOf(repository),
-        initialDetail: detail,
       ),
     ),
   );

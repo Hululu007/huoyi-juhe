@@ -1,4 +1,3 @@
-import '../cloud_drive/cloud_115_offline.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_crosssite_probe.dart';
 import 'actress_adapter_models.dart';
@@ -7,13 +6,13 @@ import 'actress_online_parse.dart';
 import 'actress_online_sources.dart';
 import 'javdb_api.dart';
 
-/// 演员库各入口共用：从仓库取 115 网关（只有生产仓库
-/// NativeRepository 有；测试假仓库回 null，115 区/竞速 115
-/// 路不出现，其余行为不变）。
+/// 演员库各入口共用：从仓库取 115 网关（生产仓库
+/// XiuxianAppRepository 有真实现；适配层抽象缺省回 null，
+/// 测试假仓库不覆写即 null，115 区/竞速 115 路不出现，其余
+/// 行为不变）。【整搬批切片 3】原火蚁版按 NativeRepository
+/// 具体类判型，凡人无此宿主类，改走 AppRepository 抽象口。
 Pan115Gateway? actressPan115GatewayOf(AppRepository repository) =>
-    repository is NativeRepository
-    ? repository.actressPan115Gateway()
-    : null;
+    repository.actressPan115Gateway();
 
 /// 在线源一张卡 + 已取流结果 → 可直接进详情页/播放器的详情。
 /// 在线视图点卡、详情页在线线路区、女优详情页竞速三处共用同
@@ -65,40 +64,10 @@ Pan115Gateway? actressPan115GatewayOf(AppRepository repository) =>
   return (drama: drama, detail: detail);
 }
 
-/// 番号归一化（去分隔符、大写）：123AV/PH 搜索命中判定用。
-/// 空番号不参与匹配（返回空串，调用方按未找到处理）。
-String actressCodeKey(String code) =>
-    code.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
-
-/// 一张在线卡是否就是这部片：
-/// - 123AV：详情页地址里的番号与目标番号归一化后相等；
-/// - PH：没有番号体系，只认标题里带目标番号（归一化后包含），
-///   对不上不算找到——不拿别的片充数（2026-11-26 用户令）。
-bool actressOnlineCardMatches({
-  required ActressOnlineSource source,
-  required OnlineVideoCard card,
-  required String code,
-}) {
-  if (canonicalAvCodeKey(code).isEmpty) return false;
-  if (source.id == 'av123') {
-    // 序号前缀兼容（2026-11-29）：相等判定改等价键集合交集，
-    // 带前缀/正番号两种写法互认（jable 同）。
-    return avCodeKeysOverlap(av123CodeOf(card.pageUrl), code);
-  }
-  if (source.id == 'av01') {
-    // AV01：slug 命中番号（相等或带 '-' 后缀，Av01Parser
-    // 的 isAv01CandidateMatch 口径）。
-    return av01CandidateMatches(code, av01SlugOf(card.pageUrl));
-  }
-  if (source.id == 'jable') {
-    return avCodeKeysOverlap(jableSlugOf(card.pageUrl), code);
-  }
-  // PH 等无番号体系：标题里提出番号与目标等价即认；提不出时
-  // 回落旧包含判定。
-  final hitCode = extractAvId(title: card.title);
-  if (hitCode != null) return avCodeKeysOverlap(hitCode, code);
-  return actressCodeKey(card.title).contains(actressCodeKey(code));
-}
+/// 【整搬批切片 3 去重】actressCodeKey / actressOnlineCardMatches
+/// 的唯一定义在 actress_online_sources.dart（凡人基点符号恢复
+/// 处）：火蚁版的 av01/jable 分支判定已并入那份实现，本文件
+/// 不再各留一份，避免双定义歧义。
 
 /// 剧照补图（2026-11-26）：详情自带剧照为空时，按番号去
 /// JavDB 接口补预览图——本地库没有剧照数据、在线解析也拿

@@ -1,9 +1,14 @@
 import 'actress_adapter_repository.dart';
 import 'actress_crosssite_probe.dart';
+
+// 凡人基点 py 桥（ActressPyBridge 与 MissAV/潮流页签源）整搬
+// 后拆居 actress_py_bridge.dart，此处转发保持消费方导入不变。
+export 'actress_py_bridge.dart';
 import 'actress_adapter_models.dart';
 import '../services/py_bridge.dart';
 import 'actress_models.dart';
 import 'actress_online_detail.dart';
+import 'actress_online_sources.dart' show actressCodeKey;
 
 /// py 复用在线源（2026-11-26 六源扩线口径修正）：AVDB、
 /// JavMenu、MemoJav、MissAV 四源在组装树里已有现成 py 站

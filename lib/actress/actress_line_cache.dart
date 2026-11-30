@@ -60,12 +60,21 @@ class CachedLineEpisode {
 }
 
 /// 缓存里的一条线路：一个来源在一部作品上的一整份候选详情。
+///
+/// 【两形合并，2026-11-30 整搬批切片 3】凡人基点形（单地址
+/// [url]＋[headers]，详情页搜线池落盘）与火蚁形（整份候选
+/// 详情 [dramaId]＋[episodes]）并存于同一个类、同一个缓存
+/// 文件：两形的字段都落盘、都可读回；一条线路至少要有一形
+/// 有内容（url 非空或 episodes 非空）才算有效。凡人存量缓存
+/// （只有 url/headers 的老条目）照常读回，不迁移不丢弃。
 class CachedActressLine {
   const CachedActressLine({
     required this.sourceId,
     required this.sourceLabel,
-    required this.dramaId,
-    required this.episodes,
+    this.url = '',
+    this.headers = const {},
+    this.dramaId = '',
+    this.episodes = const [],
     required this.savedAtMs,
     required this.lastSuccessAtMs,
     this.probeMs = 0,
@@ -76,6 +85,12 @@ class CachedActressLine {
 
   /// 来源展示名（存时按当时的站点表解析，读时直接展示）。
   final String sourceLabel;
+
+  /// 播放地址（凡人形：ActressPlayTarget.url，单地址直存）。
+  final String url;
+
+  /// 播放请求头（凡人形：ActressPlayTarget.headers）。
+  final Map<String, String> headers;
 
   /// 候选详情的剧目 id（重建详情时原样带回，观看记录键不漂）。
   final String dramaId;
@@ -98,6 +113,8 @@ class CachedActressLine {
   Map<String, dynamic> toJson() => {
     'sourceId': sourceId,
     'sourceLabel': sourceLabel,
+    'url': url,
+    'headers': headers,
     'dramaId': dramaId,
     'savedAtMs': savedAtMs,
     'lastSuccessAtMs': lastSuccessAtMs,
@@ -109,6 +126,13 @@ class CachedActressLine {
       CachedActressLine(
         sourceId: json['sourceId'] as String? ?? '',
         sourceLabel: json['sourceLabel'] as String? ?? '',
+        url: json['url'] as String? ?? '',
+        headers: json['headers'] is Map
+            ? {
+                for (final entry in (json['headers'] as Map).entries)
+                  entry.key.toString(): entry.value.toString(),
+              }
+            : const {},
         dramaId: json['dramaId'] as String? ?? '',
         savedAtMs: json['savedAtMs'] as int? ?? 0,
         lastSuccessAtMs: json['lastSuccessAtMs'] as int? ?? 0,
@@ -265,7 +289,9 @@ class ActressLineCache {
             for (final row in rows)
               if (row is Map)
                 CachedActressLine.fromJson(Map<String, dynamic>.from(row)),
-          ]..removeWhere((line) => line.episodes.isEmpty);
+          ]..removeWhere(
+            (line) => line.episodes.isEmpty && line.url.trim().isEmpty,
+          );
           if (works[key]!.isEmpty) works.remove(key);
         }
       }
@@ -342,7 +368,9 @@ class ActressLineCache {
     required bool success,
   }) async {
     final key = canonicalAvCodeKey(code);
-    if (key.isEmpty || line.episodes.isEmpty) return;
+    if (key.isEmpty || (line.episodes.isEmpty && line.url.trim().isEmpty)) {
+      return;
+    }
     await _serialized(() async {
       try {
         final data = _decode(await _read());
@@ -355,6 +383,11 @@ class ActressLineCache {
         final merged = CachedActressLine(
           sourceId: line.sourceId,
           sourceLabel: line.sourceLabel,
+          // 两形都带回：新线没给的那形保留旧值，不互相冲掉。
+          url: line.url.isNotEmpty ? line.url : (old?.url ?? ''),
+          headers: line.headers.isNotEmpty
+              ? line.headers
+              : (old?.headers ?? const {}),
           dramaId: line.dramaId,
           episodes: line.episodes,
           savedAtMs:

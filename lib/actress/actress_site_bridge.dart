@@ -209,6 +209,7 @@ class ActressBridgedSiteSource extends ActressOnlineSource {
     required String query,
     required int page,
     required ActressOnlineFetch fetch,
+    ActressOnlinePostJsonFetch? postJsonFetch,
   }) => bridge.browseCards(
     siteId: station.stationId,
     category: actressPickTab(primaryTabs, primaryId).value,

@@ -110,27 +110,54 @@ class PyBridge {
     }
   }
 
+  /// 单步调用默认硬顶：一次蜘蛛调用超过此时长按超时论、
+  /// dispose 掉蜘蛛实例。默认 70 秒是全树既有口径；个别实测
+  /// 就是慢的调用方（py 线路探活的慢源：javmenu/memojav 单次
+  /// searchContent 实测 91–124 秒）经 [callRaw] 的 stepTimeout
+  /// 参数或 [withStepTimeout] 区作用域显式放长，只影响自己
+  /// 那条链。（2026-11-30 整搬批切片 3 补齐，与火蚁同口径。）
+  static const stepTimeout = Duration(seconds: 70);
+
+  /// [withStepTimeout] 的区键：值只在该区内的异步链上可见，
+  /// 并发探活各走各的区、互不污染。
+  static const Symbol stepTimeoutZoneKey = #fanrenPyBridgeStepTimeout;
+
+  /// 在 [body] 的异步链内把桥单步时限放长到 [timeout]：
+  /// 链内所有未显式传 stepTimeout 的 [callRaw] 都按这个值
+  /// 封顶，链外（含并发的其他链）一律仍是默认 [stepTimeout]。
+  static Future<T> withStepTimeout<T>(
+    Duration timeout,
+    Future<T> Function() body,
+  ) => runZoned(body, zoneValues: {stepTimeoutZoneKey: timeout});
+
   static Future<Map<String, dynamic>> call(
     String path,
-    Map<String, dynamic> request,
-  ) async {
-    final data = await callRaw(path, request);
+    Map<String, dynamic> request, {
+    Duration? stepTimeout,
+  }) async {
+    final data = await callRaw(path, request, stepTimeout: stepTimeout);
     return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
   }
 
   static Future<dynamic> callRaw(
     String path,
-    Map<String, dynamic> request,
-  ) async {
+    Map<String, dynamic> request, {
+    Duration? stepTimeout,
+  }) async {
     await ensureReady();
     final action = request['action']?.toString() ?? '';
+    // 优先级：显式参数 > withStepTimeout 区值 > 默认硬顶。
+    final effectiveStepTimeout =
+        stepTimeout ??
+        Zone.current[stepTimeoutZoneKey] as Duration? ??
+        PyBridge.stepTimeout;
     try {
       final raw = await _channel
           .invokeMethod<String>('call', {
             'path': path,
             'request': jsonEncode(request),
           })
-          .timeout(const Duration(seconds: 70));
+          .timeout(effectiveStepTimeout);
       final decoded = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
       if (decoded['ok'] != true) {
         throw StateError(
@@ -141,7 +168,7 @@ class PyBridge {
     } on TimeoutException {
       unawaited(dispose(path));
       throw StateError(
-        'py 蜘蛛执行超时（70 秒，步骤=$path/$action）：蜘蛛可能在等上游响应，请重试或换集',
+        'py 蜘蛛执行超时（${effectiveStepTimeout.inSeconds} 秒，步骤=$path/$action）：蜘蛛可能在等上游响应，请重试或换集',
       );
     } on PlatformException catch (error) {
       throw StateError(

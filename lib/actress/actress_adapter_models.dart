@@ -197,16 +197,62 @@ class DramaDetail {
 
 /// 详情标签（女优库只透传，不解析）。
 class DetailTag {
-  const DetailTag(this.name, {this.id = ''});
-  final String name;
+  const DetailTag({required this.id, required this.name});
   final String id;
+  final String name;
+  factory DetailTag.fromJson(Object? value) {
+    if (value is Map) {
+      final map = Map<String, dynamic>.from(value);
+      final name = map['name'] as String? ?? '';
+      return DetailTag(id: map['id'] as String? ?? name, name: name);
+    }
+    final name = value?.toString() ?? '';
+    return DetailTag(id: name, name: name);
+  }
 }
 
 /// 磁力链接（女优库只透传，不解析、不播放）。
+/// 【整搬批切片 3】形状对齐火蚁 MagnetLink（name/url/
+/// sizeLabel/quality/date/tags），搬运件（javdb_api 等）按
+/// 此构造；凡人旧消费口径的 title 以别名 getter 保留（=name）。
 class MagnetLink {
-  const MagnetLink(this.url, {this.title = ''});
+  const MagnetLink({
+    required this.name,
+    required this.url,
+    this.sizeLabel = '',
+    this.quality = '',
+    this.date = '',
+    this.tags = const [],
+  });
+  final String name;
   final String url;
-  final String title;
+  final String sizeLabel;
+  final String quality;
+  final String date;
+  final List<String> tags;
+
+  /// 凡人旧口径别名：标题即 name。
+  String get title => name;
+
+  factory MagnetLink.fromJson(Map<String, dynamic> json) => MagnetLink(
+    name: json['name'] as String? ?? '',
+    url: json['url'] as String? ?? '',
+    sizeLabel: json['sizeLabel'] as String? ?? '',
+    quality: json['quality'] as String? ?? '',
+    date: json['date'] as String? ?? '',
+    tags: [
+      for (final row in json['tags'] as List? ?? const [])
+        if (row != null && row.toString().isNotEmpty) row.toString(),
+    ],
+  );
+
+  String get metaLabel => [
+    if (sizeLabel.isNotEmpty) sizeLabel,
+    if (quality.isNotEmpty) quality,
+    for (final tag in tags) tag,
+    if (date.length == 8)
+      '${date.substring(0, 4)}-${date.substring(4, 6)}-${date.substring(6, 8)}',
+  ].join(' · ');
 }
 
 /// 取流结果：直链 + 播放头。needsParse=true 表示解析型计划（壳解析/
