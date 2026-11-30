@@ -10,7 +10,7 @@ import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../pages/listen_mode_page.dart';
 import '../pages/pics_viewer_page.dart';
-import '../pages/player_page.dart';
+import '../pages/kernel_player_page.dart';
 import '../pages/reader_page.dart';
 import '../pages/search_page.dart';
 import '../pages/series_detail_page.dart';
@@ -636,7 +636,7 @@ Future<void> openDramaSitePlayback(
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
-          builder: (_) => PlayerPage(
+          builder: (_) => KernelPlayerPage(
             bookId: seriesId,
             sourceScopeId: siteId,
             kind: 'video',

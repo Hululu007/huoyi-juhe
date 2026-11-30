@@ -1,0 +1,176 @@
+import 'package:flutter/material.dart';
+
+import '../models/media_item.dart';
+import '../models/playlet_comment.dart';
+import '../models/series_detail.dart';
+import '../services/cultivation.dart';
+import '../services/drama_download_store.dart';
+import '../services/drama_downloader.dart';
+import '../services/library_store.dart';
+import '../services/native_player.dart';
+import '../services/playlet_interaction_posting.dart';
+import '../services/player_kernel.dart';
+import '../services/player_load_diagnostics.dart';
+import '../services/player_preferences.dart';
+import '../widgets/player/playlet_danmaku_loader.dart';
+import 'mpv_player_page.dart';
+import 'player_page.dart';
+
+/// 全屏播放页的内核门面（多内核批）：构造签名与 [PlayerPage]
+/// 逐项一致，全部既有入口改推本门面即可。生效内核为 EXO（默认、
+/// 非安卓、或用户没改过选择）时原样构建 [PlayerPage]，行为与
+/// 本批之前逐字相同；生效内核为 MPV 时构建 [MpvPlayerPage]，
+/// 只把核心观看契约的参数递过去（弹幕／热评／诊断等 EXO 页专属
+/// 注入留在 EXO 路径，能力差见本批报告）。
+///
+/// MPV 页内的「切回 EXO」经 [MpvPlayerPage.onFallbackToExo] 回到
+/// 本门面：以全量原始参数重建 [PlayerPage] 并替换当前路由，
+/// contentLoader 等注入一件不丢。
+class KernelPlayerPage extends StatelessWidget {
+  const KernelPlayerPage({
+    super.key,
+    required this.bookId,
+    this.kind = 'video',
+    required this.title,
+    this.cover = '',
+    required this.eps,
+    required this.startIndex,
+    this.startPosition,
+    this.contentLoader,
+    this.playerFactory,
+    this.historyStore,
+    this.loadDiagnostics,
+    this.sourceScopeId,
+    this.seriesLoader,
+    this.initialSeriesDetail,
+    this.danmakuFetcher,
+    this.hotCommentsLoader,
+    this.interactionPosting,
+    this.shortSeries = false,
+    this.cultivationCategory = CultivationCategory.video,
+    this.aiGenerated = false,
+    this.openFullScreen = false,
+    this.popOnFullscreenExit = false,
+    this.onAddToShelf,
+    this.downloader,
+    this.store,
+    this.forceExo = false,
+  });
+
+  final String bookId;
+  final String kind;
+  final String title;
+  final String cover;
+  final List<Chapter> eps;
+  final int startIndex;
+  final Duration? startPosition;
+  final Future<Map<String, dynamic>> Function(Chapter)? contentLoader;
+  final NativePlayer Function()? playerFactory;
+  final ReaderStore? historyStore;
+  final SeriesDetail? initialSeriesDetail;
+  final PlayerLoadDiagnostics? loadDiagnostics;
+  final String? sourceScopeId;
+  final Future<SeriesDetail> Function(String bookId)? seriesLoader;
+  final Future<PlayletCommentPage> Function(DanmakuFetchRequest request)?
+      danmakuFetcher;
+  final Future<PlayletCommentPage> Function(String seriesId, String vid)?
+      hotCommentsLoader;
+  final bool shortSeries;
+  final CultivationCategory cultivationCategory;
+  final bool aiGenerated;
+  final bool openFullScreen;
+  final bool popOnFullscreenExit;
+  final VoidCallback? onAddToShelf;
+  final DramaDownloader? downloader;
+  final DramaDownloadStore? store;
+  final PlayletInteractionPosting? interactionPosting;
+
+  /// 本次打开强制走 EXO（MPV 页切回时用）：不改用户保存的内核
+  /// 选择，只影响这一次路由。
+  final bool forceExo;
+
+  PlayerPage buildExoPage() {
+    return PlayerPage(
+      bookId: bookId,
+      kind: kind,
+      title: title,
+      cover: cover,
+      eps: eps,
+      startIndex: startIndex,
+      startPosition: startPosition,
+      contentLoader: contentLoader,
+      playerFactory: playerFactory,
+      historyStore: historyStore,
+      loadDiagnostics: loadDiagnostics,
+      sourceScopeId: sourceScopeId,
+      seriesLoader: seriesLoader,
+      initialSeriesDetail: initialSeriesDetail,
+      danmakuFetcher: danmakuFetcher,
+      hotCommentsLoader: hotCommentsLoader,
+      interactionPosting: interactionPosting,
+      shortSeries: shortSeries,
+      cultivationCategory: cultivationCategory,
+      aiGenerated: aiGenerated,
+      openFullScreen: openFullScreen,
+      popOnFullscreenExit: popOnFullscreenExit,
+      onAddToShelf: onAddToShelf,
+      downloader: downloader,
+      store: store,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kernel = forceExo
+        ? PlaybackKernel.exo
+        : effectivePlaybackKernel(PlayerPreferences.kernel.value);
+    if (kernel != PlaybackKernel.mpv) return buildExoPage();
+    return MpvPlayerPage(
+      bookId: bookId,
+      kind: kind,
+      title: title,
+      cover: cover,
+      eps: eps,
+      startIndex: startIndex,
+      startPosition: startPosition,
+      contentLoader: contentLoader,
+      historyStore: historyStore,
+      store: store,
+      shortSeries: shortSeries,
+      onFallbackToExo: (episodeIndex, position) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => KernelPlayerPage(
+              bookId: bookId,
+              kind: kind,
+              title: title,
+              cover: cover,
+              eps: eps,
+              startIndex: episodeIndex,
+              startPosition: position,
+              contentLoader: contentLoader,
+              playerFactory: playerFactory,
+              historyStore: historyStore,
+              loadDiagnostics: loadDiagnostics,
+              sourceScopeId: sourceScopeId,
+              seriesLoader: seriesLoader,
+              initialSeriesDetail: initialSeriesDetail,
+              danmakuFetcher: danmakuFetcher,
+              hotCommentsLoader: hotCommentsLoader,
+              interactionPosting: interactionPosting,
+              shortSeries: shortSeries,
+              cultivationCategory: cultivationCategory,
+              aiGenerated: aiGenerated,
+              openFullScreen: openFullScreen,
+              popOnFullscreenExit: popOnFullscreenExit,
+              onAddToShelf: onAddToShelf,
+              downloader: downloader,
+              store: store,
+              forceExo: true,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

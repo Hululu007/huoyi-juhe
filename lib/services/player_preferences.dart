@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'player_kernel.dart';
+
 class PlayerPreferences {
   static const _playbackRateKey = 'player_playback_rate';
   static const _autoAdvanceKey = 'player_auto_advance';
@@ -72,6 +74,43 @@ class PlayerPreferences {
     try {
       final preferences = await SharedPreferences.getInstance();
       await preferences.setBool(_pipAutoEnterKey, enabled);
+    } catch (_) {
+      // 忽略持久化失败
+    }
+  }
+
+  static const _kernelKey = 'player_kernel_id';
+
+  /// 播放器内核选择（多内核批，默认 EXO）：起播路由在关键路径上
+  /// 同步读内存值（与解码器偏好同理，不能 await 读盘）；只有
+  /// 全屏播放页按它分流，内嵌/直播/听书不读这个值。
+  static final ValueNotifier<PlaybackKernel> kernel =
+      ValueNotifier<PlaybackKernel>(PlaybackKernel.exo);
+  static bool _kernelLoaded = false;
+
+  static Future<void> loadKernel() async {
+    if (_kernelLoaded) return;
+    _kernelLoaded = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      kernel.value = PlaybackKernel.parse(preferences.getString(_kernelKey));
+    } catch (_) {
+      // 异常时退回默认 EXO
+    }
+  }
+
+  /// 重置测试状态，让下一次 [loadKernel] 重新读取。
+  @visibleForTesting
+  static void resetKernelForTest() {
+    _kernelLoaded = false;
+    kernel.value = PlaybackKernel.exo;
+  }
+
+  static Future<void> setKernel(PlaybackKernel value) async {
+    kernel.value = value;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(_kernelKey, value.id);
     } catch (_) {
       // 忽略持久化失败
     }

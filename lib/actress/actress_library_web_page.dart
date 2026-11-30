@@ -5,6 +5,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../models/media_item.dart' show Chapter;
 import '../pages/player_page.dart' show PlayerPage;
+import '../pages/kernel_player_page.dart' show KernelPlayerPage;
 import '../services/cultivation.dart' show CultivationCategory;
 import 'actress_adapter_repository.dart' show AppRepository;
 import 'actress_adapter_store.dart' show LocalStore;
@@ -133,7 +134,7 @@ class _ActressLibraryWebPageState extends State<ActressLibraryWebPage> {
         : '${request.title}-${episodes.first.url.hashCode}';
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => PlayerPage(
+        builder: (_) => KernelPlayerPage(
           bookId: 'actress-web:$bookKey',
           kind: 'video',
           title: request.title.isEmpty ? '女优库' : request.title,

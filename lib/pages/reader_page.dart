@@ -20,7 +20,7 @@ import '../services/player_history.dart';
 import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
-import 'player_page.dart';
+import 'kernel_player_page.dart';
 import '../services/api_client.dart';
 import '../services/app_theme.dart';
 import '../services/chapter_cache_store.dart';
