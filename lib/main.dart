@@ -31,7 +31,7 @@ import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
-import 'actress/actress_library_native_page.dart';
+import 'actress/actress_nvku_page.dart';
 import 'actress/actress_adapter_repository.dart';
 import 'actress/actress_adapter_store.dart';
 import 'actress/actress_mytv_bind.dart';
@@ -690,12 +690,12 @@ class _RootShellState extends State<RootShell>
     if (!CultivationService.instance.snapshot.unlockedActressLibrary) {
       return _actressLockedBody();
     }
-    // 入口口径（2026-11-26 15:13 用户改令）：演员库入口用照合并页
-    // 版式原生重做的演员库页（ActressLibraryNativePage，纯原生控件、
-    // 无网页壳）；旧原生页 ActressNvkuPage 留作新页管理弹层里的回退
-    // 通道，合并网页入口（ActressLibraryWebEntryPage）与桥、资源
-    // 全部留树休眠、不删，入口不再指向它。
-    return ActressLibraryNativePage(
+    // 入口口径（2026-11-30 整搬批定版）：演员库整模块以火蚁
+    // 版搬入，入口改指火蚁版主页 ActressNvkuPage（首页作品
+    // 流/女优名单/游戏收藏三页签）；凡人旧原生页
+    // （actress_library_native_page）与合并网页入口/桥/资源
+    // 随整搬退役删除（裁决见整搬报告）。
+    return ActressNvkuPage(
       repository: XiuxianAppRepository.shared,
       store: LocalStore.instance,
     );

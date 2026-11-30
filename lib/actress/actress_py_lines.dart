@@ -7,7 +7,6 @@ export 'actress_py_bridge.dart';
 import 'actress_adapter_models.dart';
 import '../services/py_bridge.dart';
 import 'actress_models.dart';
-import 'actress_online_detail.dart';
 import 'actress_online_sources.dart' show actressCodeKey;
 
 /// py 复用在线源（2026-11-26 六源扩线口径修正）：AVDB、

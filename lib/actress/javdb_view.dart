@@ -21,7 +21,6 @@ import 'actress_database.dart';
 import 'actress_film_library.dart';
 import 'actress_json_fallback.dart';
 import 'actress_models.dart';
-import 'actress_online_detail.dart';
 import 'javdb_actress_merge.dart';
 import 'javdb_api.dart';
 import 'javdb_image.dart';
