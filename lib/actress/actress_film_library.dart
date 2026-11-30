@@ -77,6 +77,28 @@ String filmPlayHost(String url) {
 
 /// 探出来的结构是不是女优库 videos 严格结构：作品表是 videos，
 /// 且有 video_actress（女优关联）与 video_category（主分类）。
+/// 瘦身结构判定（凡人基点 graft，整搬批测试处置）：作品
+/// 表是 videos + video_actress 关联表在，videos 带
+/// category/tags 行内列，且没有 video_category 表。移
+/// 植版影视库的瘦身识别走 detectSlimLibraryDb（读真库
+/// 标记位），本函数是基点按 schema 形状判的同义口径，
+/// 保留给基点测试与形状判定调用方。
+bool filmIsSlimVideosSchema(GenericDbSchema schema) {
+  GenericDbTableMapping? videos;
+  for (final t in schema.tables) {
+    if (t.table == 'videos') {
+      videos = t;
+      break;
+    }
+  }
+  if (videos == null) return false;
+  final tables = {for (final t in schema.tables) t.table};
+  if (!tables.contains('video_actress')) return false;
+  if (tables.contains('video_category')) return false;
+  return videos.allColumns.contains('category') &&
+      videos.allColumns.contains('tags');
+}
+
 bool filmIsStrictVideosSchema(GenericDbSchema schema) {
   final works = schema.worksTable;
   if (works == null || works.table != 'videos') return false;

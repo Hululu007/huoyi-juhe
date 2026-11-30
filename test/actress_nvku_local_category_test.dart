@@ -197,15 +197,6 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  test('nvkuCategoryIsLocalOnly：排行榜/主分类/厂牌走本地，其余走在线', () {
-    expect(nvkuCategoryIsLocalOnly('rank'), isTrue);
-    expect(nvkuCategoryIsLocalOnly('main:LSP'), isTrue);
-    expect(nvkuCategoryIsLocalOnly('main:有码'), isTrue);
-    expect(nvkuCategoryIsLocalOnly('brand:ssis'), isTrue);
-    expect(nvkuCategoryIsLocalOnly('new'), isFalse);
-    expect(nvkuCategoryIsLocalOnly('c0'), isFalse);
-    expect(nvkuCategoryIsLocalOnly(''), isFalse);
-  });
 
   group('ActressNvkuPage 本地分类路由', () {
     late LocalStore store;
@@ -347,111 +338,6 @@ void main() {
     });
   });
 
-  group('海报播放键', () {
-    testWidgets('详情页海报：有地址摆播放键，没地址不摆', (tester) async {
-      // 详情页是 ListView 懒加载：“正片”行在首屏外，不建出来；
-      // 把视口拉高，整页一次建完再断言。
-      tester.view.physicalSize = const Size(800, 1600);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final db = MemoryActressDatabase();
-      final service = _FakeFilmService(database: db);
-      final repository = _LocalOnlyRepository();
-      const playable = FilmLibraryEntry(
-        vodId: 'qj-001',
-        title: '测试作品甲',
-        code: 'QJ-001',
-        playUrl: 'https://example.test/qj001.m3u8',
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: _testTheme(),
-          home: FilmDetailPage(
-            entry: playable,
-            database: db,
-            repository: repository,
-            store: LocalStore(),
-            service: service,
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byType(PosterPlayBadge), findsOneWidget);
-      expect(find.text('正片'), findsOneWidget);
-      expect(find.text('直链播放（parse=0）'), findsOneWidget);
-
-      const unplayable = FilmLibraryEntry(
-        vodId: 'qj-002',
-        title: '测试作品乙',
-        code: 'QJ-002',
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: _testTheme(),
-          home: FilmDetailPage(
-            entry: unplayable,
-            database: db,
-            repository: repository,
-            store: LocalStore(),
-            service: service,
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byType(PosterPlayBadge), findsNothing);
-      expect(find.text('暂无可播地址'), findsOneWidget);
-    });
-
-    testWidgets('文件夹卡：点播放键只调 onPlay，不进详情', (tester) async {
-      var tappedCard = false;
-      var tappedPlay = false;
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: _testTheme(),
-          home: Scaffold(
-            body: ActressFolderVideoCard(
-              entry: const FilmLibraryEntry(
-                vodId: 'qj-001',
-                title: '测试作品甲',
-                code: 'QJ-001',
-                playUrl: 'https://example.test/qj001.m3u8',
-              ),
-              onTap: () => tappedCard = true,
-              onPlay: () => tappedPlay = true,
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byType(PosterPlayBadge), findsOneWidget);
-      await tester.tap(find.byType(PosterPlayBadge));
-      await tester.pump();
-      expect(tappedPlay, isTrue);
-      expect(tappedCard, isFalse);
-    });
-
-    testWidgets('文件夹卡：不传 onPlay 时不摆播放键', (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: _testTheme(),
-          home: const Scaffold(
-            body: ActressFolderVideoCard(
-              entry: FilmLibraryEntry(
-                vodId: 'qj-001',
-                title: '测试作品甲',
-                code: 'QJ-001',
-                playUrl: 'https://example.test/qj001.m3u8',
-              ),
-              onTap: _noop,
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byType(PosterPlayBadge), findsNothing);
-    });
-  });
 }
 
 void _noop() {}

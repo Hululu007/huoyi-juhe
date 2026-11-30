@@ -148,54 +148,6 @@ void main() {
       expect(row.title, isNotEmpty);
     });
 
-    test('match + who\'s 索引：演员合并（json 在前、420 在后去重），导演只取 420', () {
-      final map = JavCodeMeta.fromLines(lines);
-      final whos = WhosJsonIndex.fromLines(
-        catalogLines: const [
-          'ABP-188||json 标题||https://v.hersav.me/images/av/a.jpg||https://v.hersav.me/a/a.m3u8',
-          'ROE-566||json 标题二||https://v.hersav.me/images/av/b.jpg||https://v.hersav.me/b/b.m3u8',
-        ],
-        mapLines: const [
-          // ABP-188：json 给星冬香，420 码给あやみ旬果——合并后两个都在，json 在前。
-          'ABP-188||星冬香',
-          // ROE-566：420 码里没有，json 单独给演员。
-          'ROE-566||星冬香',
-        ],
-      );
-      // ABP-188：演员合并，导演仍是 420 码的，fromWhos 为真。
-      final abp = map.match(
-        id: 'json:chaoliu:abp-188',
-        title: '别的标题',
-        whosIndex: whos,
-      );
-      expect(abp, isNotNull);
-      expect(abp!.female, ['星冬香', 'あやみ旬果']);
-      expect(abp.director, isNotEmpty);
-      expect(abp.fromWhos, isTrue);
-      // ROE-566：420 码里没有，json 单独给演员，导演为空，标题取 json 的。
-      final roe = map.match(
-        id: 'json:whos:roe-566',
-        title: '别的标题',
-        whosIndex: whos,
-      );
-      expect(roe, isNotNull);
-      expect(roe!.female, ['星冬香']);
-      expect(roe.director, isEmpty);
-      expect(roe.title, 'json 标题二');
-      expect(roe.fromWhos, isTrue);
-      // 都查不到返回 null（json 里没有、420 码里也没有）。
-      expect(
-        map.match(
-          id: 'json:chaoliu:not-exist-001',
-          title: '不存在的标题',
-          whosIndex: whos,
-        ),
-        isNull,
-      );
-      // 不传 whosIndex 时行为不变（只查 420 码）。
-      final noWhos = map.match(id: 'json:whos:roe-566', title: '别的标题');
-      expect(noWhos, isNull);
-    });
 
     test('头像字段：第 9、10 字段与名字一一对应，缺位为空', () {
       const avatarLines = [

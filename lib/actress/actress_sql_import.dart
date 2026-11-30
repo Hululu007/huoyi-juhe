@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:sqflite/sqflite.dart';
@@ -338,6 +339,7 @@ class _Crc32 {
 class ActressSqlImporter {
   ActressSqlImporter({
     this.batchSize = 1000,
+    this.batchByteLimit = 512 * 1024,
     Future<SqlImportExecutor> Function(String tempPath)? executorFactory,
   }) : _executorFactory =
            executorFactory ??
@@ -351,6 +353,11 @@ class ActressSqlImporter {
 
   /// 每批 INSERT 条数：1000 条一个事务，失败只丢一批、进度可续报。
   final int batchSize;
+
+  /// 单批字节上限（凡人基点 graft，整搬批测试处置）：宽行
+  /// 库只按条数分批会把单批撑爆内存，按字节兜底——累计字
+  /// 节到限同样 flush。基点默认 512KB。
+  final int batchByteLimit;
 
   final Future<SqlImportExecutor> Function(String tempPath) _executorFactory;
 
@@ -471,6 +478,7 @@ class ActressSqlImporter {
       var lastReportedBytes = 0;
       final splitter = SqlStatementSplitter();
       final pendingInserts = <String>[];
+      var pendingBytes = 0;
       // 索引后建：CREATE INDEX 先攒着，数据灌完再统一建（转储把
       // 索引写在前面的文件，逐行执行会让每条 INSERT 都维护索引，
       // 越灌越慢）。建索引仍在归一化之前：归一化改名表时索引跟
@@ -493,6 +501,7 @@ class ActressSqlImporter {
         if (pendingInserts.isEmpty) return;
         final batch = List<String>.of(pendingInserts);
         pendingInserts.clear();
+        pendingBytes = 0;
         try {
           await executor!.executeBatch(batch);
           statements += batch.length;
@@ -563,7 +572,9 @@ class ActressSqlImporter {
           }
           if (head == 'INSERT') {
             pendingInserts.add(statement);
-            if (pendingInserts.length >= batchSize) {
+            pendingBytes += utf8.encode(statement).length;
+            if (pendingInserts.length >= batchSize ||
+                pendingBytes >= batchByteLimit) {
               await flushInserts();
               checkCancelled();
             }

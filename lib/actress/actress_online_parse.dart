@@ -165,6 +165,21 @@ bool _isPhVideoUrl(String href) => href.contains('view_video.php?viewkey=');
 
 /// PH 列表卡片：带 viewkey 的链接里有缩略图的才算卡（与合并页
 /// parseCards 同口径），按详情地址去重。
+/// PH 查无此物时的 404 模板页签名：HTTP 404、标题「没发现
+/// 页面」、正文全是推荐位（凡人基点 graft，整搬批测试处
+/// 置：移植版解析丢了这道判读，现补回并接回 PH 搜索）。
+/// 这是「未找到」不是取数失败——判读只认 <title> 签名、只
+/// 在 PH 源内用，不动全局 HTTP 口径。
+bool phIsNotFoundPage(String htmlText) {
+  final match = RegExp(
+    r'<title[^>]*>(.*?)</title>',
+    dotAll: true,
+    caseSensitive: false,
+  ).firstMatch(htmlText);
+  final title = match?.group(1) ?? '';
+  return title.contains('没发现页面') || title.contains('Page Not Found');
+}
+
 List<OnlineVideoCard> parsePhCards(String htmlText) {
   final doc = html_parser.parse(htmlText);
   final out = <OnlineVideoCard>[];

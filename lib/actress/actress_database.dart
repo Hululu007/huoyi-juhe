@@ -912,6 +912,29 @@ String actressSlimNameInTagSql(String outerName) =>
   return ('(${branches.join(' OR ')})', args);
 }
 
+/// 查询撞上句柄已被关闭的错误（真机字面
+/// `DatabaseException(database_closed 10)`）：导入收尾关库、
+/// 换库换连接与页面查询并发时，在途查询提交会撞这个错。
+/// （凡人基点 graft，整搬批测试处置：移植版数据库丢了这层
+/// 关后自愈，基点审计用例盯着它，现补回并接回页面读法。）
+bool isActressDbClosedError(Object error) {
+  final text = error.toString().toLowerCase();
+  return text.contains('database_closed') || text.contains('database closed');
+}
+
+/// 关后自愈重试：整段查询撞 database_closed 时原样重跑一
+/// 次——重跑时 _open() 自愈（关了重开、换了拿新句柄）；非
+/// 关库错误不重试，第二次仍撞关也原样抛，不无限重试。
+Future<T> retryOnceOnClosedDb<T>(Future<T> Function() body) async {
+  try {
+    return await body();
+  } catch (e) {
+    if (!isActressDbClosedError(e)) rethrow;
+    return await body();
+  }
+}
+
+/// sqflite 实现（火蚁版）：独立 actress.db。
 class SqfliteActressDatabase implements ActressDatabase {
   SqfliteActressDatabase._();
 
@@ -1965,6 +1988,33 @@ class SqfliteActressDatabase implements ActressDatabase {
     String videoTag = '',
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
+  }) =>
+      retryOnceOnClosedDb(
+        () => _listPersonsImpl(
+          sex: sex,
+          sort: sort,
+          query: query,
+          offset: offset,
+          limit: limit,
+          tag: tag,
+          category: category,
+          videoTag: videoTag,
+          categoryNames: categoryNames,
+          categoryBrands: categoryBrands,
+        ),
+      );
+
+  Future<List<ActressPerson>> _listPersonsImpl({
+    required ActressSexFilter sex,
+    required ActressSort sort,
+    required String query,
+    required int offset,
+    required int limit,
+    String tag = '',
+    String category = '',
+    String videoTag = '',
+    List<String> categoryNames = const [],
+    List<String> categoryBrands = const [],
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
@@ -2317,6 +2367,21 @@ class SqfliteActressDatabase implements ActressDatabase {
     required String query,
     String tag = '',
     String videoTag = '',
+  }) =>
+      retryOnceOnClosedDb(
+        () => _countPersonsImpl(
+          sex: sex,
+          query: query,
+          tag: tag,
+          videoTag: videoTag,
+        ),
+      );
+
+  Future<int> _countPersonsImpl({
+    required ActressSexFilter sex,
+    required String query,
+    String tag = '',
+    String videoTag = '',
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
@@ -2522,6 +2587,23 @@ class SqfliteActressDatabase implements ActressDatabase {
 
   @override
   Future<List<ActressWork>> worksForPerson(
+    int personId, {
+    required int offset,
+    required int limit,
+    String? category,
+    String? videoTag,
+  }) =>
+      retryOnceOnClosedDb(
+        () => _worksForPersonImpl(
+          personId,
+          offset: offset,
+          limit: limit,
+          category: category,
+          videoTag: videoTag,
+        ),
+      );
+
+  Future<List<ActressWork>> _worksForPersonImpl(
     int personId, {
     required int offset,
     required int limit,

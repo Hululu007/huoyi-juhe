@@ -150,6 +150,12 @@ class ActressListPage extends StatefulWidget {
   @visibleForTesting
   final JavdbApiClient? javdbClient;
 
+  /// 测试注入：把名单加载超时压短（生产恒为 null，用页面内
+  /// 常量首屏 20 秒 / 翻页 15 秒）。凡人基点同名注入口，
+  /// 整搬时随页面换代丢失、现补回（loadfix 用例要用）。
+  @visibleForTesting
+  static Duration? listTimeoutOverride;
+
   @override
   State<ActressListPage> createState() => _ActressListPageState();
 }
@@ -196,7 +202,13 @@ class _ActressListPageState extends State<ActressListPage> {
 
   /// 名单查询超时（照 nvku 文件夹路口径）：首屏 20 秒、翻页 15 秒。
   static const _firstPageTimeout = Duration(seconds: 20);
+
+  Duration get _firstTimeout =>
+      ActressListPage.listTimeoutOverride ?? _firstPageTimeout;
   static const _loadMoreTimeout = Duration(seconds: 15);
+
+  Duration get _nextTimeout =>
+      ActressListPage.listTimeoutOverride ?? _loadMoreTimeout;
 
 
   /// 刷新中（筛选切换时）：旧列表留着当底，只在列表顶露一条细进度条，
@@ -520,7 +532,7 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 照常；名单自己失败有自己的失败态（_loadError）。
   Future<void> _loadOverviewGuarded() async {
     try {
-      final overview = await _db.overview().timeout(_firstPageTimeout);
+      final overview = await _db.overview().timeout(_firstTimeout);
       if (!mounted) return;
       setState(() => _overview = overview);
     } catch (_) {
@@ -938,7 +950,7 @@ class _ActressListPageState extends State<ActressListPage> {
               query: _query,
               category: _siteWorksCategory,
             )
-            .timeout(_firstPageTimeout);
+            .timeout(_firstTimeout);
         if (!mounted || generation != _generation) return;
         setState(() {
           _siteWorks = page.items;
@@ -973,7 +985,7 @@ class _ActressListPageState extends State<ActressListPage> {
             query: _query,
             category: _siteWorksCategory,
           )
-          .timeout(_loadMoreTimeout);
+          .timeout(_nextTimeout);
       if (!mounted || generation != _generation) return;
       setState(() {
         _siteWorks = [..._siteWorks, ...page.items];
@@ -1136,7 +1148,7 @@ class _ActressListPageState extends State<ActressListPage> {
                     offset: 0,
                     limit: _pageSize,
                   )
-                  .timeout(_firstPageTimeout);
+                  .timeout(_firstTimeout);
         _rawOffset = raw.length;
         final persons = await _applySiteFilter(raw);
         if (!mounted || generation != _generation) return;
@@ -1181,7 +1193,7 @@ class _ActressListPageState extends State<ActressListPage> {
             offset: _rawOffset,
             limit: _pageSize,
           )
-          .timeout(_loadMoreTimeout);
+          .timeout(_nextTimeout);
       _rawOffset += raw.length;
       final persons = await _applySiteFilter(raw);
       if (!mounted || generation != _generation) return;

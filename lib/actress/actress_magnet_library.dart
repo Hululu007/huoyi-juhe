@@ -4,6 +4,7 @@ import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
 import 'actress_db_import.dart';
+import 'actress_db_source.dart';
 import 'actress_sql_import.dart';
 
 /// 磁力分类库（2026-11-27 用户令）：磁力表格转出的 .sql 并存
@@ -74,6 +75,9 @@ class MagnetLibraryRecord {
 
   /// 来源文件名（展示用）。
   final String sourceName;
+
+  /// 基点口径别名（works 的旧名）。
+  int get workCount => works;
 
   final int importedAtMillis;
 
@@ -1007,3 +1011,198 @@ Future<MagnetStagingOutcome> buildMagnetStagingDb(
 /// staging 文件与目标库同目录时的缺省名（与魔蚁同名口径）。
 String magnetStagingPathFor(String targetDbPath) =>
     path.join(path.dirname(targetDbPath), '.magnet-staging.db');
+
+// ── 凡人基点存储门面 graft（整搬批切片 3/测试处置）─────────
+// 基点版存储是无状态门面（方法带 Database 参数）；火蚁版
+// SqfliteMagnetLibraryStore 把连接绑在构造里。生产代码已
+// 全部改接火蚁版；本门面保留基点调用口径（方法面与结果形
+// 状对齐基点），内部转 SqfliteMagnetLibraryStore，给基点
+// 测试与旧调用方用，不另起第二套逻辑。
+
+/// 基点口径的自动登记结果（字段名与基点一致）。
+class MagnetAutoRegisterOutcome {
+  const MagnetAutoRegisterOutcome({
+    required this.changed,
+    this.addedSlices = const [],
+    this.registeredWorks = 0,
+    this.registeredMagnetUrls = 0,
+  });
+
+  /// 这次有没有新建切片（false = 本来就齐 / 不需要登记）。
+  final bool changed;
+
+  /// 这次新建的分类切片名。
+  final List<String> addedSlices;
+
+  /// 这次登记的磁力作品总数。
+  final int registeredWorks;
+
+  /// 这次登记的磁力线路总数。
+  final int registeredMagnetUrls;
+}
+
+/// 基点无状态磁力分类库存储门面（见本节头注）。
+class ActressMagnetLibraryStore {
+  const ActressMagnetLibraryStore();
+
+  /// 建登记表（幂等）。
+  static Future<void> ensureSchema(Database db) =>
+      ensureMagnetLibraryTables(db);
+
+  /// staging 文件是不是磁力分类库（两道尺与合并先验同
+  /// 口径：play_url 是 magnet:、或 play_from 是磁力标记）。
+  /// [openReadOnly] 是基点口径的开库注入（测试传 FFI 开
+  /// 法）；不传走 sqflite 只读打开。
+  static Future<bool> stagingIsMagnetLibrary(
+    String stagingPath, {
+    Future<Database> Function(String path)? openReadOnly,
+  }) async {
+    Database? db;
+    try {
+      db = await (openReadOnly ??
+          (p) => openDatabase(p, readOnly: true))(stagingPath);
+      final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name='video_play_urls'",
+      );
+      if (tables.isEmpty) return false;
+      final byUrl = await db.rawQuery(
+        'SELECT COUNT(*) AS c FROM video_play_urls '
+        "WHERE LOWER(TRIM(play_url)) LIKE 'magnet:%'",
+      );
+      if (((byUrl.first['c'] as num?)?.toInt() ?? 0) > 0) return true;
+      try {
+        final byFrom = await db.rawQuery(
+          'SELECT COUNT(*) AS c FROM video_play_urls '
+          'WHERE LOWER(TRIM(play_from)) = ?',
+          [actressMagnetPlayFrom],
+        );
+        return ((byFrom.first['c'] as num?)?.toInt() ?? 0) > 0;
+      } catch (_) {
+        return false;
+      }
+    } catch (_) {
+      return false;
+    } finally {
+      await db?.close();
+    }
+  }
+
+  Future<List<MagnetLibraryRecord>> listLibraries(Database db) =>
+      SqfliteMagnetLibraryStore(db).listLibraries();
+
+  Future<MagnetMergeResult> mergeStaging(
+    Database target,
+    String stagingPath, {
+    required String sourceName,
+    String? name,
+  }) => SqfliteMagnetLibraryStore(target).mergeFromStaging(
+    stagingPath: stagingPath,
+    name: name ?? magnetLibraryNameOfFile(sourceName),
+    sourceName: sourceName,
+  );
+
+  Future<MagnetRemoveResult> removeLibrary(Database db, int libraryId) =>
+      SqfliteMagnetLibraryStore(db).removeLibrary(libraryId);
+
+  Future<MagnetAutoRegisterOutcome> ensureAutoRegistered(
+    Database db, {
+    String sourceName = '',
+  }) async {
+    final result = await SqfliteMagnetLibraryStore(
+      db,
+    ).ensureAutoRegistered(sourceName: sourceName);
+    return MagnetAutoRegisterOutcome(
+      changed: result.registeredSlices.isNotEmpty,
+      addedSlices: result.registeredSlices,
+      registeredWorks: result.works,
+      registeredMagnetUrls: result.playUrls,
+    );
+  }
+
+  /// 已登记的磁力分类名（去重、排序）。
+  Future<List<String>> magnetCategories(Database db) async {
+    final exists = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' "
+      "AND name='magnet_libraries'",
+    );
+    if (exists.isEmpty) return const [];
+    final rows = await db.rawQuery(
+      'SELECT DISTINCT category FROM magnet_libraries '
+      "WHERE TRIM(category) <> '' ORDER BY category",
+    );
+    return [for (final row in rows) row['category'].toString()];
+  }
+
+  /// 按作品 id 分批查磁力地址（只回磁力行）。
+  Future<Map<String, List<String>>> magnetUrlsForWorks(
+    Database db,
+    List<String> vodIds,
+  ) async {
+    if (vodIds.isEmpty) return const {};
+    final out = <String, List<String>>{};
+    for (var start = 0; start < vodIds.length; start += 400) {
+      final end = start + 400 > vodIds.length ? vodIds.length : start + 400;
+      final chunk = vodIds.sublist(start, end);
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.rawQuery(
+        'SELECT vod_id, play_url, play_from FROM video_play_urls '
+        'WHERE vod_id IN ($placeholders)',
+        chunk,
+      );
+      for (final row in rows) {
+        final line = ActressPlayLine(
+          url: row['play_url']?.toString() ?? '',
+          from: row['play_from']?.toString() ?? '',
+        );
+        if (!line.isMagnet) continue;
+        final vodId = row['vod_id']?.toString() ?? '';
+        if (vodId.isEmpty) continue;
+        out.putIfAbsent(vodId, () => []).add(line.url);
+      }
+    }
+    return out;
+  }
+}
+
+/// 打开演员库时的存量补登记（基点口径 graft）：导入槽里
+/// 的库有磁力作品却没登记时自动补一次；按文件戳本进程只
+/// 试一次，失败吞掉不挡开库。内部走 SqfliteMagnetLibraryStore。
+class ActressMagnetAutoRegistration {
+  ActressMagnetAutoRegistration._();
+
+  static String? _attemptedStamp;
+
+  /// 测试用：清掉进程内已试戳记。
+  static void resetForTest() => _attemptedStamp = null;
+
+  static Future<void> backfillImportedSlot({
+    ActressDbSource? source,
+    Future<Database> Function(String path)? openDb,
+  }) async {
+    try {
+      final src = source ?? ActressDbSource.instance;
+      final importedPath = await src.importedDbPath();
+      if (importedPath.isEmpty) return;
+      final file = File(importedPath);
+      if (!file.existsSync() || file.lengthSync() == 0) return;
+      final stat = file.statSync();
+      final stamp =
+          '$importedPath|${stat.size}|'
+          '${stat.modified.millisecondsSinceEpoch}';
+      if (_attemptedStamp == stamp) return;
+      _attemptedStamp = stamp;
+      final db = await (openDb ??
+          (p) => openDatabase(p, singleInstance: false))(importedPath);
+      try {
+        await SqfliteMagnetLibraryStore(
+          db,
+        ).ensureAutoRegistered(sourceName: '');
+      } finally {
+        await db.close();
+      }
+    } catch (_) {
+      // 补登记是兜底动作：失败不挡演员库打开。
+    }
+  }
+}

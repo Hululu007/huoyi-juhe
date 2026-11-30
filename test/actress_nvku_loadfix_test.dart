@@ -30,6 +30,13 @@ import 'actress_fixtures.dart';
 class _FakeDb implements ActressDatabase {
   _FakeDb({required this.onListPersons});
 
+  // 移植版 ActressDatabase 接口比基点宽：本假库只编排名单
+  // 相关成员，其余成员一律走 noSuchMethod 抛未实现（页面
+  // 走到未编排成员会响亮失败，不静默假装）。
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName} 未编排');
+
   final Future<List<ActressPerson>> Function() onListPersons;
   var listPersonsCalls = 0;
   var throwNoDbOnGenericReader = false;
