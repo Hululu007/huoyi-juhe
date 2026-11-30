@@ -162,6 +162,13 @@ class CloudDriveEngine {
   final Map<String, _CachedEntry> _cache = {};
   static const _cacheCap = 500;
 
+  /// 整理路径缓存（2026-11-30 自动整理批）：「网盘|锚点|
+  /// 段/段/…」→ 已解析出的夹 (id, 全路径)。整理是成批同
+  /// 前缀移动（媒体库/女优专辑被几十个文件共用），逐级列
+  /// 夹只走一遍——防封控口径下不为整理猛刷列表接口。建夹
+  /// 失败不入缓存；进程重启自然重解析。
+  final Map<String, ({String id, String path})> _organizeFolderIds = {};
+
   /// 剧集分组缓存（卡片 id → 分组成员），与 [_cache] 同口径 FIFO。
   final Map<String, _GroupedEntry> _groups = {};
 
@@ -457,6 +464,192 @@ class CloudDriveEngine {
       return (moved: false, reason: e.message);
     } catch (e) {
       return (moved: false, reason: '移动失败：$e');
+    }
+  }
+
+  /// 整理移动一步到位（2026-11-30 自动整理批）：从锚点
+  /// 夹（[anchorFolderId] 为空＝根目录）起，对 [segments]
+  /// 逐级「按名找夹、没有就建」，最后把文件移入最末一
+  /// 级。找夹只翻本夹列表（上限 10 页，与 ensureRootFolder
+  /// 同口径），解析结果按路径进 [_organizeFolderIds] 缓
+  /// 存，同前缀的后续文件不再重复列夹。
+  ///
+  /// 移动后处理与归档移动同口径：清目录缓存（源/目标列
+  /// 表都变了）；条目缓存里的文件本体若带路径（百度的
+  /// extra['path']），按新位置重算回填——百度取链靠路径，
+  /// 不回填海报墙点卡就会拿着旧路径播不了。其余四家取
+  /// 链只凭 id、extra 不动。
+  ///
+  /// 失败回 (moved: false, 原因)，不抛错（整理是后台低
+  /// 优先，失败只记账跳过、不连坐不重试风暴）。
+  Future<
+    ({
+      bool moved,
+      String reason,
+      String targetFolderId,
+      String targetFolderPath,
+    })
+  >
+  organizeMoveToFolderPath({
+    required String providerId,
+    required String fileId,
+    required String anchorFolderId,
+    required List<String> segments,
+  }) async {
+    final provider = _provider(providerId);
+    if (provider == null) {
+      return (
+        moved: false,
+        reason: '未知的网盘：$providerId',
+        targetFolderId: '',
+        targetFolderPath: '',
+      );
+    }
+    if (segments.isEmpty) {
+      return (
+        moved: false,
+        reason: '整理目标路径为空',
+        targetFolderId: '',
+        targetFolderPath: '',
+      );
+    }
+    try {
+      final credentials = _credentials(providerId);
+      final rootId = provider.rootFolderId;
+      var currentId = anchorFolderId.isEmpty ? rootId : anchorFolderId;
+      // 锚点全路径（根下相对、段以 / 连）：根为 ''；非根锚
+      // 点（现成女优专辑）优先取条目缓存里的夹本体路径。
+      var currentPath = '';
+      if (anchorFolderId.isNotEmpty && anchorFolderId != rootId) {
+        final anchorFile = _cache[dramaId(providerId, anchorFolderId)]?.file;
+        final anchorPath = anchorFile?.extra['path'];
+        if (anchorPath != null && anchorPath.isNotEmpty) {
+          currentPath = anchorPath.startsWith('/')
+              ? anchorPath.substring(1)
+              : anchorPath;
+        } else if (anchorFile != null && anchorFile.name.isNotEmpty) {
+          // 只有夹名没路径：路径记账按夹名近似（仅供账本
+          // 显示；移动本身凭 id 落，百度锚点内移动要靠目
+          // 标夹路径——取不到时 moveFile 会如实报缺路径）。
+          currentPath = anchorFile.name;
+        }
+      }
+      final walked = <String>[];
+      for (final segment in segments) {
+        walked.add(segment);
+        final cacheKey =
+            '$providerId|$anchorFolderId|${walked.join('/')}';
+        final hit = _organizeFolderIds[cacheKey];
+        if (hit != null) {
+          currentId = hit.id;
+          currentPath = hit.path;
+          continue;
+        }
+        CloudDriveFile? found;
+        for (var page = 1; page <= 10; page++) {
+          final result = await provider.listFolder(
+            _httpClient,
+            credentials,
+            currentId,
+            page,
+          );
+          for (final file in result.files) {
+            if (file.isFolder && file.name == segment) {
+              found = file;
+              break;
+            }
+          }
+          if (found != null || !result.hasMore) break;
+        }
+        var folder = found;
+        if (folder == null) {
+          folder = await provider.createFolder(
+            _httpClient,
+            credentials,
+            currentId,
+            segment,
+          );
+          _clearCatalogCaches();
+        }
+        final folderPath = folder.extra['path']?.isNotEmpty == true
+            ? (folder.extra['path']!.startsWith('/')
+                  ? folder.extra['path']!.substring(1)
+                  : folder.extra['path']!)
+            : (currentPath.isEmpty ? segment : '$currentPath/$segment');
+        _organizeFolderIds[cacheKey] = (id: folder.id, path: folderPath);
+        currentId = folder.id;
+        currentPath = folderPath;
+      }
+
+      final cached = _cache[dramaId(providerId, fileId)]?.file;
+      final file =
+          cached ??
+          CloudDriveFile(
+            id: fileId,
+            name: '',
+            isFolder: false,
+            kind: CloudFileKind.other,
+          );
+      await provider.moveFile(
+        _httpClient,
+        credentials,
+        file,
+        currentId,
+        targetFolderPath: currentPath.isEmpty ? '/' : '/$currentPath',
+      );
+      // 移后回填条目缓存：带路径的家（百度）按新位置重算
+      // 文件路径，免得取链拿着旧路径失效。
+      if (cached != null && cached.extra['path']?.isNotEmpty == true) {
+        final newPath = currentPath.isEmpty
+            ? '/${cached.name}'
+            : '/$currentPath/${cached.name}';
+        if (newPath != cached.extra['path']) {
+          _remember(
+            dramaId(providerId, fileId),
+            CloudDriveFile(
+              id: cached.id,
+              name: cached.name,
+              isFolder: cached.isFolder,
+              kind: cached.kind,
+              sizeBytes: cached.sizeBytes,
+              modifiedMs: cached.modifiedMs,
+              durationSeconds: cached.durationSeconds,
+              thumbnailUrl: cached.thumbnailUrl,
+              extra: {...cached.extra, 'path': newPath},
+            ),
+            _cache[dramaId(providerId, fileId)]?.coverSource ??
+                CloudCoverSource.placeholder,
+          );
+        }
+      }
+      _clearCatalogCaches();
+      return (
+        moved: true,
+        reason: '已移入「$currentPath」',
+        targetFolderId: currentId,
+        targetFolderPath: currentPath,
+      );
+    } on AppFailure catch (e) {
+      return (
+        moved: false,
+        reason: e.message,
+        targetFolderId: '',
+        targetFolderPath: '',
+      );
+    } on CloudDriveException catch (e) {
+      return (
+        moved: false,
+        reason: e.message,
+        targetFolderId: '',
+        targetFolderPath: '',
+      );
+    } catch (e) {
+      return (
+        moved: false,
+        reason: '移动失败：$e',
+        targetFolderId: '',
+        targetFolderPath: '',
+      );
     }
   }
 

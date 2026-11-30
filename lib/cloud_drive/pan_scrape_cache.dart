@@ -18,6 +18,8 @@ class PanScrapeCacheRecord {
     this.meta,
     this.archivedCategory = '',
     this.fileName = '',
+    this.folderId = '',
+    this.folderPath = '',
   });
 
   final int atMs;
@@ -35,6 +37,17 @@ class PanScrapeCacheRecord {
   /// 标分类一致时重复执行直接跳过、不重复移。
   final String archivedCategory;
 
+  /// 条目当前所在文件夹 id（2026-11-30 自动整理批）：刮
+  /// 削发现时按发现位置写入、整理移动成功后按新位置改
+  /// 写——「移动后同步更新刮削记录的位置」的落点。空 =
+  /// 还没记过位置（老存档兼容）。播放/海报墙凭条目键取
+  /// 数、不依赖本字段，位置只作记账与整理规划的依据。
+  final String folderId;
+
+  /// 条目当前所在文件夹全路径（根下相对、段以 / 连，根
+  /// 目录为空串），与 [folderId] 同步维护。
+  final String folderPath;
+
   bool get isNegative => meta == null;
 
   PanScrapeCacheRecord withArchivedCategory(String categoryId) =>
@@ -44,6 +57,19 @@ class PanScrapeCacheRecord {
         meta: meta,
         archivedCategory: categoryId,
         fileName: fileName,
+        folderId: folderId,
+        folderPath: folderPath,
+      );
+
+  PanScrapeCacheRecord withLocation(String folderId, String folderPath) =>
+      PanScrapeCacheRecord(
+        atMs: atMs,
+        identityKey: identityKey,
+        meta: meta,
+        archivedCategory: archivedCategory,
+        fileName: fileName,
+        folderId: folderId,
+        folderPath: folderPath,
       );
 
   Map<String, dynamic> toJson() => {
@@ -52,6 +78,8 @@ class PanScrapeCacheRecord {
     'meta': meta?.toJson(),
     if (archivedCategory.isNotEmpty) 'arc': archivedCategory,
     if (fileName.isNotEmpty) 'fn': fileName,
+    if (folderId.isNotEmpty) 'fid': folderId,
+    if (folderPath.isNotEmpty) 'fpath': folderPath,
   };
 
   factory PanScrapeCacheRecord.fromJson(Map<String, dynamic> json) {
@@ -64,6 +92,8 @@ class PanScrapeCacheRecord {
           : null,
       archivedCategory: json['arc']?.toString() ?? '',
       fileName: json['fn']?.toString() ?? '',
+      folderId: json['fid']?.toString() ?? '',
+      folderPath: json['fpath']?.toString() ?? '',
     );
   }
 }
@@ -90,6 +120,12 @@ abstract class PanScrapeCache {
   /// 刮削（put 覆盖）时，只要识别钥匙没变，标记保留——
   /// 幂等不因重刮失效；钥匙变了（改名/换内容）标记作废。
   Future<void> markArchived(String itemKey, String categoryId);
+
+  /// 同步条目的当前位置（记录不存在时不动）：刮削发现
+  /// 时按发现位置对齐、整理移动成功后按新位置改写。put
+  /// 覆盖时与归档标记同口径——钥匙没变保留位置（位置的
+  /// 权威更新走本方法，put 不猜位置）。
+  Future<void> markLocation(String itemKey, String folderId, String folderPath);
   Future<void> remove(String itemKey);
 }
 
@@ -197,6 +233,14 @@ class PanScrapePrefsCache implements PanScrapeCache {
           ? previous.archivedCategory
           : '',
       fileName: fileName.isNotEmpty ? fileName : (previous?.fileName ?? ''),
+      // 位置同口径保留：put 不知道条目现在在哪，位置由
+      // markLocation 按发现/移动事实维护。
+      folderId: previous != null && previous.identityKey == identityKey
+          ? previous.folderId
+          : '',
+      folderPath: previous != null && previous.identityKey == identityKey
+          ? previous.folderPath
+          : '',
     );
     if (identityKey.isNotEmpty) _identityIndex![identityKey] = itemKey;
     while (_items!.length > maxEntries) {
@@ -217,6 +261,22 @@ class PanScrapePrefsCache implements PanScrapeCache {
     final previous = _items![itemKey];
     if (previous == null) return;
     _items![itemKey] = previous.withArchivedCategory(categoryId);
+    await _persist();
+  }
+
+  @override
+  Future<void> markLocation(
+    String itemKey,
+    String folderId,
+    String folderPath,
+  ) async {
+    await _ensureLoaded();
+    final previous = _items![itemKey];
+    if (previous == null) return;
+    if (previous.folderId == folderId && previous.folderPath == folderPath) {
+      return;
+    }
+    _items![itemKey] = previous.withLocation(folderId, folderPath);
     await _persist();
   }
 
@@ -270,6 +330,12 @@ class PanScrapeMemoryCache implements PanScrapeCache {
           ? previous.archivedCategory
           : '',
       fileName: fileName.isNotEmpty ? fileName : (previous?.fileName ?? ''),
+      folderId: previous != null && previous.identityKey == identityKey
+          ? previous.folderId
+          : '',
+      folderPath: previous != null && previous.identityKey == identityKey
+          ? previous.folderPath
+          : '',
     );
     if (identityKey.isNotEmpty) _identityIndex[identityKey] = itemKey;
   }
@@ -279,6 +345,17 @@ class PanScrapeMemoryCache implements PanScrapeCache {
     final previous = _items[itemKey];
     if (previous == null) return;
     _items[itemKey] = previous.withArchivedCategory(categoryId);
+  }
+
+  @override
+  Future<void> markLocation(
+    String itemKey,
+    String folderId,
+    String folderPath,
+  ) async {
+    final previous = _items[itemKey];
+    if (previous == null) return;
+    _items[itemKey] = previous.withLocation(folderId, folderPath);
   }
 
   @override
