@@ -502,7 +502,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       _startSupplements();
       _kickAutoPlay();
     } else if (widget.entryCode != null) {
-      _code = widget.entryCode!;
+      // 番号入口先归一（2026-11-30 自查 #2）：JavDB 等在线
+      // 段给的番号带渠道序号前缀（003T28-276），原串直搜
+      // 各站必然搜不到——进页先剥成规范形 T28-276 再装配
+      // 线路，与键集口径一致（火蚁 003T28-276 实报同款）。
+      _code = actressCanonicalCode(widget.entryCode!);
       _title = widget.entryTitle;
       _poster = widget.entryPoster;
       _loading = false;
@@ -1728,6 +1732,29 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       setState(() => _playError = '暂无可播线路');
       return;
     }
+    // 手动重试（全灭后点海报播放键）：上一轮查找失败的线
+    // 清掉期约重搜——失败可重试是口径（2026-11-30 自查
+    // #3），探空（确实没有）的线不重搜。自动首播时
+    // _playError 为空、不触发本段。
+    if (_playError != null) {
+      var resetAny = false;
+      for (final line in _lines) {
+        if (line.status == _LineStatus.failed && line.resolver != null) {
+          line.resolveFuture = null;
+          line.status = _LineStatus.searching;
+          line.note = '';
+          resetAny = true;
+          unawaited(_runLineSearch(line));
+        }
+      }
+      if (resetAny) {
+        // 等重搜落定再竞速（单线搜索自带超时，不会久等）。
+        await Future.wait([
+          for (final line in _lines)
+            if (line.status == _LineStatus.searching) line.resolve(),
+        ]).timeout(widget.raceGate, onTimeout: () => const []);
+      }
+    }
     setState(() {
       _playBusy = true;
       _playError = null;
@@ -1809,7 +1836,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (!mounted) return;
     setState(() => _playBusy = false);
     if (lateWinner == null) {
-      setState(() => _playError = '暂无可播线路');
+      // 两态分开（2026-11-30 自查 #3）：有线是「查找失败」
+      // （网络/站点异常）时如实报失败原因，不许冒充「暂无
+      // 可播线路」；全部线都探空（确实没有）才报暂无。
+      // 海报播放键即重试入口（失败线会重搜，见 _playBest
+      // 开头）。
+      final failed = _lines
+          .where((line) => line.status == _LineStatus.failed)
+          .toList();
+      setState(() {
+        _playError = failed.isNotEmpty
+            ? '线路查找失败：${failed.first.note}，点播放键重试'
+            : '暂无可播线路';
+      });
       return;
     }
     await _startPlayback(lateWinner.$1, lateWinner.$2);
