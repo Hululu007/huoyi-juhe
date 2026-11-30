@@ -600,9 +600,22 @@ const kActressLineSources = <ActressOnlineSource>[
 ];
 
 /// 按 id 取在线源；取不到回 null（'' 是女优库本体，不是在线源）。
+/// 先查可浏览源表，再查线路全集（18AV 这类只竞速不浏览的
+/// 源也要按 id 取得到——凡人基点 byId 语义，整搬批补回）。
 ActressOnlineSource? actressOnlineSourceById(String id) {
+  // 旧 id 拼写兼容（凡人基点 '123av'/'pornhub' → 移植版
+  // 'av123'/'ph'）：缓存与深链里可能存有旧拼写，统一在此
+  // 收口，别让调用方各认一半。
+  final normalized = switch (id) {
+    '123av' => 'av123',
+    'pornhub' => 'ph',
+    _ => id,
+  };
   for (final source in kActressOnlineSources) {
-    if (source.id == id) return source;
+    if (source.id == normalized) return source;
+  }
+  for (final source in kActressLineSources) {
+    if (source.id == normalized) return source;
   }
   return null;
 }
@@ -653,7 +666,9 @@ String actressOnlineCardCode(
   ActressOnlineSource source,
   OnlineVideoCard card,
 ) {
-  if (source.id == '123av') return av123CodeOf(card.pageUrl);
+  if (source.id == '123av' || source.id == 'av123') {
+    return av123CodeOf(card.pageUrl);
+  }
   if (source.id == 'av18') {
     final slug = card.pageUrl.split('/').last.replaceAll('.html', '');
     if (slug.isNotEmpty) return slug.toUpperCase();

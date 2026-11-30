@@ -258,6 +258,11 @@ void main() {
             body: CodeMetaSection(
               dramaId: 'json:chaoliu:abp-188',
               title: 'ABP-188 美しいお嬢様の卑猥なる飼育 あやみ旬果',
+              // 整搬后演员改走已导入女优库（dbCastForCode 真
+              // 路径在测试假时钟区会挂起），注空库演员：本用
+              // 例断言的是三站元数据（420 码）的导演/演员显
+              // 示口径，库演员为空不影响断言。
+              dbCastLoader: (_) async => emptyDbCodeCast,
             ),
           ),
         ),

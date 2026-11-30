@@ -696,10 +696,17 @@ class SqfliteMagnetLibraryStore implements MagnetLibraryStore {
       final rows = await _db.query('magnet_libraries', columns: ['name']);
       existingNames = {for (final row in rows) row['name'].toString()};
     }
+    // 兜底片名：来源名先剥 .db 尾（magnetLibraryNameOfFile
+    // 只剥 .sql/.gz，凡人基点同处补剥 .db，免得片名带个
+    // 「.db」尾巴——整搬批定性补回）。
+    var sourceBase = sourceName.trim();
+    if (sourceBase.toLowerCase().endsWith('.db')) {
+      sourceBase = sourceBase.substring(0, sourceBase.length - 3);
+    }
     final plan = magnetAutoRegisterPlan(
       realCategories: realCategories,
       hasUncategorizedMagnetWorks: hasUncategorized,
-      fallbackName: magnetLibraryNameOfFile(sourceName),
+      fallbackName: magnetLibraryNameOfFile(sourceBase),
       existingSliceNames: existingNames,
     );
     if (plan.slices.isEmpty) {
