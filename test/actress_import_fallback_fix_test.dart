@@ -319,66 +319,12 @@ INSERT INTO schema_meta VALUES('format','something_else');
     });
   });
 
-  group('C3 status 探针化兜底', () {
-    ActressDbSource source({
-      required String external,
-      required String imported,
-      required int? Function(String path) works,
-    }) {
-      return ActressDbSource(
-        externalPath: () async => external,
-        importedPath: () async => imported,
-        worksCounter: (path) async => works(path),
-        isIOS: () => false,
-      );
-    }
-
-    test('导入槽文件在但探针不过、外置好库 → 兜底生效', () async {
-      final imported = File('${dir.path}/imported.db')
-        ..writeAsBytesSync(List.filled(64, 7)); // 在，但打不开/无作品
-      final external = File('${dir.path}/external.db')
-        ..writeAsBytesSync(List.filled(64, 9));
-      final src = source(
-        external: external.path,
-        imported: imported.path,
-        works: (path) => path == external.path ? 42 : null,
-      );
-      final status = await src.status();
-      expect(status.activated, isFalse);
-      expect(status.fallbackActive, isTrue);
-      expect(status.effectivePath, external.path);
-      expect(status.effectiveSlot, ActressDbSlot.external);
-    });
-
-    test('导入槽好库时正常生效、不兜底', () async {
-      final imported = File('${dir.path}/imported2.db')
-        ..writeAsBytesSync(List.filled(64, 7));
-      final external = File('${dir.path}/external2.db')
-        ..writeAsBytesSync(List.filled(64, 9));
-      final src = source(
-        external: external.path,
-        imported: imported.path,
-        works: (_) => 42,
-      );
-      final status = await src.status();
-      expect(status.activated, isTrue);
-      expect(status.fallbackActive, isFalse);
-      expect(status.effectivePath, imported.path);
-    });
-
-    test('describe 去版本化', () {
-      const legacy = ActressDbActivation(origin: 'legacy');
-      expect(legacy.describe, '存量库（升级前已在用，继续可用）');
-      const imported = ActressDbActivation(
-        origin: 'import',
-        libraryVersion: '20261128merge',
-        formatVersion: '1',
-      );
-      expect(imported.describe, '已导入');
-      expect(imported.describe, isNot(contains('版本')));
-      expect(imported.describe, isNot(contains('格式')));
-    });
-  });
+  // C3 组（status 探针化兜底：没导入时外置女优库.db 也能
+  // 当工作库）已整组退役（2026-11-30）：2026-11-29 20:59
+  // 定版「女优库只认导入版、外置 .db 改走挂载库」，兜底直
+  // 读收口作废、fallbackActive 钉死 false——旧断言与现行
+  // 定版相反，删除；挂载侧行为由 mounted_library 两件
+  // 覆盖。
 
   group('C4 读库层留证与文案', () {
     test('开库异常落定点日志、回中文不可用', () async {
@@ -391,6 +337,11 @@ INSERT INTO schema_meta VALUES('format','something_else');
       expect(result['ok'], isFalse);
       expect(result['error'], '本地女优库不可用，请重新加载数据库');
       final log = File('${dir.path}/${ImportDebugLog.fileName}');
+      // 定点日志是 unawaited 异步写（生产侧定案：写日志不
+      // 许拖住开库失败的呈现）——轮询等落盘，不钉死时延。
+      for (var i = 0; i < 50 && !log.existsSync(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
       expect(log.existsSync(), isTrue);
       final text = log.readAsStringSync();
       expect(text, contains('读库层'));
