@@ -114,10 +114,26 @@ MissavCategory? missavCategoryOf(String id) {
   return null;
 }
 
-/// 分类行（只出 MissAV 框架，顺序＝蜘蛛原序，胶囊只带名字
-/// 不带计数——2026-11-29 用户令）。
-List<CatalogCategory> missavCategoryRow() => [
+/// 分类行里不出的两个分类（2026-11-30 10:56 用户澄清钉
+/// 死）：只删「女优一览」「女优排行」这两项——它们是名册/
+/// 榜单页、不是作品分类（女优名单与排行榜在模块里另有本
+/// 体页面）；其余分类（类型/发行商/VR/热门等）全部恢复显
+/// 示，本地库取不到时用在线视频列表补、不许空态。分类定
+/// 义本身保留（[missavCategoryOf] 等按 tid 的解析不断链）。
+const kMissavRowExcludedTids = <String>{'actresses', 'actresses/ranking'};
+
+/// 分类行实际出的分类集（框架全集减去 [kMissavRowExcludedTids]，
+/// 顺序＝蜘蛛原序）。
+List<MissavCategory> get kMissavRowCategories => [
   for (final category in kMissavCategories)
+    if (!kMissavRowExcludedTids.contains(category.tid)) category,
+];
+
+/// 分类行（只出 MissAV 框架，顺序＝蜘蛛原序，胶囊只带名字
+/// 不带计数——2026-11-29 用户令；2026-11-30 10:56 起行内
+/// 不含女优一览/女优排行，见 [kMissavRowExcludedTids]）。
+List<CatalogCategory> missavCategoryRow() => [
+  for (final category in kMissavRowCategories)
     CatalogCategory(category.rowId, category.name),
 ];
 

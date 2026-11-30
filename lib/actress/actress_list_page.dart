@@ -31,6 +31,9 @@ import 'whos_fallback.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
 import 'actress_adapter_player.dart';
+import 'actress_adapter_http.dart';
+import 'actress_nvku_page.dart';
+import 'actress_roster_sources.dart';
 
 /// 女优库浏览页：人物列表 + 搜索/性别筛选/排序 + 同步横幅。
 ///
@@ -283,6 +286,22 @@ class _ActressListPageState extends State<ActressListPage> {
   /// JavDB 合并加载代次：重置（筛选变/名单重拉）时 +1，在途
   /// 的旧请求回来发现代次对不上就丢弃，不许旧段串进新名单。
   var _javdbToken = 0;
+
+  /// MissAV 合并段（2026-11-30 10:56 用户口径补齐：女优
+  /// 名单＝本地库＋JavDB＋MissAV 三家按名合并——此前只有
+  /// 本地＋JavDB 两家，MissAV 女优不在名单里）：接在 JavDB
+  /// 段之后出卡，只收前面两家都没有同名的人（归一名字去
+  /// 重）；点卡落演员库主页按名搜她的作品（MissAV 人物页
+  /// 本身即作品列表，按名搜是模块内现成的作品落点）。
+  var _missavActors = <RosterPerson>[];
+  var _missavPage = 1;
+  var _missavHasMore = true;
+  var _missavLoading = false;
+  String? _missavError;
+  var _missavToken = 0;
+
+  /// MissAV 段与 JavDB 段同够格口径（默认浏览态才合并）。
+  bool get _missavMergeEligible => _javdbMergeEligible;
 
   /// JavDB 段只在默认浏览态合并：JavDB 演员接口没有本地这
   /// 些筛选维度（性别只给了女优名单一路、没有演员搜索、
@@ -803,6 +822,8 @@ class _ActressListPageState extends State<ActressListPage> {
         unawaited(_loadPage());
       } else if (_javdbMergeEligible && _javdbHasMore) {
         unawaited(_loadJavdbActors(reset: false));
+      } else if (_missavMergeEligible && _missavHasMore) {
+        unawaited(_loadMissavActors(reset: false));
       }
     }
   }
@@ -1071,6 +1092,7 @@ class _ActressListPageState extends State<ActressListPage> {
     if (_noLibraryDb) {
       if (reset) {
         _syncJavdbMerge();
+        _syncMissavMerge();
       } else {
         await _loadJavdbActors(reset: false);
       }
@@ -1128,6 +1150,7 @@ class _ActressListPageState extends State<ActressListPage> {
         // 本地名单到位后同步 JavDB 合并段（够格重拉第一段、
         // 不够格清段），两段在同一张名单里接续出卡。
         _syncJavdbMerge();
+        _syncMissavMerge();
       } catch (e) {
         if (!mounted || generation != _generation) return;
         setState(() {
@@ -1221,6 +1244,89 @@ class _ActressListPageState extends State<ActressListPage> {
     if (!_facetsReady) return true;
     final (mains, brands) = _filterSets;
     return mains.isEmpty && brands.isEmpty;
+  }
+
+  /// 名单重置后同步 MissAV 合并段（与 JavDB 段同节律）。
+  void _syncMissavMerge() {
+    if (_missavMergeEligible) {
+      unawaited(_loadMissavActors(reset: true));
+    } else {
+      _missavToken++;
+      _missavActors = const [];
+      _missavPage = 1;
+      _missavHasMore = true;
+      _missavLoading = false;
+      _missavError = null;
+      if (_noLibraryDb) _loading = false;
+    }
+  }
+
+  /// MissAV 合并段加载：走 MissAV 名册源（站内女优一览分
+  /// 页）。去重三道：本地已出卡名单、JavDB 段、本段已出卡
+  /// ——都按归一名字比（10:56 口径：三家按名合并）。失败
+  /// 只记 _missavError 停翻页，本地/JavDB 名单照常。
+  Future<void> _loadMissavActors({required bool reset}) async {
+    if (reset) {
+      _missavToken++;
+      _missavPage = 1;
+      _missavHasMore = true;
+      _missavError = null;
+    } else if (_missavLoading || !_missavHasMore) {
+      return;
+    }
+    final token = _missavToken;
+    final page = _missavPage;
+    _missavLoading = true;
+    try {
+      final result = await MissavRosterSource().fetchRosterPage(
+        page,
+        fetch: actressDefaultFetch(ContentHttp()),
+      );
+      if (!mounted || token != _missavToken) return;
+      final seen = <String>{
+        for (final person in _persons)
+          normalizeActressJsonName(person.displayName),
+        for (final actor in _javdbActors)
+          normalizeActressJsonName(actor.name),
+        for (final actor in _missavActors)
+          normalizeActressJsonName(actor.name),
+      };
+      final fresh = <RosterPerson>[];
+      for (final person in result.persons) {
+        if (person.name.trim().isEmpty) continue;
+        if (!seen.add(normalizeActressJsonName(person.name))) continue;
+        fresh.add(person);
+      }
+      setState(() {
+        _missavActors = reset ? fresh : [..._missavActors, ...fresh];
+        _missavHasMore = result.hasMore;
+        _missavPage = page + 1;
+        _missavLoading = false;
+        if (_noLibraryDb) _loading = false;
+      });
+    } catch (_) {
+      if (!mounted || token != _missavToken) return;
+      setState(() {
+        _missavLoading = false;
+        _missavHasMore = false;
+        _missavError = 'MissAV 暂时连不上，请检查网络后重试';
+        if (_noLibraryDb) _loading = false;
+      });
+    }
+  }
+
+  /// 点 MissAV 合并段的卡：落演员库主页按名搜她的作品。
+  void _openMissavActor(RosterPerson person) {
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ActressNvkuPage(
+          repository: widget.repository,
+          store: widget.store,
+          initialQuery: person.name,
+        ),
+      ),
+    );
   }
 
   /// 名单重置后同步 JavDB 合并段：够格（默认浏览态）就重拉
@@ -1391,6 +1497,7 @@ class _ActressListPageState extends State<ActressListPage> {
       if (target > 0) _scrollController.jumpTo(target);
     });
     _syncJavdbMerge();
+    _syncMissavMerge();
     return true;
   }
 
@@ -1604,7 +1711,9 @@ class _ActressListPageState extends State<ActressListPage> {
                       onTap: () => _setCategoryFilter(''),
                     ),
                     const SizedBox(width: 18),
-                    for (final category in kMissavCategories) ...[
+                    // 2026-11-30 10:56 口径：行内不出「女优一
+                    // 览」「女优排行」（见 kMissavRowCategories）。
+                    for (final category in kMissavRowCategories) ...[
                       AvTabText(
                         label: category.name,
                         selected: _categoryFilter == category.rowId,
@@ -1967,7 +2076,7 @@ class _ActressListPageState extends State<ActressListPage> {
     if (_loadError != null && _persons.isEmpty) {
       return _buildLoadError(colors);
     }
-    if (_persons.isEmpty && _javdbActors.isEmpty) {
+    if (_persons.isEmpty && _javdbActors.isEmpty && _missavActors.isEmpty) {
       // 选了内容分类但映射还没就绪：空是「没就绪」不是
       // 「没人」——说清＋给重试（重试连分类清单一起重读），
       // 不许拿「暂无人物」冒充结论（2026-11-29 真机定案）。
@@ -2014,7 +2123,9 @@ class _ActressListPageState extends State<ActressListPage> {
     // 按名字排序时按姓名首字母分组显示（通讯录式）；JavDB
     // 合并段在场时改走合并平铺网格——分组是本地名单的呈现，
     // JavDB 段整段接在本地名单之后平铺。
-    if (_sort == ActressSort.nameAsc && _javdbActors.isEmpty) {
+    if (_sort == ActressSort.nameAsc &&
+        _javdbActors.isEmpty &&
+        _missavActors.isEmpty) {
       return _buildGroupedList(colors);
     }
     return _buildPersonGrid(colors);
@@ -2024,11 +2135,11 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 拉不到给原因 + 重试（导入提示细条在名单上方常驻、不
   /// 受这里状态影响）；拿到就出演员网格。
   Widget _buildJavdbOnlyBody(ColorScheme colors) {
-    if (_javdbActors.isEmpty) {
-      if (_javdbLoading) {
+    if (_javdbActors.isEmpty && _missavActors.isEmpty) {
+      if (_javdbLoading || _missavLoading) {
         return const Center(child: CircularProgressIndicator());
       }
-      if (_javdbError != null) {
+      if (_javdbError != null || _missavError != null) {
         return Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2040,13 +2151,16 @@ class _ActressListPageState extends State<ActressListPage> {
               ),
               const SizedBox(height: 10),
               Text(
-                _javdbError!,
+                _javdbError ?? _missavError!,
                 style: const TextStyle(color: AvStyle.dim),
               ),
               const SizedBox(height: 12),
               OutlinedButton(
                 key: const ValueKey('actress-list-javdb-retry'),
-                onPressed: () => unawaited(_loadJavdbActors(reset: true)),
+                onPressed: () {
+                  unawaited(_loadJavdbActors(reset: true));
+                  unawaited(_loadMissavActors(reset: true));
+                },
                 child: const Text('重试'),
               ),
             ],
@@ -2067,13 +2181,18 @@ class _ActressListPageState extends State<ActressListPage> {
   Widget _buildPersonGrid(ColorScheme colors) {
     final hasMore =
         (!_noLibraryDb && _hasMore) ||
-        (_javdbMergeEligible && _javdbHasMore);
+        (_javdbMergeEligible && _javdbHasMore) ||
+        (_missavMergeEligible && _missavHasMore);
     return GridView.builder(
       key: const ValueKey('actress-person-list'),
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       gridDelegate: _gridDelegate,
-      itemCount: _persons.length + _javdbActors.length + (hasMore ? 1 : 0),
+      itemCount:
+          _persons.length +
+          _javdbActors.length +
+          _missavActors.length +
+          (hasMore ? 1 : 0),
       itemBuilder: (context, index) {
         if (index < _persons.length) {
           final person = _persons[index];
@@ -2090,6 +2209,17 @@ class _ActressListPageState extends State<ActressListPage> {
             key: ValueKey('actress-javdb-actor-${actor.id}'),
             actor: actor,
             onTap: () => _openJavdbActor(actor),
+          );
+        }
+        final missavIndex = javdbIndex - _javdbActors.length;
+        if (missavIndex < _missavActors.length) {
+          final person = _missavActors[missavIndex];
+          return _MissavActorGridCard(
+            key: ValueKey(
+              'actress-missav-actor-${person.sourceId}',
+            ),
+            person: person,
+            onTap: () => _openMissavActor(person),
           );
         }
         // 尾格不用转圈动画：合并段是后台静默加载，常驻动画会
@@ -2341,6 +2471,68 @@ class _JavdbActorGridCard extends StatelessWidget {
           const SizedBox(height: 2),
           // 合并后一张脸（2026-11-29 用户令）：卡片不带来源
           // 字样，这里只留与本地卡同高的空位对齐版式。
+          const SizedBox(height: 15),
+        ],
+      ),
+    );
+  }
+}
+
+/// MissAV 合并段的人物卡：与 JavDB 段卡同版式（合并后一
+/// 张脸、不带来源字样），头像走 MissAV 名册自带地址。
+class _MissavActorGridCard extends StatelessWidget {
+  const _MissavActorGridCard({
+    super.key,
+    required this.person,
+    required this.onTap,
+  });
+
+  final RosterPerson person;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: AspectRatio(
+              aspectRatio: 1 / 0.85,
+              child: ColoredBox(
+                color: AvStyle.softBg,
+                child: ActressAvatarImage(
+                  name: person.name,
+                  candidates: [person.avatarUrl],
+                  placeholder: Container(
+                    color: const Color(0xFFF0EDE9),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.image_outlined,
+                      color: AvStyle.dim,
+                      size: 22,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            person.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: AvStyle.text,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 2),
           const SizedBox(height: 15),
         ],
       ),

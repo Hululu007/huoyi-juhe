@@ -78,6 +78,12 @@ enum _TailKind {
   missavOnly,
   missavThenJavdbLatest,
   missavThenJavdbUncensored,
+
+  /// 索引型分类（类型/发行商）：站内是索引页、本地映射恒
+  /// 空，整段就是 MissAV 在线索引本身（文件夹条目下钻到
+  /// 作品列表，见 _drillId）——2026-11-30 10:56 口径「其
+  /// 他分类本地取不到就在线补、不许空态」的落点。
+  missavIndex,
 }
 
 class ActressNvkuPage extends StatefulWidget {
@@ -191,13 +197,17 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   var _rankAvatars = <({String name, String url})>[];
 
   /// 当前分类的尾段链种类：只在默认浏览态（无搜词）挂，
-  /// 搜索态维持主流原样。索引型分类（女优一览/类型等）
-  /// 没有在线作品段，不挂。
+  /// 搜索态维持主流原样。索引型分类（类型/发行商）本地
+  /// 恒空，整段挂 MissAV 在线索引（missavIndex）；下钻态
+  /// （已点进某个索引条目）不挂尾段、下钻流自成主流。
   _TailKind get _tailKind {
     if (_query.isNotEmpty) return _TailKind.none;
+    if (_drillId != null) return _TailKind.none;
     final category = missavCategoryOf(_category);
     if (category == null) return _TailKind.none;
-    if (kMissavIndexTids.contains(category.tid)) return _TailKind.none;
+    if (kMissavIndexTids.contains(category.tid)) {
+      return _TailKind.missavIndex;
+    }
     if (kMissavTimeTids.contains(category.tid)) {
       return _TailKind.missavThenJavdbLatest;
     }
@@ -207,9 +217,17 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     return _TailKind.missavOnly;
   }
 
+  /// 索引分类下钻态：点开类型/发行商索引里的一个条目后，
+  /// 作品流改走该条目的在线作品列表（条目网址作目录参数，
+  /// 蜘蛛再问一次即回作品）；null = 未下钻。分类切换/搜索
+  /// 时清掉（见 _setCategory 与 _submitSearch）。
+  String? _drillId;
+  String _drillName = '';
+
   int get _tailStageCount => switch (_tailKind) {
     _TailKind.none => 0,
     _TailKind.missavOnly => 1,
+    _TailKind.missavIndex => 1,
     _TailKind.missavThenJavdbLatest => 2,
     _TailKind.missavThenJavdbUncensored => 2,
   };
@@ -523,6 +541,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       switch (_tailKind) {
         case _TailKind.missavOnly:
           return await _fetchMissavStagePage(page);
+        case _TailKind.missavIndex:
+          return await _fetchMissavStagePage(page);
         case _TailKind.missavThenJavdbLatest:
           if (stage == 0) return await _fetchMissavStagePage(page);
           final client = _javdbClient ??=
@@ -735,6 +755,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   static const _pageSize = 30;
 
   Future<List<Drama>> _fetchPage(int page) async {
+    // 索引下钻态：整段就是该条目的 MissAV 在线作品列表
+    // （本地库不参与），取不到回空（空态带重试）。
+    final drillId = _drillId;
+    if (drillId != null && _query.isEmpty) {
+      try {
+        final result = await widget.repository.catalog(
+          'missav',
+          page: page,
+          category: drillId,
+        );
+        return result.items;
+      } catch (_) {
+        return const [];
+      }
+    }
     // 搜索态维持原有取数（在线目录搜索优先；抛错才落本地
     // 兜底，回空就是回空），MissAV 框架不参与搜索。
     if (_query.isNotEmpty) {
@@ -819,6 +854,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 详情页，没有 JavDB 页签、没有跨站线路接入那套。提不
   /// 出番号的条目照旧走站源形态，不误伤普通条目。
   Future<void> _play(Drama drama) async {
+    // 索引条目（文件夹卡）：点开是下钻到它的作品列表，不
+    // 是播放（Drama.isFolder 的目录下钻口径）。
+    if (drama.isFolder) {
+      setState(() {
+        _drillId = drama.folderId.isNotEmpty ? drama.folderId : drama.id;
+        _drillName = drama.title;
+      });
+      unawaited(_loadWorks(reset: true));
+      return;
+    }
     final opened = await openActressWorkDrama(
       context,
       drama: drama,
@@ -867,13 +912,31 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       return;
     }
     if (next == _query) return;
-    setState(() => _query = next);
+    setState(() {
+      _query = next;
+      _drillId = null;
+      _drillName = '';
+    });
     unawaited(_loadWorks(reset: true));
   }
 
   void _pickCategory(String id) {
-    if (_category == id) return;
-    setState(() => _category = id);
+    if (_category == id && _drillId == null) return;
+    setState(() {
+      _category = id;
+      _drillId = null;
+      _drillName = '';
+    });
+    unawaited(_loadWorks(reset: true));
+  }
+
+  /// 退出索引下钻：回到当前分类的本地＋尾段合并流。
+  void _exitDrill() {
+    if (_drillId == null) return;
+    setState(() {
+      _drillId = null;
+      _drillName = '';
+    });
     unawaited(_loadWorks(reset: true));
   }
 
@@ -1461,8 +1524,37 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               cats,
               padding: const EdgeInsets.fromLTRB(0, 8, 0, 4),
             ),
+          // 索引下钻态：返回行（回分类合并流）＋当前条目名。
+          if (_drillId != null && _query.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 6, 0, 0),
+              child: Row(
+                children: [
+                  TextButton.icon(
+                    key: const ValueKey('nvku-drill-back'),
+                    onPressed: _exitDrill,
+                    icon: const Icon(Icons.arrow_back, size: 18),
+                    label: const Text('返回分类'),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      _drillName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: AvStyle.text,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           _sectionTitle(
-            _query.isEmpty ? _currentCategoryLabel() : '“$_query”的搜索结果',
+            _query.isEmpty
+                ? (_drillId != null ? _drillName : _currentCategoryLabel())
+                : '“$_query”的搜索结果',
             _query.isEmpty ? _worksSubtitle : '',
           ),
           if (_loading)
@@ -1506,11 +1598,15 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   Widget _emptyCategoryNote() {
     final category = missavCategoryOf(_category);
     final hasLocal = category != null && _mapping.hasLocal(category.tid);
+    // 2026-11-30 10:56 口径：分类本地没有就在线补、两头都
+    // 真没有才出空态；旧文案「本地库里没有「X」的作品，
+    // 在线也暂时没取到」在本地为空但在线还没试完时是误导
+    // （正是用户点名删的），不再用。
     final text = category == null
         ? '暂时取不到作品，可以点重试再试一次'
         : hasLocal
         ? '本地库里有这个分类的作品，但这次没取出来，可以点重试再试一次'
-        : '本地库里没有「${category.name}」的作品，在线也暂时没取到，可以点重试再试一次';
+        : '「${category.name}」暂时没有取到作品，可以点重试再试一次';
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
