@@ -20,6 +20,7 @@ import 'actress_ranking_page.dart';
 import 'javdb_actress_merge.dart';
 import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
+import 'mounted_library.dart';
 import 'javdb_api.dart';
 import 'javdb_view.dart';
 import 'whos_fallback.dart';
@@ -252,6 +253,45 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 文件夹/标签/分类缓存的 key 成分，库文件一变就自然失效、重查。
   /// [_loadFilmLibrary] 开库后记下；开库失败时为空，缓存只按路径分。
   var _dbStamp = '';
+
+  /// 作品缓存 scope 备忘（2026-11-30 列表缓存令）：库指纹
+  /// ＋挂载集合戳，页实例内第一次算好后全程用同一个——保
+  /// 证读写同 key（_dbStamp 在 _loadFilmLibrary 后才到位，
+  /// 不备忘会出现同页两套 key）。库真变了走 _boot
+  /// (refresh: true) 全清，不靠 scope 换代。
+  String? _worksScope;
+  var _mountsStamp = '';
+
+  Future<String> _cacheScope() async {
+    final memo = _worksScope;
+    if (memo != null) return memo;
+    try {
+      final entries = await MountedLibraryStore.instance.load();
+      _mountsStamp = [
+        for (final e in entries) '${e.path}|${e.sizeBytes}|${e.mountedAtMs}',
+      ].join(';');
+    } catch (_) {
+      _mountsStamp = '';
+    }
+    return _worksScope = '$_dbStamp|$_mountsStamp';
+  }
+
+  /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。
+  void _persistWorksScreen() {
+    if (_drillId != null) return;
+    NvkuEntryCache.putWorksFirstPage(
+      _category,
+      _query,
+      scope: _worksScope ?? '',
+      rows: List.of(_works),
+      hasMore: _hasMore,
+      tailStage: _tailStage,
+      tailPage: _tailPage,
+      tailDone: _tailDone,
+      primaryDone: _primaryDone,
+      shownCodes: _shownCodes.toList(),
+    );
+  }
 
   /// 女优 tab 是不是已经打开过（2026-11-24 进库不重载）：页签
   /// 用 IndexedStack 常驻，列表页状态才不会在切走时被释放；但
@@ -652,42 +692,42 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       _tailDone = false;
       _primaryDone = false;
       _shownCodes.clear();
-      // 进库不重载：5 分钟内的第一页缓存直接上、不取网络；过期了
-      // 先上旧页、后台悄悄刷一遍再换新页（不转圈、不清列表）。
-      final cached = NvkuEntryCache.worksFirstPage(_category, _query);
-      if (cached != null) {
-        _absorbPrimary(cached.rows);
-        setState(() {
-          _works = cached.rows;
-          _page = 2;
-          _hasMore = _mergedHasMore(cached.hasMore);
-          _loading = false;
-          // 2026-11-25 防卡死：翻页进行中切分类，旧翻页回来代际
-          // 已顶掉直接 return，_loadingMore 会停在 true，之后新
-          // 分类滑到底全被守卫挡掉（只出第一页、再往下翻不动）。
-          // reset 是代际的唯一入口，在这里清标志才是根因修。
-          _loadingMore = false;
-        });
-        if (cached.isFresh) {
-          await _appendTail(generation);
-          return;
-        }
-        final rows = await _fetchPage(1);
+      // 进库不重载（2026-11-30 列表缓存令改版）：落盘缓
+      // 存命中即出、不自动重拉（旧 5 分钟过期后台刷新已
+      // 撤）——分页状态（尾段段/页/尽、已摆番号）连行一
+      // 起恢复，往下翻从断点续；强刷走顶栏/下拉刷新
+      // （_boot(refresh: true) 全清后重取）。下钻态不走
+      // 缓存（key 里没有下钻 id，混了会串列表）。
+      if (_drillId == null) {
+        await NvkuEntryCache.ensureDiskLoaded();
+        final scope = await _cacheScope();
         if (!mounted || generation != _generation) return;
-        NvkuEntryCache.putWorksFirstPage(
+        final cached = NvkuEntryCache.worksFirstPage(
           _category,
           _query,
-          rows: rows,
-          hasMore: rows.length >= _pageSize,
+          scope: scope,
         );
-        _shownCodes.clear();
-        _absorbPrimary(rows);
-        setState(() {
-          _works = rows;
-          _hasMore = _mergedHasMore(rows.length >= _pageSize);
-        });
-        await _appendTail(generation);
-        return;
+        if (cached != null) {
+          _shownCodes
+            ..clear()
+            ..addAll(cached.shownCodes);
+          if (cached.shownCodes.isEmpty) _registerCodes(cached.rows);
+          _tailStage = cached.tailStage;
+          _tailPage = cached.tailPage;
+          _tailDone = cached.tailDone;
+          _primaryDone = cached.primaryDone;
+          setState(() {
+            _works = cached.rows;
+            _page = 2;
+            _hasMore = cached.hasMore;
+            _loading = false;
+            // 2026-11-25 防卡死：reset 是代际唯一入口，
+            // 在这里清翻页标志（旧代际翻页回来顶掉时新分
+            // 类滑到底不被假标志挡住）。
+            _loadingMore = false;
+          });
+          return;
+        }
       }
       setState(() {
         _loading = true;
@@ -698,12 +738,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       });
       final rows = await _fetchPage(1);
       if (!mounted || generation != _generation) return;
-      NvkuEntryCache.putWorksFirstPage(
-        _category,
-        _query,
-        rows: rows,
-        hasMore: rows.length >= _pageSize,
-      );
       _absorbPrimary(rows);
       setState(() {
         _works = rows;
@@ -712,6 +746,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         _loading = false;
       });
       await _appendTail(generation);
+      if (!mounted || generation != _generation) return;
+      _persistWorksScreen();
       return;
     }
     if (_loadingMore || !_hasMore || _loading) return;
@@ -744,6 +780,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         _hasMore = _mergeEligible && !_tailDone;
         _loadingMore = false;
       });
+      // 已展示部分随翻页增量落盘（上限 120 行，防缓存膨
+      // 胀）：下次打开直接恢复到已翻到的深度。
+      if (_works.length <= 120) _persistWorksScreen();
     } catch (_) {
       if (mounted && generation == _generation) {
         setState(() => _loadingMore = false);

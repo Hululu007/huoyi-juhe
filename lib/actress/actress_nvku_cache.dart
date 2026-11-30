@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'actress_adapter_models.dart';
 import 'actress_models.dart';
@@ -178,21 +182,33 @@ class NvkuEntryCache {
     _mainCategories[stamp] = items;
   }
 
-  static String _worksKey(String category, String query) =>
-      '$category|$query';
+  static String _worksKey(String category, String query, String scope) =>
+      '$scope|$category|$query';
 
-  /// 作品第一页缓存（未命中回 null；命中但过期也回记录，由调用方
-  /// 先上旧页、后台悄悄刷）。
-  static NvkuWorksEntry? worksFirstPage(String category, String query) =>
-      _works[_worksKey(category, query)];
+  /// 作品第一页缓存（2026-11-30 列表缓存令改版）：落盘持
+  /// 久化、打开先出缓存不自动重拉——命中即回（不再有 5
+  /// 分钟过期后台刷新），失效只靠 key 里的 scope（库指纹
+  /// ＋挂载集合戳：导入新库/挂载增删自然换 key）与用户手
+  /// 动刷新（[invalidateWorks]）。未命中回 null。
+  static NvkuWorksEntry? worksFirstPage(
+    String category,
+    String query, {
+    String scope = '',
+  }) => _works[_worksKey(category, query, scope)];
 
   static void putWorksFirstPage(
     String category,
     String query, {
     required List<Drama> rows,
     required bool hasMore,
+    String scope = '',
+    int tailStage = 0,
+    int tailPage = 1,
+    bool tailDone = false,
+    bool primaryDone = false,
+    List<String> shownCodes = const [],
   }) {
-    final key = _worksKey(category, query);
+    final key = _worksKey(category, query, scope);
     _works.remove(key);
     while (_works.length >= _maxWorksKeys) {
       _works.remove(_works.keys.first);
@@ -201,7 +217,23 @@ class NvkuEntryCache {
       rows: rows,
       hasMore: hasMore,
       savedAt: DateTime.now(),
+      tailStage: tailStage,
+      tailPage: tailPage,
+      tailDone: tailDone,
+      primaryDone: primaryDone,
+      shownCodes: shownCodes,
     );
+    _scheduleDiskSave();
+  }
+
+  /// 手动刷新：清掉某个作品列表的缓存（内存＋落盘）。
+  static void invalidateWorks(
+    String category,
+    String query, {
+    String scope = '',
+  }) {
+    _works.remove(_worksKey(category, query, scope));
+    _scheduleDiskSave();
   }
 
   /// 人物名单第一页缓存：key 由调用方拼（库指纹 + 换库/数据代次
@@ -226,6 +258,7 @@ class NvkuEntryCache {
       rawOffset: rawOffset,
       savedAt: DateTime.now(),
     );
+    _scheduleDiskSave();
   }
 
   /// 总数缓存：命中且 5 分钟内回值；未命中或过期回 null（过期
@@ -261,17 +294,22 @@ class NvkuEntryCache {
   /// 端出来冒充新映射的结果。名单与分类缓存不动。
   static void clearWorks() {
     _works.clear();
+    _scheduleDiskSave();
   }
 
   /// 只清名单第一页：同 [clearWorks] 的理由，名单页映射
   /// 实质变化时调（映射没就绪时缓存的空名单不许长存）。
   static void clearPersons() {
     _persons.clear();
+    _scheduleDiskSave();
   }
 
   /// 手动刷新 / 库内容变了时全清，下次进库重查。
-  /// 只清缓存，不碰数据库连接与页面状态。
+  /// 只清缓存，不碰数据库连接与页面状态。落盘份一并清
+  /// （2026-11-30 列表缓存令：落盘后 clear 必须连盘清，
+  /// 否则下次冷启又把旧名单端回来）。
   static void clear() {
+    _scheduleDiskSave();
     _folders.clear();
     _tags.clear();
     _siteCategories.clear();
@@ -285,23 +323,299 @@ class NvkuEntryCache {
   /// 测试用：清掉会话缓存，免得一个测试的缓存漏到下一个。
   @visibleForTesting
   static void clearForTest() => clear();
+
+  // —— 落盘层（2026-11-30 列表缓存令）——
+  // 作品第一页与名单第一页落盘到应用支持目录的单个 JSON
+  // 文件：进程重启/宿主换页都不丢。目录解析可注入（测试
+  // 注临时目录）；真机走 path_provider 的支持目录——注
+  // 意：widget 测试假时钟区里 path_provider 通道会挂起，
+  // 页面侧只在真实运行路径上调 [ensureDiskLoaded]，测试
+  // 走内存层不受影响。
+
+  /// 落盘目录解析（测试注入点）。
+  static Future<Directory> Function()? directoryResolver;
+
+  static bool _diskLoaded = false;
+  static Future<void>? _diskLoading;
+  static bool _diskSaveQueued = false;
+
+  static Future<Directory> _diskDirectory() {
+    final resolver = directoryResolver;
+    if (resolver != null) return resolver();
+    return getApplicationSupportDirectory();
+  }
+
+  static Future<File> _diskFile() async {
+    final dir = await _diskDirectory();
+    return File(p.join(dir.path, 'nvku_entry_cache.json'));
+  }
+
+  /// 冷启后第一次读缓存前调：把落盘份读进内存（已有内存
+  /// 项不覆盖）。读不到/坏了当没缓存，不抛。
+  static Future<void> ensureDiskLoaded() {
+    if (_diskLoaded) return Future<void>.value();
+    return _diskLoading ??= () async {
+      try {
+        final file = await _diskFile();
+        if (await file.exists()) {
+          final decoded = jsonDecode(await file.readAsString());
+          if (decoded is Map<String, dynamic>) {
+            final works = decoded['works'];
+            if (works is Map<String, dynamic>) {
+              for (final entry in works.entries) {
+                _works.putIfAbsent(
+                  entry.key,
+                  () => NvkuWorksEntry.fromJson(
+                    (entry.value as Map).cast<String, dynamic>(),
+                  ),
+                );
+              }
+            }
+            final persons = decoded['persons'];
+            if (persons is Map<String, dynamic>) {
+              for (final entry in persons.entries) {
+                _persons.putIfAbsent(
+                  entry.key,
+                  () => NvkuPersonsEntry.fromJson(
+                    (entry.value as Map).cast<String, dynamic>(),
+                  ),
+                );
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // 落盘份读不出来就当没缓存：功能不受影响。
+      }
+      _diskLoaded = true;
+      _diskLoading = null;
+    }();
+  }
+
+  static void _scheduleDiskSave() {
+    if (_diskSaveQueued) return;
+    _diskSaveQueued = true;
+    unawaited(
+      Future<void>.microtask(() async {
+        _diskSaveQueued = false;
+        try {
+          final file = await _diskFile();
+          await file.writeAsString(
+            jsonEncode({
+              'works': {
+                for (final entry in _works.entries)
+                  entry.key: entry.value.toJson(),
+              },
+              'persons': {
+                for (final entry in _persons.entries)
+                  entry.key: entry.value.toJson(),
+              },
+            }),
+          );
+        } catch (_) {
+          // 落不下不挡功能：内存份仍有效。
+        }
+      }),
+    );
+  }
+
+  /// 测试用：只清内存层、不动落盘份（模拟进程冷启时
+  /// 的内存状态，验落盘恢复用）。
+  @visibleForTesting
+  static void clearForTestMemoryOnly() {
+    _folders.clear();
+    _tags.clear();
+    _siteCategories.clear();
+    _localCategories.clear();
+    _mainCategories.clear();
+    _works.clear();
+    _persons.clear();
+    _counts.clear();
+  }
+
+  /// 测试用：落盘状态复位（换注入目录后重读）。
+  @visibleForTesting
+  static void resetDiskForTest() {
+    _diskLoaded = false;
+    _diskLoading = null;
+  }
 }
 
-/// 作品第一页缓存项：行 + 有没有下一页 + 存入时间。
+/// Drama 落盘编解码（缓存展示用全标量字段；peers 只存一
+/// 层，缓存恢复的卡点播走详情页同一条路、不依赖 peers）。
+Map<String, Object?> dramaToCacheJson(Drama drama, {bool shallow = false}) {
+  return {
+    'id': drama.id,
+    'source': drama.source,
+    'sourceId': drama.sourceId,
+    'title': drama.title,
+    'description': drama.description,
+    'cover': drama.cover,
+    'episodes': drama.episodes,
+    'category': drama.category,
+    'vip': drama.vipStatus,
+    'heat': drama.heat,
+    'views': drama.views,
+    'onlineDate': drama.onlineDate,
+    'tags': drama.tags,
+    'releaseStatus': drama.releaseStatus,
+    'kind': drama.kind,
+    'folderId': drama.folderId,
+    'peers': shallow
+        ? const []
+        : [for (final peer in drama.peers) dramaToCacheJson(peer, shallow: true)],
+  };
+}
+
+Drama dramaFromCacheJson(Map<String, dynamic> json) {
+  return Drama(
+    id: json['id']?.toString() ?? '',
+    source: json['source']?.toString() ?? '',
+    sourceId: json['sourceId']?.toString() ?? '',
+    title: json['title']?.toString() ?? '',
+    description: json['description']?.toString() ?? '',
+    cover: json['cover']?.toString() ?? '',
+    episodes: (json['episodes'] as num?)?.toInt() ?? 0,
+    category: json['category']?.toString() ?? '',
+    vip: json['vip'] as bool?,
+    heat: json['heat']?.toString() ?? '',
+    views: json['views']?.toString() ?? '',
+    onlineDate: json['onlineDate']?.toString() ?? '',
+    tags: [
+      for (final tag in (json['tags'] as List?) ?? const []) tag.toString(),
+    ],
+    releaseStatus: json['releaseStatus']?.toString() ?? '',
+    kind: json['kind']?.toString() ?? 'video',
+    folderId: json['folderId']?.toString() ?? '',
+    peers: [
+      for (final peer in (json['peers'] as List?) ?? const [])
+        if (peer is Map) dramaFromCacheJson(peer.cast<String, dynamic>()),
+    ],
+  );
+}
+
+/// ActressPerson 落盘编解码（全字段）。
+Map<String, Object?> personToCacheJson(ActressPerson person) {
+  return {
+    'localId': person.localId,
+    'displayName': person.displayName,
+    'aliases': person.aliases,
+    'sex': person.sex,
+    'avatarUrl': person.avatarUrl,
+    'tags': person.tags,
+    'worksCount': person.worksCount,
+    'rosterWorks': person.rosterWorks,
+    'fromChaoliu': person.fromChaoliu,
+    'fromWhos': person.fromWhos,
+    'fromMissav': person.fromMissav,
+    'chaoliuId': person.chaoliuId,
+    'whosSlug': person.whosSlug,
+    'missavPath': person.missavPath,
+    'missavRank': person.missavRank,
+    'recommended': person.recommended,
+    'filmsSyncedAt': person.filmsSyncedAt,
+    'enrichedAt': person.enrichedAt,
+    'rating': person.rating,
+    'exactWorks': person.exactWorks,
+    'about': person.about,
+    'whosRank': person.whosRank,
+  };
+}
+
+ActressPerson personFromCacheJson(Map<String, dynamic> json) {
+  return ActressPerson(
+    localId: (json['localId'] as num?)?.toInt() ?? 0,
+    displayName: json['displayName']?.toString() ?? '',
+    aliases: [
+      for (final a in (json['aliases'] as List?) ?? const []) a.toString(),
+    ],
+    sex: json['sex']?.toString() ?? '',
+    avatarUrl: json['avatarUrl']?.toString() ?? '',
+    tags: [
+      for (final t in (json['tags'] as List?) ?? const []) t.toString(),
+    ],
+    worksCount: (json['worksCount'] as num?)?.toInt() ?? 0,
+    rosterWorks: (json['rosterWorks'] as num?)?.toInt() ?? 0,
+    fromChaoliu: json['fromChaoliu'] == true,
+    fromWhos: json['fromWhos'] == true,
+    fromMissav: json['fromMissav'] == true,
+    chaoliuId: json['chaoliuId']?.toString() ?? '',
+    whosSlug: json['whosSlug']?.toString() ?? '',
+    missavPath: json['missavPath']?.toString() ?? '',
+    missavRank: (json['missavRank'] as num?)?.toInt(),
+    recommended: json['recommended'] == true,
+    filmsSyncedAt: (json['filmsSyncedAt'] as num?)?.toInt(),
+    enrichedAt: (json['enrichedAt'] as num?)?.toInt(),
+    rating: (json['rating'] as num?)?.toDouble(),
+    exactWorks: (json['exactWorks'] as num?)?.toInt() ?? 0,
+    about: {
+      for (final entry in ((json['about'] as Map?) ?? const {}).entries)
+        entry.key.toString(): entry.value.toString(),
+    },
+    whosRank: (json['whosRank'] as num?)?.toInt(),
+  );
+}
+
+/// 作品第一页缓存项：行 + 有没有下一页 + 存入时间 + 尾段
+/// 链状态（2026-11-30 列表缓存令：落盘恢复时连分页状态
+/// 一起恢复，打开不重拉已展示部分、往下翻从断点续）。
 class NvkuWorksEntry {
   const NvkuWorksEntry({
     required this.rows,
     required this.hasMore,
     required this.savedAt,
+    this.tailStage = 0,
+    this.tailPage = 1,
+    this.tailDone = false,
+    this.primaryDone = false,
+    this.shownCodes = const [],
   });
 
   final List<Drama> rows;
   final bool hasMore;
   final DateTime savedAt;
+  final int tailStage;
+  final int tailPage;
+  final bool tailDone;
+  final bool primaryDone;
+  final List<String> shownCodes;
 
-  /// 5 分钟内算新鲜：再进直接用、不取网络。
+  /// 旧口径新鲜判定（保留供既有调用/测试）：落盘改版后作
+  /// 品缓存不再按 TTL 失效，本判定只剩参考意义。
   bool get isFresh =>
       DateTime.now().difference(savedAt) < NvkuEntryCache.worksTtl;
+
+  Map<String, Object?> toJson() => {
+    'rows': [for (final row in rows) dramaToCacheJson(row)],
+    'hasMore': hasMore,
+    'savedAt': savedAt.toIso8601String(),
+    'tailStage': tailStage,
+    'tailPage': tailPage,
+    'tailDone': tailDone,
+    'primaryDone': primaryDone,
+    'shownCodes': shownCodes,
+  };
+
+  factory NvkuWorksEntry.fromJson(Map<String, dynamic> json) {
+    return NvkuWorksEntry(
+      rows: [
+        for (final row in (json['rows'] as List?) ?? const [])
+          if (row is Map) dramaFromCacheJson(row.cast<String, dynamic>()),
+      ],
+      hasMore: json['hasMore'] == true,
+      savedAt:
+          DateTime.tryParse(json['savedAt']?.toString() ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0),
+      tailStage: (json['tailStage'] as num?)?.toInt() ?? 0,
+      tailPage: (json['tailPage'] as num?)?.toInt() ?? 1,
+      tailDone: json['tailDone'] == true,
+      primaryDone: json['primaryDone'] == true,
+      shownCodes: [
+        for (final code in (json['shownCodes'] as List?) ?? const [])
+          code.toString(),
+      ],
+    );
+  }
 }
 
 /// 人物名单第一页缓存项：第一页人物 + 有没有下一页 + 翻页原始
@@ -322,4 +636,28 @@ class NvkuPersonsEntry {
 
   /// 滚动偏移：存入时为 0，列表页切走/切筛选前回写。
   double scrollOffset = 0;
+
+  Map<String, Object?> toJson() => {
+    'persons': [for (final person in persons) personToCacheJson(person)],
+    'hasMore': hasMore,
+    'rawOffset': rawOffset,
+    'savedAt': savedAt.toIso8601String(),
+    'scrollOffset': scrollOffset,
+  };
+
+  factory NvkuPersonsEntry.fromJson(Map<String, dynamic> json) {
+    final entry = NvkuPersonsEntry(
+      persons: [
+        for (final row in (json['persons'] as List?) ?? const [])
+          if (row is Map) personFromCacheJson(row.cast<String, dynamic>()),
+      ],
+      hasMore: json['hasMore'] == true,
+      rawOffset: (json['rawOffset'] as num?)?.toInt() ?? 0,
+      savedAt:
+          DateTime.tryParse(json['savedAt']?.toString() ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0),
+    );
+    entry.scrollOffset = (json['scrollOffset'] as num?)?.toDouble() ?? 0;
+    return entry;
+  }
 }

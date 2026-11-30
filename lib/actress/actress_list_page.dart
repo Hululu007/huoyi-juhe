@@ -513,6 +513,11 @@ class _ActressListPageState extends State<ActressListPage> {
     // 筛选，见 _personsCacheStamp），命中直接上屏、免查库。此前名单第一页只活
     // 在 State 里，切区回来全量重查、还要再等一轮总览。
     if (!mounted || generation != _generation) return;
+    // 落盘名单缓存先读进内存（2026-11-30 列表缓存令）：
+    // 冷启后第一次进名单页，进程级缓存是空的，落盘份在
+    // 这里接上——命中就不查库、不重拉合并。
+    await NvkuEntryCache.ensureDiskLoaded();
+    if (!mounted || generation != _generation) return;
     if (_restorePersonsFromEntryCache()) return;
     // 2026-11-22 用户令最终口径：库缺失/空库不再自动生成（不灌
     // 内置 json 种子、不走互联网同步），空态如实提示导入 .sql
@@ -1815,6 +1820,22 @@ class _ActressListPageState extends State<ActressListPage> {
   }
 
 
+  /// 刷新钮（2026-11-30 列表缓存令）：清名单缓存（含落
+  /// 盘份）后重查第一页，合并段（JavDB/MissAV 名册）随
+  /// _loadPage 的既有同步点重新合并。
+  Widget _refreshButton() {
+    return IconButton(
+      key: const ValueKey('actress-list-refresh'),
+      tooltip: '刷新',
+      visualDensity: VisualDensity.compact,
+      icon: const Icon(Icons.refresh_rounded),
+      onPressed: () {
+        NvkuEntryCache.clearPersons();
+        unawaited(_loadPage(reset: true));
+      },
+    );
+  }
+
   /// 设置齿轮（独立模式顶栏用）：数据库导入/管理全部收
   /// 进这个弹窗，顶栏不再排一列横幅。有任务在跑时齿轮
   /// 换成小转圈。内嵌模式不用它——设置入口并进宿主搜索
@@ -1860,6 +1881,9 @@ class _ActressListPageState extends State<ActressListPage> {
                   ],
                 ),
               ),
+            // 手动刷新（2026-11-30 列表缓存令）：名单平常
+            // 先出缓存不自动重拉，要新数据点这里强刷。
+            _refreshButton(),
             // 2026-11-21 用户令：右上角“影视库”按钮没用，删掉。
             _settingsButton(),
     ];
