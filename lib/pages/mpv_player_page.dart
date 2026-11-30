@@ -53,6 +53,7 @@ class MpvPlayerPage extends StatefulWidget {
     this.store,
     this.shortSeries = false,
     required this.onFallbackToExo,
+    this.onSwitchToMdk,
   });
 
   final String bookId;
@@ -70,6 +71,11 @@ class MpvPlayerPage extends StatefulWidget {
   /// 切回 EXO：参数为当前集下标与当前播放位置，门面据此以全量
   /// 原始参数重建 PlayerPage 替换本页。
   final void Function(int episodeIndex, Duration? position) onFallbackToExo;
+
+  /// 改选 MDK（第三内核批）：调用方先把偏好落盘，本回调让门面
+  /// 以全量原始参数、不带 forceExo 重建，路由按新偏好落 MDK 页。
+  /// 为空时改选 MDK 退化为切回 EXO（不丢用户所在集与位置）。
+  final void Function(int episodeIndex, Duration? position)? onSwitchToMdk;
 
   @override
   State<MpvPlayerPage> createState() => _MpvPlayerPageState();
@@ -494,6 +500,11 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     if (selected == null || selected == PlaybackKernel.mpv) return;
     await PlayerPreferences.setKernel(selected);
     if (!mounted) return;
+    if (selected == PlaybackKernel.mdk && widget.onSwitchToMdk != null) {
+      unawaited(_persistProgress());
+      widget.onSwitchToMdk!(_index, _started ? _position : null);
+      return;
+    }
     _switchToExo();
   }
 

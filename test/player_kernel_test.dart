@@ -72,6 +72,15 @@ void main() {
       expect(PlaybackKernel.parse('ijk'), PlaybackKernel.exo);
       expect(PlaybackKernel.parse(''), PlaybackKernel.exo);
     });
+
+    test('三核齐全：mdk 可解析、枚举恰好三值', () {
+      expect(PlaybackKernel.parse('mdk'), PlaybackKernel.mdk);
+      expect(PlaybackKernel.values, [
+        PlaybackKernel.exo,
+        PlaybackKernel.mpv,
+        PlaybackKernel.mdk,
+      ]);
+    });
   });
 
   group('effectivePlaybackKernel', () {
@@ -86,6 +95,17 @@ void main() {
       );
       expect(
         effectivePlaybackKernel(PlaybackKernel.exo, isAndroid: true),
+        PlaybackKernel.exo,
+      );
+    });
+
+    test('安卓＋选了 MDK 生效 MDK，非安卓回 EXO', () {
+      expect(
+        effectivePlaybackKernel(PlaybackKernel.mdk, isAndroid: true),
+        PlaybackKernel.mdk,
+      );
+      expect(
+        effectivePlaybackKernel(PlaybackKernel.mdk, isAndroid: false),
         PlaybackKernel.exo,
       );
     });
@@ -110,6 +130,16 @@ void main() {
       expect(PlayerPreferences.kernel.value, PlaybackKernel.mpv);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('player_kernel_id'), 'mpv');
+    });
+
+    test('落盘值 mdk 读回为 MDK；setKernel(mdk) 写回落盘', () async {
+      SharedPreferences.setMockInitialValues({'player_kernel_id': 'mdk'});
+      await PlayerPreferences.loadKernel();
+      expect(PlayerPreferences.kernel.value, PlaybackKernel.mdk);
+      await PlayerPreferences.setKernel(PlaybackKernel.exo);
+      await PlayerPreferences.setKernel(PlaybackKernel.mdk);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('player_kernel_id'), 'mdk');
     });
   });
 
