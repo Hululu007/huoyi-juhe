@@ -277,8 +277,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。
+  /// 空结果不落盘：取数失败/真空都不能把空屏钉进缓存，
+  /// 否则下次打开命中空缓存、重试也绕不出去。
   void _persistWorksScreen() {
     if (_drillId != null) return;
+    if (_works.isEmpty) return;
     NvkuEntryCache.putWorksFirstPage(
       _category,
       _query,
@@ -582,7 +585,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         case _TailKind.missavOnly:
           return await _fetchMissavStagePage(page);
         case _TailKind.missavIndex:
-          return await _fetchMissavStagePage(page);
+          final (rows, hasMore) = await _fetchMissavStagePage(page);
+          return ([for (final d in rows) _asIndexEntry(d)], hasMore);
         case _TailKind.missavThenJavdbLatest:
           if (stage == 0) return await _fetchMissavStagePage(page);
           final client = _javdbClient ??=
@@ -615,6 +619,29 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     } catch (_) {
       return (const <Drama>[], false);
     }
+  }
+
+  /// 索引条目再标记（2026-11-30 MissAV 三修①）：站点条
+  /// 目模型没有文件夹标记，索引页（类型/发行商）回来的
+  /// 子分类条目到页面时 kind 恒是 video——不补标记，点
+  /// 卡会被当作品打开、落到无集数的死胡同，下钻永远触
+  /// 发不了（真机「分类点开没有作品」的断链点）。口径：
+  /// 索引语境里提不出番号的条目就是子分类文件夹（点开
+  /// 下钻），带番号的是真作品、原样保留。
+  Drama _asIndexEntry(Drama drama) {
+    if (drama.isFolder) return drama;
+    if (actressCodeOfDrama(drama) != null) return drama;
+    return Drama(
+      id: drama.id,
+      source: drama.source,
+      sourceId: drama.sourceId,
+      title: drama.title,
+      description: drama.description,
+      cover: drama.cover,
+      category: drama.category,
+      kind: 'folder',
+      folderId: drama.id,
+    );
   }
 
   /// 这部作品的番号是不是已经摆出来了（尾段去重判定）。
@@ -707,7 +734,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           _query,
           scope: scope,
         );
-        if (cached != null) {
+        if (cached != null && cached.rows.isNotEmpty) {
           _shownCodes
             ..clear()
             ..addAll(cached.shownCodes);
@@ -804,7 +831,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           page: page,
           category: drillId,
         );
-        return result.items;
+        // 下钻结果里可能还有一层索引（子分类下再分小
+        // 类）：无番号条目同样再标记成文件夹、继续下钻；
+        // 带番号的才是真作品。
+        return [for (final d in result.items) _asIndexEntry(d)];
       } catch (_) {
         return const [];
       }
@@ -1659,6 +1689,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         OutlinedButton(
           key: const ValueKey('nvku-empty-retry'),
           onPressed: () {
+            // 重试先失效本分类缓存（防命中空/旧缓存绕不
+            // 出去），再连映射一起重取。
+            NvkuEntryCache.invalidateWorks(
+              _category,
+              _query,
+              scope: _worksScope ?? '',
+            );
             unawaited(_loadCategories());
             unawaited(_loadWorks(reset: true));
           },
