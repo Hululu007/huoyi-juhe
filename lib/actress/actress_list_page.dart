@@ -724,14 +724,11 @@ class _ActressListPageState extends State<ActressListPage> {
 
   /// 打开数据库管理页（设置区与空态共用入口）。
   Future<void> _openDbManagePage() async {
-    final dbPath = await actressWorkingDbPath();
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ActressDbManagePage(
-          dbPath: dbPath,
-          closeDatabase: _db.close,
-          reloadDatabase: _manualReloadDb,
+          onLibraryChanged: _manualReloadDb,
           repository: widget.repository,
           store: widget.store,
         ),

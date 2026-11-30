@@ -251,10 +251,16 @@ class JavCodeMeta {
     required String id,
     required String title,
     String sourceId = '',
+    String remark = '',
     List<({String name, String avatarUrl})> dbFemale = const [],
     List<({String name, String avatarUrl})> dbMale = const [],
   }) {
-    final code = resolveCode(id: id, title: title, sourceId: sourceId);
+    var code = resolveCode(id: id, title: title, sourceId: sourceId);
+    // 备注兜底（凡人基点口径 graft，整搬批切片 4）：id/标题都
+    // 抠不出番号时再看备注（详情页集名/备注里常带番号）。
+    if (code.isEmpty && remark.trim().isNotEmpty) {
+      code = resolveCode(id: '', title: remark, sourceId: sourceId);
+    }
     if (code.isNotEmpty) {
       final byCode = metaForCode(code);
       if (byCode != null || dbFemale.isNotEmpty || dbMale.isNotEmpty) {

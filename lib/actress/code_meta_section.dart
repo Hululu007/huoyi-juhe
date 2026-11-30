@@ -228,14 +228,22 @@ Future<CodeMeta?> loadCodeMetaForDrama({
   required String dramaId,
   required String title,
   required String sourceId,
+  String remark = '',
   Future<DbCodeCast> Function(String code)? dbCastLoader,
 }) async {
   try {
-    final code = JavCodeMeta.resolveCode(
+    var code = JavCodeMeta.resolveCode(
       id: dramaId,
       title: title,
       sourceId: sourceId,
     );
+    if (code.isEmpty && remark.trim().isNotEmpty) {
+      code = JavCodeMeta.resolveCode(
+        id: '',
+        title: remark,
+        sourceId: sourceId,
+      );
+    }
     final results = await Future.wait([
       JavCodeMeta.instance,
       if (code.isNotEmpty)
@@ -249,6 +257,7 @@ Future<CodeMeta?> loadCodeMetaForDrama({
       id: dramaId,
       title: title,
       sourceId: sourceId,
+      remark: remark,
       dbFemale: dbCast.female,
       dbMale: dbCast.male,
     );
