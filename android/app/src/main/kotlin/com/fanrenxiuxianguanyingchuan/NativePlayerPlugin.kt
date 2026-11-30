@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -501,10 +502,14 @@ class NativePlayerPlugin internal constructor(
                 } else {
                     AudioRateEngine.BUILT_IN
                 }
+                // 渲染方式（表面/纹理）：缺省/未知取值退回表面默认档。
+                val renderMode = PlayerRenderMode.fromName(
+                    call.argument<String>("renderMode")
+                )
                 handleCreate(
                     cdnUrl,
                     keyHex,
-                    PlayerBuildOptions(decoder, audioOnly, rateEngine),
+                    PlayerBuildOptions(decoder, audioOnly, rateEngine, renderMode),
                     // 起播位置：在 prepare() 之前交给 ExoPlayer，等于「初始播放
                     // 位置」而不是「已准备完再 seek」。负值/缺省当 0。
                     call.argument<Number>("startPositionMs")?.toLong()?.coerceAtLeast(0L) ?: 0L,
@@ -1060,6 +1065,8 @@ class NativePlayerPlugin internal constructor(
     private fun createPlayer(playerId: Int, options: PlayerBuildOptions, diagnosticUrl: String? = null, configure: (ExoPlayer) -> Unit) {
         if (!attachedToEngine || !pendingPlayerIds.remove(playerId)) return
         var producer: TextureRegistry.SurfaceProducer? = null
+        var textureEntry: TextureRegistry.SurfaceTextureEntry? = null
+        var textureSurface: Surface? = null
         var player: ExoPlayer? = null
         var output: NativeVideoOutput? = null
         try {
@@ -1068,9 +1075,23 @@ class NativePlayerPlugin internal constructor(
             // buffer at each animated display size, causing black video frames.
             // MediaCodec supplies the buffer dimensions; don't resize the
             // producer to match the description panel's Flutter rectangle.
-            producer = textureRegistry.createSurfaceProducer()
+            // 渲染方式分流（渲染切换批）：默认表面档走上面的
+            // SurfaceProducer；用户在菜单里选了纹理档时真走 legacy
+            // SurfaceTexture 路径（createSurfaceTexture＋Surface），
+            // 上面注释所述的 GL 拷贝/realloc 代价对该档如实成立，
+            // 不因有了开关而改口。
+            if (options.renderMode == PlayerRenderMode.TEXTURE) {
+                textureEntry = textureRegistry.createSurfaceTexture()
+                textureSurface = Surface(textureEntry.surfaceTexture())
+            } else {
+                producer = textureRegistry.createSurfaceProducer()
+            }
             player = playerFactory(flutterBinding.applicationContext, options)
-            output = NativeVideoOutput(player, producer)
+            output = if (textureEntry != null) {
+                NativeVideoOutput(player, textureEntry, textureSurface!!)
+            } else {
+                NativeVideoOutput(player, producer!!)
+            }
             players[playerId] = PlayerInstance(playerId, player, output, diagnosticUrl)
             output.attach()
             setupPlayerListener(playerId, player, diagnosticUrl)
@@ -1104,6 +1125,16 @@ class NativePlayerPlugin internal constructor(
                             TAG,
                             "producer cleanup failed: ${releaseError.javaClass.simpleName}"
                         )
+                    }
+                    // 纹理档半成品同样要收：output 没建成时 entry/surface
+                    // 还在本函数手里，不能漏放。
+                    try {
+                        textureSurface?.release()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        textureEntry?.release()
+                    } catch (_: Throwable) {
                     }
                 }
             }
@@ -1669,6 +1700,24 @@ internal enum class VideoDecoderPreference {
 }
 
 /**
+ * EXO 渲染方式（与 Dart 侧 `PlayerRenderMode` 同名同值）。
+ *
+ * [SURFACE] 走 SurfaceProducer（默认）；[TEXTURE] 走 legacy
+ * SurfaceTexture（createSurfaceTexture＋Surface）——经 GL 拷贝、
+ * 尺寸动画时 realloc 会黑帧，是用户点名要的可选档，代价如实
+ * 保留在 createPlayer 的注释里。
+ */
+internal enum class PlayerRenderMode {
+    SURFACE,
+    TEXTURE;
+
+    companion object {
+        /** 缺省/未知取值退回表面（默认档，与 Dart 侧默认一致）。 */
+        fun fromName(value: String?): PlayerRenderMode = entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: SURFACE
+    }
+}
+
+/**
  * 听书倍速的变速实现（与 Dart 侧 `AudioRateEngine` 同名，issue #129）。
  *
  * [BUILT_IN] = Media3 自带的 Sonic 时伸缩（`SonicAudioProcessor`，默认行为）；
@@ -1702,7 +1751,8 @@ internal enum class AudioRateEngine(val wireName: String) {
 internal data class PlayerBuildOptions(
     val decoder: VideoDecoderPreference = VideoDecoderPreference.AUTOMATIC,
     val audioOnly: Boolean = false,
-    val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN
+    val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN,
+    val renderMode: PlayerRenderMode = PlayerRenderMode.SURFACE
 ) {
     /** 真正生效的变速引擎：视频播放器永远强制内建变速。 */
     val effectiveRateEngine: AudioRateEngine

@@ -116,6 +116,47 @@ class PlayerPreferences {
     }
   }
 
+  static const _renderModeKey = 'player_render_mode';
+
+  /// EXO 渲染方式选择（渲染切换批，默认表面）：起播关键路径上
+  /// 同步读内存值（与内核偏好同理，不能 await 读盘），由
+  /// NativePlayer.create 随通道参数下发、原生按值分流两条真
+  /// 路径。只有 EXO 面有这个概念：MPV/MDK 面不读此值。切换只
+  /// 落盘，下次打开视频时生效，不打断正在播的这一集。
+  static final ValueNotifier<PlayerRenderMode> renderMode =
+      ValueNotifier<PlayerRenderMode>(PlayerRenderMode.surface);
+  static bool _renderModeLoaded = false;
+
+  static Future<void> loadRenderMode() async {
+    if (_renderModeLoaded) return;
+    _renderModeLoaded = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      renderMode.value = PlayerRenderMode.parse(
+        preferences.getString(_renderModeKey),
+      );
+    } catch (_) {
+      // 异常时退回默认表面
+    }
+  }
+
+  /// 重置测试状态，让下一次 [loadRenderMode] 重新读取。
+  @visibleForTesting
+  static void resetRenderModeForTest() {
+    _renderModeLoaded = false;
+    renderMode.value = PlayerRenderMode.surface;
+  }
+
+  static Future<void> setRenderMode(PlayerRenderMode value) async {
+    renderMode.value = value;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(_renderModeKey, value.id);
+    } catch (_) {
+      // 忽略持久化失败
+    }
+  }
+
   /// 官方 `player_control_panel_opt_v645.playrate_list` 的实测档位（用户设备
   /// 官方截图 + 横屏子列表证据）：含 2x/3x，**没有 1.75x**。
   static const playbackRates = <double>[0.75, 1, 1.25, 1.5, 2, 3];
@@ -179,6 +220,27 @@ class PlayerPreferences {
     _autoAdvanceWrites = settled;
     return write;
   }
+}
+
+/// EXO 渲染方式（渲染切换批）。
+///
+/// [surface] 走原生 SurfaceProducer：解码缓冲直达，是默认档；
+/// [texture] 走 legacy SurfaceTexture：经 GL 拷贝、尺寸动画时
+/// realloc 可能黑帧（原生侧注释事实），仅作用户点名要的可选档，
+/// 个别设备上可作备选。id 与原生通道参数 `renderMode` 的取值
+/// 一字不差。
+enum PlayerRenderMode {
+  surface('surface', '表面', 'SurfaceProducer 直达渲染，默认'),
+  texture('texture', '纹理', '传统 SurfaceTexture 路径，个别设备可作备选');
+
+  const PlayerRenderMode(this.id, this.label, this.description);
+
+  final String id;
+  final String label;
+  final String description;
+
+  static PlayerRenderMode parse(String? value) => PlayerRenderMode.values
+      .firstWhere((m) => m.id == value, orElse: () => PlayerRenderMode.surface);
 }
 
 /// 视频解码器偏好。

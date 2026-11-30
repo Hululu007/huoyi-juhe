@@ -41,6 +41,8 @@ class PlayerEmbedPageActions {
     this.onPipAutoEnterChanged,
     this.kernel,
     this.onKernelChanged,
+    this.renderMode,
+    this.onRenderModeChanged,
     required this.mutedDefault,
     required this.onMutedDefaultChanged,
     required this.adBlockEnabled,
@@ -101,6 +103,13 @@ class PlayerEmbedPageActions {
   /// 下次打开视频时生效，不打断正在播的这一集。
   final PlaybackKernel? kernel;
   final ValueChanged<PlaybackKernel>? onKernelChanged;
+
+  /// EXO 渲染方式（表面／纹理，渲染切换批）。回调为空 = 当前形态
+  /// 不摆这一行（MPV/MDK 面没有渲染方式概念、内嵌面不摆；只有
+  /// EXO 全屏播放页摆）。切换只改偏好，下次打开视频时生效，
+  /// 不打断正在播的这一集（与切核同口径）。
+  final PlayerRenderMode? renderMode;
+  final ValueChanged<PlayerRenderMode>? onRenderModeChanged;
   final bool mutedDefault;
   final ValueChanged<bool> onMutedDefaultChanged;
   final bool adBlockEnabled;
@@ -325,6 +334,7 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
   late bool _backgroundPlay = widget.pageActions.backgroundPlay;
   late bool _pipAutoEnter = widget.pageActions.pipAutoEnter;
   late PlaybackKernel? _kernel = widget.pageActions.kernel;
+  late PlayerRenderMode? _renderMode = widget.pageActions.renderMode;
   late bool _mutedDefault = widget.pageActions.mutedDefault;
   late bool _adBlock = widget.pageActions.adBlockEnabled;
   late bool? _danmakuEnabled = widget.danmakuEnabled;
@@ -692,6 +702,14 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
             value: _kernel!.label,
             onTap: () => _pickKernel(context),
           ),
+        if (_actions.onRenderModeChanged != null && _renderMode != null)
+          _navRow(
+            key: const ValueKey('embed-menu-render-mode'),
+            icon: Icons.layers_outlined,
+            label: '渲染方式',
+            value: _renderMode!.label,
+            onTap: () => _pickRenderMode(context),
+          ),
         if (_actions.onOpenListenMode != null)
           _navRow(
             key: const ValueKey('embed-menu-listen'),
@@ -823,6 +841,21 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
     if (picked == null) return;
     setState(() => _kernel = picked);
     _actions.onKernelChanged!(picked);
+  }
+
+  Future<void> _pickRenderMode(BuildContext context) async {
+    final picked = await showEmbedRadioSheet<PlayerRenderMode>(
+      context,
+      title: '渲染方式（下次打开视频时生效）',
+      options: [
+        for (final mode in PlayerRenderMode.values)
+          (mode, mode.label, mode.description),
+      ],
+      current: _renderMode ?? PlayerRenderMode.surface,
+    );
+    if (picked == null) return;
+    setState(() => _renderMode = picked);
+    _actions.onRenderModeChanged!(picked);
   }
 
   Widget _section(String title) => Padding(

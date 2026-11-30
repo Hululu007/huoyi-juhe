@@ -16,16 +16,34 @@ import io.flutter.view.TextureRegistry
  * - [floating] — the #24 background floating window: the decoder temporarily
  *   renders to the overlay's SurfaceView and comes back to whichever Flutter
  *   surface is current when playback returns.
+ *
+ * A third starting state shares the [swapped] representation: when the user
+ * picks the texture render mode, the output is constructed directly on a
+ * legacy SurfaceTexture entry (see the secondary constructor) and never has
+ * a producer at all. [swapped] is true from birth in that case, so the
+ * software-decoder swap is a no-op — the decoder is already where it would
+ * swap to.
  */
 internal class NativeVideoOutput(
     private val player: Player,
-    private val producer: TextureRegistry.SurfaceProducer
+    private val producer: TextureRegistry.SurfaceProducer?
 ) : TextureRegistry.SurfaceProducer.Callback {
     private var released = false
     private var needsSurface = true
     private var surfaceTextureEntry: TextureRegistry.SurfaceTextureEntry? = null
     private var surfaceTextureSurface: Surface? = null
     private var swapped = false
+
+    /** Texture render mode: start on the given SurfaceTexture entry/surface. */
+    constructor(
+        player: Player,
+        entry: TextureRegistry.SurfaceTextureEntry,
+        surface: Surface
+    ) : this(player, null) {
+        surfaceTextureEntry = entry
+        surfaceTextureSurface = surface
+        swapped = true
+    }
 
     /**
      * True while the decoder renders to the floating overlay instead of the
@@ -36,11 +54,20 @@ internal class NativeVideoOutput(
     private var floating = false
 
     val textureId: Long
-        get() = surfaceTextureEntry?.id() ?: producer.id()
+        get() = surfaceTextureEntry?.id() ?: producer?.id() ?: -1L
 
     fun attach() {
-        if (released || swapped) return
-        producer.setCallback(this)
+        if (released) return
+        if (swapped) {
+            // Born on a SurfaceTexture (texture render mode): there is no
+            // producer callback to wait for, bind the decoder directly.
+            // (After a mid-playback swap this state is unreachable here —
+            // attach() runs once at construction, before any swap.)
+            if (!floating) surfaceTextureSurface?.let { player.setVideoSurface(it) }
+            needsSurface = false
+            return
+        }
+        producer?.setCallback(this)
         onSurfaceAvailable()
     }
 
@@ -53,7 +80,8 @@ internal class NativeVideoOutput(
         if (!needsSurface) return
         // A restored producer may return a different Surface. Never keep the
         // Surface returned before cleanup or bind it back to the decoder.
-        player.setVideoSurface(producer.surface)
+        val currentProducer = producer ?: return
+        player.setVideoSurface(currentProducer.surface)
         needsSurface = false
     }
 
@@ -96,7 +124,7 @@ internal class NativeVideoOutput(
         if (swapped) {
             surfaceTextureSurface?.let { player.setVideoSurface(it) }
         } else {
-            player.setVideoSurface(producer.surface)
+            producer?.surface?.let { player.setVideoSurface(it) }
         }
     }
 
@@ -137,11 +165,11 @@ internal class NativeVideoOutput(
         swapped = true
         needsSurface = false
         try {
-            producer.setCallback(null)
+            producer?.setCallback(null)
         } catch (_: Throwable) {
         }
         try {
-            producer.release()
+            producer?.release()
         } catch (_: Throwable) {
         }
         return entry.id()
@@ -149,19 +177,19 @@ internal class NativeVideoOutput(
 
     fun rotationCorrection(formatRotationDegrees: Int): Int =
         if (swapped) 0
-        else if (!producer.handlesCropAndRotation() &&
+        else if (producer?.handlesCropAndRotation() != true &&
             formatRotationDegrees in listOf(90, 180, 270)
         ) formatRotationDegrees else 0
 
     /** 诊断用：producer 是否已代劳裁剪与旋转（决定上面那条分支）。 */
     fun handlesCropAndRotation(): Boolean =
-        swapped || producer.handlesCropAndRotation()
+        swapped || (producer?.handlesCropAndRotation() ?: false)
 
     fun release() {
         if (released) return
         released = true
         try {
-            if (!swapped) producer.setCallback(null)
+            if (!swapped) producer?.setCallback(null)
         } finally {
             // The decoder must stop writing before Flutter releases the
             // surface. The producer owns Surface.release(), including cleanup.
@@ -175,7 +203,7 @@ internal class NativeVideoOutput(
                         surfaceTextureEntry?.release()
                     }
                 } else {
-                    producer.release()
+                    producer?.release()
                 }
             }
         }

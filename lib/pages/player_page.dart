@@ -2762,6 +2762,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         unawaited(PlayerPreferences.setKernel(value));
         setState(() {});
       },
+      // 渲染方式只在 EXO 面构建处接线（本页即 EXO 全屏页）：
+      // MPV/MDK 面没有这个概念，不摆行也不读此偏好。
+      renderMode: PlayerPreferences.renderMode.value,
+      onRenderModeChanged: (value) {
+        unawaited(PlayerPreferences.setRenderMode(value));
+        setState(() {});
+      },
       mutedDefault: _defaultMute,
       onMutedDefaultChanged: _setDefaultMute,
       adBlockEnabled: AdBlockPreference.enabledListenable.value,
