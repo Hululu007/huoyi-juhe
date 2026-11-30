@@ -27,8 +27,10 @@
 //   库有自带线路、先播数据库）时不触发。
 // - 并行预搜 + 预约切线（2026-11-30，Yumilo B 档吸收）：
 //   番号解析命中即起探活（不等用户点开在线页签），候选随
-//   命中逐行落定、先到先显；自动播仍以「用户打开过在线页
-//   签」为门——预搜只备候选，绝不在用户没看页签时抢播。
+//   命中逐行落定、先到先显；自动播缺省以「用户打开过在线
+//   页签」为门——预搜只备候选，绝不在用户没看页签时抢
+//   播；宿主可关门（autoPlayNeedsTabOpen=false，演员库作
+//   品详情页按裁决 #13 进页自动起播时关）。
 //   宿主开 reserveEnabled（片库详情页）时点 chip = 预约：
 //   明确选中态 + onReserveChanged 通知宿主；本页会话还没
 //   起播过任何搜线时预约即起播，已在播则只预约不打断；
@@ -127,6 +129,7 @@ class JavdbDetailSections extends StatefulWidget {
     this.onAutoPlayLine,
     this.onProbeFound,
     this.autoPlaySuppressed = false,
+    this.autoPlayNeedsTabOpen = true,
     this.reserveEnabled = false,
     this.onReserveChanged,
   });
@@ -158,6 +161,13 @@ class JavdbDetailSections extends StatefulWidget {
   /// true 时探活与接入照常，自动播不触发；由 true 变 false
   /// （宿主判定数据库无线路落定）时再补触发。
   final bool autoPlaySuppressed;
+
+  /// 自动播是否以「用户打开过在线页签」为门（预搜批口
+  /// 径，缺省开）：关时（演员库作品详情页，裁决 #13 进页
+  /// 自动起播）预搜探到的线路不等页签打开即可交宿主起
+  /// 播；宿主侧的压住判定（autoPlaySuppressed）与竞速协
+  /// 调仍照旧。
+  final bool autoPlayNeedsTabOpen;
 
   /// 预约模式（片库详情页开）：点线路 chip = 预约/取消预
   /// 约（明确选中态），不再是无条件点播；关时 chip 照旧
@@ -488,11 +498,13 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
   /// 压住中 / 已触发 / 正在试 / 用户手动播过，一律不触发。
   /// 预约行（2026-11-30）优先于行序：预约行先试、且试的
   /// 是预约的那条线本身；预约行已试过/没探到时回落行序。
-  /// 用户没打开过在线页签时不触发（预搜只备候选不抢播）。
+  /// 用户没打开过在线页签时不触发（预搜只备候选不抢
+  /// 播）——宿主关掉 [JavdbDetailSections.autoPlayNeedsTabOpen]
+  /// 时此门摘除（演员库作品详情页，裁决 #13）。
   void _maybeAutoPlay() {
     if (widget.onAutoPlayLine == null) return;
     if (widget.autoPlaySuppressed) return;
-    if (!_onlineTabOpened) return;
+    if (widget.autoPlayNeedsTabOpen && !_onlineTabOpened) return;
     if (_autoPlayDone || _autoPlayBusy || _manualPlayed) return;
     final ordered = <JavdbOnlineRow>[
       if (_reservedProviderId != null)
