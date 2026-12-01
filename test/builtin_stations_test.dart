@@ -277,4 +277,172 @@ void main() {
       );
     });
   });
+
+  group('整包指纹快路（站点加载复用）', () {
+    // 小清单夹具：一 py 站 + 一直播 m3u，资产字节全走内存注入，
+    // 字节读数计数——快路成立时第二程不得再读任何资产字节。
+    const pyAsset = 'assets/stations/demo.py';
+    const m3uAsset = 'assets/stations/live/demo.m3u';
+    late Directory supportDir;
+    late Map<String, List<int>> assetBytes;
+    late int byteReads;
+    late String versionTag;
+    late String manifestJson;
+
+    String buildManifest() => jsonEncode([
+      {
+        'id': 'seed_demo',
+        'name': '演示站',
+        'zone': 'video',
+        'contentType': 'video',
+        'adult': false,
+        'sort': 1,
+        'kind': 'pyImport',
+        'file': 'demo.py',
+      },
+      {
+        'id': 'demo_live',
+        'name': '演示直播',
+        'zone': 'live',
+        'contentType': 'video',
+        'adult': false,
+        'sort': 2,
+        'kind': 'liveM3u',
+        'file': 'demo.m3u',
+      },
+    ]);
+
+    setUp(() async {
+      supportDir = await Directory.systemTemp.createTemp('builtin_fastpath_');
+      SharedPreferences.setMockInitialValues({});
+      SourceRegistry.instance.debugResetForTest();
+      BuiltinStations.instance.debugResetForTest();
+      assetBytes = {
+        pyAsset: utf8.encode('class Spider:\n    pass\n'),
+        m3uAsset: utf8.encode('#EXTM3U\n#EXTINF:-1,演示\nhttp://x/1\n'),
+      };
+      byteReads = 0;
+      versionTag = '2026.12.1+1';
+      manifestJson = buildManifest();
+      BuiltinStations.debugAssetLoader = (asset) async {
+        expect(asset, BuiltinStations.manifestAsset);
+        return manifestJson;
+      };
+      BuiltinStations.debugAssetBytesLoader = (asset) async {
+        byteReads++;
+        final bytes = assetBytes[asset];
+        if (bytes == null) throw StateError('未知资产 $asset');
+        return ByteData.sublistView(Uint8List.fromList(bytes));
+      };
+      BuiltinStations.debugSupportDirectoryProvider = () async => supportDir;
+      BuiltinStations.debugAppVersionProvider = () async => versionTag;
+    });
+
+    tearDown(() async {
+      BuiltinStations.debugAssetLoader = null;
+      BuiltinStations.debugAssetBytesLoader = null;
+      BuiltinStations.debugSupportDirectoryProvider = null;
+      BuiltinStations.debugAppVersionProvider = null;
+      BuiltinStations.instance.debugResetForTest();
+      LiveSources.manifestSources = [];
+      if (await supportDir.exists()) {
+        await supportDir.delete(recursive: true);
+      }
+    });
+
+    File stampFile() =>
+        File('${supportDir.path}/builtin_stations/bundle_stamp.json');
+    File pyTarget() =>
+        File('${supportDir.path}/builtin_stations/code/demo.py');
+
+    test('二次打开走复用路：不再读资产字节、登记行与直播照常产出', () async {
+      await BuiltinStations.instance.ensureLoaded();
+      expect(BuiltinStations.instance.loadFailed, isFalse);
+      expect(byteReads, 2, reason: '首程全量物化应读 py＋m3u 两份资产');
+      expect(await stampFile().exists(), isTrue, reason: '全量后应留整包戳');
+
+      // 模拟下次冷启：只清进程内装载态，落盘文件与整包戳保留。
+      BuiltinStations.instance.debugResetForTest();
+      byteReads = 0;
+      await BuiltinStations.instance.ensureLoaded();
+      expect(BuiltinStations.instance.loadFailed, isFalse);
+      expect(byteReads, 0, reason: '整包戳验过必须走快路，不许再读资产字节');
+      final entries = BuiltinStations.instance.entries;
+      expect(entries.length, 1);
+      expect(entries.single.extra['path'], pyTarget().path);
+      expect(await pyTarget().exists(), isTrue);
+      final live = LiveSources.manifestSources.singleWhere(
+        (s) => s.id == 'demo_live',
+      );
+      expect(File(live.endpoint).existsSync(), isTrue);
+    });
+
+    test('包版本变化（升级换资产）触发全量重载、新内容落盘', () async {
+      await BuiltinStations.instance.ensureLoaded();
+      expect(await pyTarget().readAsString(), contains('pass'));
+
+      // 升级：版本标记变、py 内容变（同清单同文件名）。
+      versionTag = '2026.12.1+2';
+      assetBytes[pyAsset] = utf8.encode('class Spider:\n    pass  # v2\n');
+      BuiltinStations.instance.debugResetForTest();
+      byteReads = 0;
+      await BuiltinStations.instance.ensureLoaded();
+      expect(byteReads, greaterThan(0), reason: '包变了必须回全量路重读资产');
+      expect(await pyTarget().readAsString(), contains('v2'));
+    });
+
+    test('清单变化触发全量重载', () async {
+      await BuiltinStations.instance.ensureLoaded();
+      // 清单原文变（多加一站）→ 清单哈希对不上 → 全量路。
+      final rows = (jsonDecode(manifestJson) as List).cast<Map>();
+      rows.add({
+        'id': 'seed_demo2',
+        'name': '演示站二',
+        'zone': 'video',
+        'contentType': 'video',
+        'adult': false,
+        'sort': 3,
+        'kind': 'pyImport',
+        'file': 'demo2.py',
+      });
+      manifestJson = jsonEncode(rows);
+      assetBytes['assets/stations/demo2.py'] = utf8.encode(
+        'class Spider:\n    pass\n',
+      );
+      BuiltinStations.instance.debugResetForTest();
+      byteReads = 0;
+      await BuiltinStations.instance.ensureLoaded();
+      expect(byteReads, greaterThan(0), reason: '清单变了必须回全量路');
+      expect(BuiltinStations.instance.entries.length, 2);
+    });
+
+    test('落盘文件被截断（大小变）时快路拒绝、全量路修复', () async {
+      await BuiltinStations.instance.ensureLoaded();
+      final full = await pyTarget().readAsString();
+      await pyTarget().writeAsString(full.substring(0, 4));
+      BuiltinStations.instance.debugResetForTest();
+      byteReads = 0;
+      await BuiltinStations.instance.ensureLoaded();
+      expect(byteReads, greaterThan(0), reason: '大小对不上必须回全量路');
+      expect(await pyTarget().readAsString(), full);
+    });
+
+    test('整包戳损坏回退全量路：不抛错、装载照常成功', () async {
+      await BuiltinStations.instance.ensureLoaded();
+      await stampFile().writeAsString('{{{不是 JSON');
+      BuiltinStations.instance.debugResetForTest();
+      byteReads = 0;
+      await BuiltinStations.instance.ensureLoaded();
+      expect(BuiltinStations.instance.loadFailed, isFalse);
+      expect(byteReads, greaterThan(0), reason: '戳坏了走全量路而不是卡死');
+      expect(BuiltinStations.instance.entries.length, 1);
+      // 全量路跑完应把整包戳重写成可验状态，第三程再走快路。
+      final decoded = jsonDecode(await stampFile().readAsString());
+      expect(decoded, isA<Map>());
+      BuiltinStations.instance.debugResetForTest();
+      byteReads = 0;
+      await BuiltinStations.instance.ensureLoaded();
+      expect(byteReads, 0);
+    });
+  });
 }

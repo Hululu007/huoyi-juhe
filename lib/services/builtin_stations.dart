@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'app_update.dart';
 import 'live_sources.dart';
 import 'source_registry.dart';
 import 'zakatv_builtin.dart';
@@ -20,7 +21,9 @@ import 'zakatv_builtin.dart';
 ///    [BuiltinStationRow]）；
 /// 2. py / m3u 文件从 rootBundle 拷落盘到
 ///    `<appSupport>/builtin_stations/code/`（sha256 戳判重，
-///    内容没变不重写）；
+///    内容没变不重写）；全量物化后另留整包戳（清单哈希＋包
+///    版本＋逐文件大小/哈希），下程冷启验戳通过即直接复用
+///    落盘文件，不再全量读资产算哈希（整包指纹快路）；
 /// 3. 产登记行 [SourceEntry]：extra 与旧 buildSqlSiteEntries
 ///    逐键一致，仅 sqlManaged 改名 builtinManaged、bundled 改名
 ///    builtin，另加 internal 标记（演员库内部借用的行不在用户
@@ -279,7 +282,16 @@ class BuiltinStations {
   /// 测试接缝：非 null 时用注入的支持目录代替 path_provider。
   static Future<Directory> Function()? debugSupportDirectoryProvider;
 
+  /// 测试接缝：非 null 时用注入的包版本标记代替更新桥读数
+  /// （整包指纹的包身份一段，见 _BundleStamp）。
+  static Future<String> Function()? debugAppVersionProvider;
+
   List<BuiltinStationRow>? _rowsCache;
+
+  /// manifest 原文的 sha256（整包指纹的清单一段）：随
+  /// [manifest] 读入时一并算好，debugResetForTest 随行缓存
+  /// 一起清。
+  String? _manifestSha256;
   List<SourceEntry> _entries = const [];
 
   /// 本程装载是否失败（manifest 读不到/解析为空）：对账据此
@@ -299,9 +311,23 @@ class BuiltinStations {
     final text = loader != null
         ? await loader(manifestAsset)
         : await rootBundle.loadString(manifestAsset);
+    _manifestSha256 = sha256.convert(utf8.encode(text)).toString();
     final rows = parseBuiltinManifest(text);
     _rowsCache = rows;
     return rows;
+  }
+
+  /// 当前安装包的版本标记（整包指纹的包身份一段）：包内资产
+  /// 只随安装包变化，本项目发版纪律里 versionCode 逐版递增，
+  /// 故「清单哈希＋版本标记＋落盘文件大小」能等价认出同一份
+  /// 资产内容（见 _tryFastPath 的判据说明）。桥读不到时回
+  /// 全零标记：同装同标记、升级必变（安卓桥恒可读）。
+  Future<String> _appVersionTag() async {
+    final provider = debugAppVersionProvider;
+    if (provider != null) return provider();
+    final version = await AppUpdateBridge.instance.currentVersion();
+    return '${version.major}.${version.minor}.${version.patch}'
+        '+${version.build}';
   }
 
   Future<ByteData> _assetBytes(String asset) {
@@ -338,7 +364,9 @@ class BuiltinStations {
       }
       final support = await _supportDir();
       final codeDir = Directory('${support.path}/builtin_stations/code');
-      final codePaths = <String, String>{};
+      // 有落盘文件的行（py/legado/m3u）先成表：整包指纹快路与
+      // 全量物化路共用同一份（行 → 资产路径/落盘文件）对位。
+      final fileRows = <({BuiltinStationRow row, String asset, File target})>[];
       for (final row in rows) {
         final file = row.file;
         if (file == null) continue;
@@ -354,8 +382,44 @@ class BuiltinStations {
         final targetDir = isLive
             ? Directory('${codeDir.path}/live')
             : codeDir;
-        final path = await _materialize(asset, targetDir, file);
-        if (path != null) codePaths[row.id] = path;
+        fileRows.add((
+          row: row,
+          asset: asset,
+          target: File('${targetDir.path}/$file'),
+        ));
+      }
+      // 快路（整包指纹复用）：上一程全量物化留下的整包戳与
+      // 当前包对得上、落盘文件逐个在位且大小无差，就直接认
+      // 落盘文件、不再把全部资产字节读出来逐个算哈希（旧路
+      // 每冷启全量读＋哈希约 41MB，其中直播 m3u 占 38MB，
+      // 登记行要等全程跑完才产出——用户报的「每次打开都从
+      // 头加载站点」）。判据是内容指纹三段：manifest 原文
+      // sha256（清单变即失效）＋安装包版本标记（资产只随包
+      // 变、版本逐版递增，包变即失效）＋逐文件落盘大小（文件
+      // 被删/截断/换内容改大小即失效）；任一段对不上回全量
+      // 路，绝不凭时间戳或恒真标记放行。
+      var codePaths = await _tryFastPath(support, fileRows);
+      if (codePaths == null) {
+        codePaths = <String, String>{};
+        final fingerprints = <String, ({int size, String sha256})>{};
+        var allMaterialized = true;
+        for (final item in fileRows) {
+          final result = await _materialize(item.asset, item.target);
+          if (result == null) {
+            allMaterialized = false;
+            continue;
+          }
+          codePaths[item.row.id] = result.path;
+          fingerprints[item.row.id] = (
+            size: result.size,
+            sha256: result.sha256,
+          );
+        }
+        // 全数落位成功才写整包戳：缺一站就不留戳，下一程仍
+        // 走全量路把缺口补上，不让快路把残缺状态钉死。
+        if (allMaterialized) {
+          await _writeBundleStamp(support, fingerprints);
+        }
       }
       _entries = buildBuiltinSiteEntries(rows, codePaths: codePaths);
       _assembleLiveSources(rows, codePaths);
@@ -366,12 +430,78 @@ class BuiltinStations {
     }
   }
 
+  /// 整包戳文件：`<appSupport>/builtin_stations/bundle_stamp.json`。
+  static File _bundleStampFile(Directory support) =>
+      File('${support.path}/builtin_stations/bundle_stamp.json');
+
+  /// 读整包戳并逐项验快路判据（见 _ensureLoadedImpl 快路注）：
+  /// 全过回 id → 落盘路径，任一不过回 null 走全量路。戳文件
+  /// 缺失/内容损坏/形态不对一律回 null——快路只是省事，验
+  /// 不过就老实全量，绝不抛错挡装载。
+  Future<Map<String, String>?> _tryFastPath(
+    Directory support,
+    List<({BuiltinStationRow row, String asset, File target})> fileRows,
+  ) async {
+    try {
+      final stampFile = _bundleStampFile(support);
+      if (!await stampFile.exists()) return null;
+      final decoded = jsonDecode(await stampFile.readAsString());
+      if (decoded is! Map) return null;
+      if (decoded['manifestSha256'] != _manifestSha256) return null;
+      if (decoded['appVersion'] != await _appVersionTag()) return null;
+      final files = decoded['files'];
+      if (files is! Map) return null;
+      final codePaths = <String, String>{};
+      for (final item in fileRows) {
+        final record = files[item.row.id];
+        if (record is! Map) return null;
+        final size = (record['size'] as num?)?.toInt();
+        if (size == null) return null;
+        if (!await item.target.exists()) return null;
+        if (await item.target.length() != size) return null;
+        codePaths[item.row.id] = item.target.path;
+      }
+      return codePaths;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 写整包戳（全量物化全数成功后）：记清单哈希、包版本标记
+  /// 与逐文件（大小＋内容 sha256）。写失败不挡装载（下一程
+  /// 无戳可验、自然走全量路）。
+  Future<void> _writeBundleStamp(
+    Directory support,
+    Map<String, ({int size, String sha256})> fingerprints,
+  ) async {
+    try {
+      final stampFile = _bundleStampFile(support);
+      await stampFile.parent.create(recursive: true);
+      await stampFile.writeAsString(
+        jsonEncode({
+          'manifestSha256': _manifestSha256,
+          'appVersion': await _appVersionTag(),
+          'files': {
+            for (final entry in fingerprints.entries)
+              entry.key: {
+                'size': entry.value.size,
+                'sha256': entry.value.sha256,
+              },
+          },
+        }),
+        flush: true,
+      );
+    } catch (_) {
+      // 戳写不下只是下程多走一遍全量路，不算装载失败。
+    }
+  }
+
   /// asset 文件拷落盘：同目录留 `<file>.sha256` 戳，戳一致且
   /// 文件在则跳过。单文件失败回 null（只丢这一站，不整表归零）。
-  Future<String?> _materialize(
+  /// 成功回落盘路径＋内容指纹（大小＋sha256），供整包戳登记。
+  Future<({String path, int size, String sha256})?> _materialize(
     String asset,
-    Directory dir,
-    String fileName,
+    File target,
   ) async {
     try {
       final data = await _assetBytes(asset);
@@ -380,17 +510,20 @@ class BuiltinStations {
         data.lengthInBytes,
       );
       final hash = sha256.convert(bytes).toString();
-      final target = File('${dir.path}/$fileName');
-      final stamp = File('${dir.path}/$fileName.sha256');
+      final stamp = File('${target.path}.sha256');
       if (await target.exists() && await stamp.exists()) {
-        if ((await stamp.readAsString()).trim() == hash) {
-          return target.path;
+        // 戳对得上还要核落盘大小：旧路只认戳，落盘文件被截断/
+        // 损坏（戳完好）时会被原样放行、坏文件永远修不回来；
+        // 大小对不上就走下面的重写（缓存损坏回退全量口径）。
+        if ((await stamp.readAsString()).trim() == hash &&
+            await target.length() == bytes.length) {
+          return (path: target.path, size: bytes.length, sha256: hash);
         }
       }
-      await dir.create(recursive: true);
+      await target.parent.create(recursive: true);
       await target.writeAsBytes(bytes, flush: true);
       await stamp.writeAsString(hash, flush: true);
-      return target.path;
+      return (path: target.path, size: bytes.length, sha256: hash);
     } catch (_) {
       return null;
     }
@@ -552,6 +685,7 @@ class BuiltinStations {
   /// 测试专用重置：清掉缓存与装载状态。生产代码不调。
   void debugResetForTest() {
     _rowsCache = null;
+    _manifestSha256 = null;
     _entries = const [];
     loadFailed = false;
     _loaded = false;
