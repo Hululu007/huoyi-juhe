@@ -864,9 +864,10 @@ String _formatApkPluginSize(int bytes) {
   return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
 }
 
-/// 仓库区段：拉索引 → 先静默对账已装包的新版 → 列可见条目
-/// （名/版本/站数/大小）→ 点装下载校验安装。卸载过的包按记录
-/// 隐藏（见 visibleApkRepoEntries）。已装条目长按可卸载。
+/// 仓库区段：拉索引 → 先静默对账已装包的新版 → 三排网格列
+/// 可见条目（卡面：图标/包名/状态一行）→ 点卡下载校验安装。
+/// 卸载过的包按记录隐藏（见 visibleApkRepoEntries）。已装
+/// 条目长按可卸载。
 class ApkPluginRepoSection extends StatefulWidget {
   const ApkPluginRepoSection({super.key, this.repo, required this.onChanged});
 
@@ -1069,45 +1070,99 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
               style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
             ),
           ),
-        for (final entry in visible) _repoEntryRow(entry),
+        if (visible.isNotEmpty) _repoEntryGrid(visible),
       ],
     );
   }
 
-  Widget _repoEntryRow(ApkRepoEntry entry) {
+  /// 仓库条目三排网格（用户 2026-12-01 18:07 截图点名改网格）：
+  /// 一行三卡（宽屏 4 列，与本页已装网格同口径），卡面照三排
+  /// 定版——上图（包图标）下名、状态收成卡内小字一行。区段本体
+  /// 在「我的」页的滚动列里，网格 shrinkWrap 不自滚。
+  Widget _repoEntryGrid(List<ApkRepoEntry> entries) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final columns = width >= 500 ? 4 : 3;
+          const spacing = 8.0;
+          final tileWidth = (width - spacing * (columns - 1)) / columns;
+          // 卡高 = 图带（16:9）＋ 名（两行）＋ 状态一行 ＋ 内边距。
+          final extent = tileWidth * 9 / 16 + 70;
+          return GridView.builder(
+            key: const ValueKey('apk-repo-grid'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: spacing,
+              mainAxisExtent: extent,
+            ),
+            itemCount: entries.length,
+            itemBuilder: (context, index) => _repoEntryCard(entries[index]),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _repoEntryCard(ApkRepoEntry entry) {
     final account = _accountOf(entry.pluginId);
     final installed = account != null &&
         IdjPluginManifest.compareVersions(account.version, entry.version) >= 0;
     final busy = _busy.contains(entry.pluginId);
-    final meta = StringBuffer('v${entry.version}');
-    if (entry.stations > 0) meta.write(' · ${entry.stations} 个站');
-    final size = _formatApkPluginSize(entry.size);
-    if (size.isNotEmpty) meta.write(' · $size');
-    final row = Container(
+    // 状态小字一行：已装显「已安装」；未装显版本·大小；下载中
+    // 显「安装中…」。原单列行的「站数」不进卡面（别把一整行
+    // 信息硬塞进卡，任务口径）。
+    final String status;
+    if (busy) {
+      status = '安装中…';
+    } else if (installed) {
+      status = '已安装';
+    } else {
+      final size = _formatApkPluginSize(entry.size);
+      status = size.isEmpty ? 'v${entry.version}' : 'v${entry.version} · $size';
+    }
+    final card = Container(
       key: ValueKey('apk-repo-row-${entry.pluginId}'),
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: moyiDarkCardBorder),
       ),
-      child: Row(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const ApkPluginFileMark(),
-          const SizedBox(width: 10),
-          Expanded(
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Container(
+              color: moyiDarkCardFill,
+              alignment: Alignment.center,
+              child: const ApkPluginFileMark(),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   entry.name,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 14, color: Colors.white),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Colors.white,
+                    height: 1.25,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  meta.toString(),
+                  status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 12,
                     color: moyiMutedOnDark,
@@ -1116,33 +1171,20 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
               ],
             ),
           ),
-          if (installed)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12),
-              child: Text(
-                '已安装',
-                style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
-              ),
-            )
-          else
-            FilledButton(
-              key: ValueKey('apk-repo-install-${entry.pluginId}'),
-              onPressed: busy ? null : () => unawaited(_installEntry(entry)),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                textStyle: const TextStyle(fontSize: 13),
-              ),
-              child: Text(busy ? '安装中…' : '安装'),
-            ),
         ],
       ),
     );
-    // 已装条目长按卸载（与已装列表同一确认框）。
-    if (account == null) return row;
+    // 行为与原单列行一致，只是承载手势换到整卡：未装点卡安装
+    // （原行尾「安装」钮的同一条 _installEntry 链）；有账目时长
+    // 按卸载（与已装列表同一确认框）。两手势可并存：装了旧版
+    // 时点按装新版、长按也能卸。
     return GestureDetector(
-      onLongPress: () => unawaited(_uninstallAccount(account)),
-      child: row,
+      key: installed ? null : ValueKey('apk-repo-install-${entry.pluginId}'),
+      onTap: installed || busy ? null : () => unawaited(_installEntry(entry)),
+      onLongPress: account == null
+          ? null
+          : () => unawaited(_uninstallAccount(account)),
+      child: card,
     );
   }
 }
