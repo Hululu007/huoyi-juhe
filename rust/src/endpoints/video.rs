@@ -199,19 +199,18 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
         // 密钥连同 codec 标记回给它自己转码（上游 #485／df57bc3 同款口径）。
         // 未声明的调用方永远走不到这里，原拒绝结论不变。
         let mut codec = "";
-        let resolved = if transcodes_bytevc2
-            && !matches!(resolved, VideoSourceResolution::Found(_, _))
-        {
-            match transcodable_source(&parsed, &fallback_bodies) {
-                VideoSourceResolution::Found(url, key) => {
-                    codec = BYTEVC2_CODEC;
-                    VideoSourceResolution::Found(url, key)
+        let resolved =
+            if transcodes_bytevc2 && !matches!(resolved, VideoSourceResolution::Found(_, _)) {
+                match transcodable_source(&parsed, &fallback_bodies) {
+                    VideoSourceResolution::Found(url, key) => {
+                        codec = BYTEVC2_CODEC;
+                        VideoSourceResolution::Found(url, key)
+                    }
+                    _ => resolved,
                 }
-                _ => resolved,
-            }
-        } else {
-            resolved
-        };
+            } else {
+                resolved
+            };
 
         // 官方 `wp3/o1.java:301-347` 的 `isSupportShowLandIcon` 按服务端
         // `vertical` 决定竖屏剧集是否给「全屏观看」（竖屏不给）。该字段随
@@ -953,8 +952,7 @@ async fn resolve_video_source_fallback_status(
                     // 二次请求（上游 df57bc3 同款）。未声明时不留、行为不变。
                     if transcodes_bytevc2 {
                         if let Some(cache) = fallback_bodies {
-                            let mut cache =
-                                cache.lock().unwrap_or_else(|error| error.into_inner());
+                            let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
                             cache
                                 .entry(fallback_url.clone())
                                 .or_insert_with(|| fallback_data.clone());
