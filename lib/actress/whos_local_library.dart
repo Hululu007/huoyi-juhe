@@ -464,6 +464,35 @@ class WhosLocalLibrary {
     return index.videoTotal(query: query);
   }
 
+  /// 非数据库模式（JSON 内存 / 资产索引）的主分类诚实闸：
+  /// 这两种模式的条目都没有主分类数据，调用方给了主分类
+  /// 过滤（[videoCategory] 或 [videoCategories] 任一非空）
+  /// 却没给厂牌键时，内存里无从按主分类筛——必须回空，
+  /// 绝不拿未过滤总流冒充该分类（2026-12-02 修复，与火蚁
+  /// 侧 JSON 兜底同型病：此前主分类组被整组静默丢掉、只给
+  /// 主分类的分类全回总流，点哪个分类都是同一批）。给了
+  /// 厂牌键时维持既有近似口径：只按厂牌在内存里筛。资产
+  /// 模式的目录只有一个主分类「日本AV」（整个目录都是），
+  /// 只给「日本AV」时不算过滤、照常出总流。
+  bool _mainsUnfilterable({
+    required String videoCategory,
+    required List<String> videoCategories,
+    required List<String> brands,
+    required bool assetMode,
+  }) {
+    if (brands.any((key) => key.trim().isNotEmpty)) return false;
+    final mains = <String>{
+      if (videoCategory.trim().isNotEmpty) videoCategory.trim(),
+      for (final name in videoCategories)
+        if (name.trim().isNotEmpty) name.trim(),
+    };
+    if (mains.isEmpty) return false;
+    if (assetMode && mains.length == 1 && mains.first == '日本AV') {
+      return false;
+    }
+    return true;
+  }
+
   /// 取一页（异步版）：数据库模式按页查库，JSON 模式走内存同步取。
   /// 同步版 page() 只服务 JSON 模式（测试与旧调用方），数据库模式
   /// 下它回空——调用方一律用这个。
@@ -471,7 +500,8 @@ class WhosLocalLibrary {
   /// （2026-11-29 自火蚁合并批搬入）：一组库主分类名 + 一
   /// 组厂牌键，命中任一即归属（数据库模式走影视库的同名
   /// 参数；JSON/资产模式没有主分类数据，只能按厂牌在内存
-  /// 里筛，主分类组忽略）。
+  /// 里筛，主分类组经 [_mainsUnfilterable] 诚实闸处理：
+  /// 只给主分类、没给厂牌时回空，不拿总流冒充）。
   Future<List<WhosLocalWork>> pageAsync({
     String category = '',
     String query = '',
@@ -483,6 +513,14 @@ class WhosLocalLibrary {
   }) async {
     final db = _dbService;
     if (db == null) {
+      if (_mainsUnfilterable(
+        videoCategory: videoCategory,
+        videoCategories: videoCategories,
+        brands: brands,
+        assetMode: _assetIndex != null,
+      )) {
+        return const [];
+      }
       if (_assetIndex != null) {
         return _assetPage(
           category: category,
@@ -532,6 +570,14 @@ class WhosLocalLibrary {
   }) async {
     final db = _dbService;
     if (db == null) {
+      if (_mainsUnfilterable(
+        videoCategory: videoCategory,
+        videoCategories: videoCategories,
+        brands: brands,
+        assetMode: _assetIndex != null,
+      )) {
+        return 0;
+      }
       if (_assetIndex != null) {
         if (videoCategory.isNotEmpty && videoCategory != '日本AV') return 0;
         if (brands.isNotEmpty) {
