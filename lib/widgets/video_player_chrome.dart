@@ -612,16 +612,25 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   );
 
   /// 全屏请求的方向：feed 的「横屏钮」进来（[openFullScreen]）一律横屏；
-  /// 其余按片源宽高比，竖版片源铺满竖屏。
+  /// 其余按片源的**显示**宽高比，竖版片源铺满竖屏。
+  ///
+  /// 显示宽高按片源旋转元数据折算：编码竖版＋90/270 旋转标记的片源实际
+  /// 显示为横版，只按原始编码尺寸判会永远请求竖屏、横不过来。
   ///
   /// 尺寸未知时返回 null，即不发新请求、保持当前方向。未知在连播切集时
   /// 最常见（新播放器还没解码）：无论按哪边兜底，都会让正在看的方向突然
   /// 翻一下（issue #59 是竖屏兜底造成的回弹）。
   List<DeviceOrientation>? get _fullScreenOrientationsForSource {
     if (_entryLandscape) return _fullScreenLandscapeOrientations;
-    final width = widget.player?.videoWidth ?? 0;
-    final height = widget.player?.videoHeight ?? 0;
+    var width = widget.player?.videoWidth ?? 0;
+    var height = widget.player?.videoHeight ?? 0;
     if (width <= 0 || height <= 0) return null;
+    final formatRotation = widget.player?.videoFormatRotation ?? 0;
+    if (formatRotation == 90 || formatRotation == 270) {
+      final swap = width;
+      width = height;
+      height = swap;
+    }
     return height > width
         ? _fullScreenPortraitOrientations
         : _fullScreenLandscapeOrientations;

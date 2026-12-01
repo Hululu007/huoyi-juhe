@@ -241,10 +241,12 @@ class MemoryDramaDownloadStore implements DramaDownloadStore {
 class FakeNativePlayer extends NativePlayer {
   int width;
   int height;
+  int formatRotation;
 
   FakeNativePlayer({
     this.width = 1920,
     this.height = 1080,
+    this.formatRotation = 0,
     // 传 [Duration.zero] 模拟「create 完成时还不知道时长」：之后用
     // [emitDuration] 补发 `duration` 事件。
     this.totalDuration = const Duration(minutes: 2),
@@ -298,6 +300,8 @@ class FakeNativePlayer extends NativePlayer {
   int get videoWidth => width;
   @override
   int get videoHeight => height;
+  @override
+  int get videoFormatRotation => formatRotation;
   @override
   Stream<Duration> get positionStream => positions.stream;
   @override

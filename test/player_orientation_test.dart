@@ -148,6 +148,78 @@ void main() {
     await player.dispose();
   });
 
+  testWidgets(
+    'a portrait-encoded video with a 90-degree rotation goes fullscreen in landscape',
+    (tester) async {
+      // 编码竖版（1080×1920）但带 90° 旋转标记、实际显示为横版的片源：
+      // 判据只看原始编码尺寸时会永远请求竖屏，用户点全屏横不过来。
+      final orientations = _OrientationLog()..install(tester);
+      final player = FakeNativePlayer(
+        width: 1080,
+        height: 1920,
+        formatRotation: 90,
+      );
+
+      await tester.pumpWidget(_app(player));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(orientations.last, [
+        'DeviceOrientation.landscapeLeft',
+        'DeviceOrientation.landscapeRight',
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
+
+  testWidgets(
+    'a portrait-encoded video with a 270-degree rotation goes fullscreen in landscape',
+    (tester) async {
+      final orientations = _OrientationLog()..install(tester);
+      final player = FakeNativePlayer(
+        width: 1080,
+        height: 1920,
+        formatRotation: 270,
+      );
+
+      await tester.pumpWidget(_app(player));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(orientations.last, [
+        'DeviceOrientation.landscapeLeft',
+        'DeviceOrientation.landscapeRight',
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
+
+  testWidgets(
+    'a landscape-encoded video with a 90-degree rotation goes fullscreen in portrait',
+    (tester) async {
+      // 反向同理：编码横版＋旋转标记、实际显示为竖版，应请求竖屏。
+      final orientations = _OrientationLog()..install(tester);
+      final player = FakeNativePlayer(
+        width: 1920,
+        height: 1080,
+        formatRotation: 90,
+      );
+
+      await tester.pumpWidget(_app(player));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pumpAndSettle();
+      expect(orientations.last, ['DeviceOrientation.portraitUp']);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
+
   testWidgets('the feed landscape entry keeps landscape for a portrait video', (
     tester,
   ) async {

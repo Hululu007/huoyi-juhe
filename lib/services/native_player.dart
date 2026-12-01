@@ -355,6 +355,7 @@ class NativePlayer {
   int _videoWidth = 0;
   int _videoHeight = 0;
   int _videoRotationCorrection = 0;
+  int _videoFormatRotation = 0;
   Object? _lastError;
 
   Duration get position => _position;
@@ -371,6 +372,13 @@ class NativePlayer {
 
   /// Clockwise rotation not applied by the native texture backend.
   int get videoRotationCorrection => _videoRotationCorrection;
+
+  /// 片源自身的旋转元数据（Media3 上报的 formatRotation）：编码尺寸是竖版
+  /// 时靠它把画面转成横版显示，判显示方向必须以它为准。与
+  /// [videoRotationCorrection] 区分：后者是纹理后端未施加的修正量，
+  /// SurfaceProducer 自行处理旋转时为 0，拿它判方向会把横版显示的片源
+  /// 误判成竖版（全屏永远请求竖屏）。
+  int get videoFormatRotation => _videoFormatRotation;
 
   /// 画面显示宽高比（已计入旋转修正）：90/270 时宽高互换。
   /// 直播两处播放区用它包 AspectRatio，画面按原始比例显示、不拉伸
@@ -1094,6 +1102,12 @@ class NativePlayer {
           _videoRotationCorrection =
               rotation is num && const [90, 180, 270].contains(rotation)
               ? rotation.toInt()
+              : 0;
+          final formatRotation = event['formatRotation'];
+          _videoFormatRotation =
+              formatRotation is num &&
+                  const [90, 180, 270].contains(formatRotation)
+              ? formatRotation.toInt()
               : 0;
           // 诊断：issue #11 竖版源在换档后被塞进横向盒子导致拉伸。这里把
           // 原生上报的原始字段全量抛出，用来区分「尺寸本身是编码尺寸」还是
