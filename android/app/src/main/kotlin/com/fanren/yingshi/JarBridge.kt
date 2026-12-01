@@ -364,6 +364,19 @@ object JarBridge {
 
         private var cached: Map<String, DexClass>? = null
 
+        // 简单类名 → 全名候选：插件包登记的类名是不带包名的简单名
+        // （如 ZakaWhosAmns），loadClass 只认全名，靠本索引按简单名
+        // 反查 jar 内真实定义的 Spider 类。catvod.spider 包优先。
+        fun findBySimpleName(simpleName: String): List<String> {
+            val index = cached ?: load().also { cached = it }
+            return index.keys
+                .filter { it.substringAfterLast('.') == simpleName && isSpider(it) }
+                .sortedWith(
+                    compareBy<String> { !it.startsWith("com.github.catvod.spider.") }
+                        .thenBy { it },
+                )
+        }
+
         fun isSpider(name: String): Boolean {
             val index = cached ?: load().also { cached = it }
             val target = index[name] ?: return false
@@ -551,13 +564,32 @@ object JarBridge {
             val type = try {
                 loader.loadClass(className)
             } catch (error: ClassNotFoundException) {
-                loaders.remove(configId)
-                runCatching {
-                    File(context.codeCacheDir, "jarbridge_$configId").deleteRecursively()
+                // 插件包登记的是简单类名（不带包名），loadClass 只认
+                // 全名：按简单名在 jar 的 dex 索引里反查真实 Spider 类
+                // 再加载；查不到才走原报错路径。
+                val resolved = if (className.contains('.')) {
+                    null
+                } else {
+                    DexSpiderIndex(File(jarPath)).findBySimpleName(className)
+                        .firstNotNullOfOrNull { candidate ->
+                            try {
+                                loader.loadClass(candidate)
+                            } catch (ignored: ClassNotFoundException) {
+                                null
+                            } catch (ignored: LinkageError) {
+                                null
+                            }
+                        }
                 }
-                val file = File(jarPath)
-                val state = if (file.exists()) "存在，${file.length()} 字节" else "不存在"
-                throw IllegalStateException("jar 中未找到站点类 $className，该配置的 api 与 spider 不匹配或 jar 不完整（jar 文件：$state）")
+                resolved ?: run {
+                    loaders.remove(configId)
+                    runCatching {
+                        File(context.codeCacheDir, "jarbridge_$configId").deleteRecursively()
+                    }
+                    val file = File(jarPath)
+                    val state = if (file.exists()) "存在，${file.length()} 字节" else "不存在"
+                    throw IllegalStateException("jar 中未找到站点类 $className，该配置的 api 与 spider 不匹配或 jar 不完整（jar 文件：$state）")
+                }
             } catch (error: LinkageError) {
                 throw IllegalStateException("jar 类 $className 加载失败（可能依赖未提供的壳组件）：${error.message}")
             }
@@ -580,7 +612,7 @@ object JarBridge {
             spiders[siteId] = instance
             initialized.add(siteId)
             if (instance is com.github.catvod.crawler.Spider) {
-                Init.registerSpider(className, instance)
+                Init.registerSpider(type.name, instance)
             }
             return instance
         }
