@@ -1086,23 +1086,20 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     );
   }
 
-  /// 顶部行（2026-12-01 媒体墙改版精简）：只剩标题＋右上
-  /// 角设置入口。原「全部网盘／逐家网盘」切换片、页内搜
-  /// 索栏、刷新钮、媒体库/文件夹切换片全删——网盘恒为全
-  /// 部聚合（_selectedSource 恒空），搜索走 App 全局搜索
-  /// 的网盘段，目录浏览从媒体墙分段头「全部 ›」与空态按
-  /// 钮进文件夹视图（面包屑根级可返回媒体库，不断路）。
+  /// 顶部行（2026-12-01 媒体墙改版精简＋同日晚追加）：
+  /// 只剩右上角设置入口，连「网盘」标题文字也摘掉（用户
+  /// 21:17 亲口令），行高只剩按钮行本身、内容自然上移。
+  /// 原「全部网盘／逐家网盘」切换片、页内搜索栏、刷新钮、
+  /// 媒体库/文件夹切换片全删——网盘恒为全部聚合
+  /// （_selectedSource 恒空），搜索走 App 全局搜索的网盘
+  /// 段，目录浏览从媒体墙分段头「全部 ›」与空态按钮进文
+  /// 件夹视图（面包屑根级可返回媒体库，不断路）。
   Widget _headerRow() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          const Text(
-            '网盘',
-            key: ValueKey('pan-multimedia-title'),
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-          ),
-          const Spacer(),
           IconButton(
             key: const ValueKey('pan-multimedia-scrape-settings'),
             icon: const Icon(Icons.tune),

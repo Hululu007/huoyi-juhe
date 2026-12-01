@@ -406,7 +406,7 @@ void main() {
   });
 
   group('网盘页顶部精简', () {
-    testWidgets('只剩标题＋设置；切换片/搜索/刷新/视图片全删；目录入口不断路', (
+    testWidgets('无标题、只剩右上设置；切换片/搜索/刷新/视图片全删；目录入口不断路', (
       tester,
     ) async {
       final gateway = _FakeGateway({
@@ -431,8 +431,10 @@ void main() {
         ),
       );
       await _settle(tester);
-      // 顶部只剩标题＋设置两入口。
-      expect(find.byKey(const ValueKey('pan-multimedia-title')), findsOneWidget);
+      // 顶部无「网盘」标题文字（2026-12-01 晚追加摘除），
+      // 只剩右上角设置两入口。
+      expect(find.byKey(const ValueKey('pan-multimedia-title')), findsNothing);
+      expect(find.text('网盘'), findsNothing);
       expect(
         find.byKey(const ValueKey('pan-multimedia-scrape-settings')),
         findsOneWidget,

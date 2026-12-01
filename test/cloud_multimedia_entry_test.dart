@@ -214,10 +214,11 @@ void main() {
         ),
         findsOneWidget,
       );
-      // 2026-12-01 顶部精简：网盘切换片已删，顶部只剩标题。
+      // 2026-12-01 顶部精简：网盘切换片已删；同日晚追加
+      // 「网盘」标题文字也摘除，顶部无标题、只剩右上设置。
       expect(find.widgetWithText(ChoiceChip, '全部网盘'), findsNothing);
       expect(find.widgetWithText(ChoiceChip, '115网盘'), findsNothing);
-      expect(find.byKey(const ValueKey('pan-multimedia-title')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pan-multimedia-title')), findsNothing);
     });
 
     testWidgets('点文件夹下钻、面包屑出现、返回回根', (tester) async {
