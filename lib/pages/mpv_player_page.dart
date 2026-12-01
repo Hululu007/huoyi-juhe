@@ -62,6 +62,7 @@ class MpvPlayerPage extends StatefulWidget {
     this.contentLoader,
     this.historyStore,
     this.store,
+    this.sourceScopeId,
     this.shortSeries = false,
     required this.onFallbackToExo,
     this.onSwitchToMdk,
@@ -77,6 +78,10 @@ class MpvPlayerPage extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(Chapter)? contentLoader;
   final ReaderStore? historyStore;
   final DramaDownloadStore? store;
+
+  /// 引擎站作用域 id（站点 id）：播放失败逐出站点链进程级取址缓存
+  /// 时拼键用，与 PlayerPage 同口径（站内入口传、其余不传）。
+  final String? sourceScopeId;
   final bool shortSeries;
 
   /// 切回 EXO：参数为当前集下标与当前播放位置，门面据此以全量
@@ -246,6 +251,21 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     }
   }
 
+  /// 播放失败后逐出两层取址缓存（页内 [_sources] 与站点链进程级
+  /// DramaPlaySourceCache）：不逐出，错误面的「重试」只是把同一条
+  /// 已证失效的地址原样再播一遍（2026-12-01 播放诊断批）。
+  void _evictFailedSource(Chapter episode) {
+    _sources.invalidate(episode.itemId);
+    final scopeId = widget.sourceScopeId;
+    if (scopeId != null && scopeId.isNotEmpty) {
+      DramaPlaySourceCache.instance.invalidate(
+        siteId: scopeId,
+        seriesId: widget.bookId,
+        videoId: episode.itemId,
+      );
+    }
+  }
+
   Future<void> _loadEpisode(int index) async {
     if (index < 0 || index >= widget.eps.length) return;
     final generation = ++_loadGeneration;
@@ -309,6 +329,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     } catch (error, stack) {
       AppLog.w('mpv', 'MPV 起播失败', error: error, stack: stack);
       if (_disposed || generation != _loadGeneration) return;
+      _evictFailedSource(episode);
       setState(() {
         _loading = false;
         _errorText = '视频加载失败，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';
@@ -394,6 +415,9 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
         if (_disposed || error.isEmpty) return;
         AppLog.w('mpv', 'MPV 播放错误：$error');
         if (_errorText != null) return;
+        if (_index >= 0 && _index < widget.eps.length) {
+          _evictFailedSource(widget.eps[_index]);
+        }
         setState(() {
           _errorText = '播放中断了，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';
           _errorSuggestsExo = true;

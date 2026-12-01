@@ -272,8 +272,19 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             variants.len(),
         );
 
+        // 主地址那一档的备用地址：从变体行里按主地址认领（主源与变体同出
+        // 一份模型时必然有一行同址）。主源走 legacy/fallback 拼凑路、变体
+        // 行里找不到同址行时为空串，客户端不排备用地址回退步。
+        let primary_backup_url = variants
+            .iter()
+            .find(|variant| variant.get("url").and_then(Value::as_str) == Some(video_url.as_str()))
+            .and_then(|variant| variant.get("backup_url").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+
         let source = json!({
             "video_url": video_url,
+            "backup_url": primary_backup_url,
             "key_hex": hex::encode(&content_key),
             "video_id": video_id,
             "source_trace_id": source_trace_id,
@@ -1044,6 +1055,62 @@ fn extract_shortplay_video_model_source(model: &Map<String, Value>) -> VideoSour
     }
 }
 
+/// One URL field of a `video_list` entry, decoded. `Playable` is a URL the
+/// player can open; `Unresolved` is a non-empty spade output that is not a
+/// playable URL (kept only as the legacy last-resort address).
+enum DecodedUrlField {
+    Playable(String),
+    Unresolved(String),
+    Skip,
+}
+
+/// Decodes a single URL field of a variant entry, applying the two `main_url`
+/// shapes: base64-wrapped plain URLs are unwrapped one layer, spade
+/// ciphertext is handed to the seed decryptor with its original base64
+/// intact (pre-decoding it destroys the ciphertext — the 2026-10-12 bug).
+fn decode_variant_url_field(
+    info: &Map<String, Value>,
+    field: &str,
+    key_seed: Option<&[u8]>,
+) -> DecodedUrlField {
+    let Some(raw_url) = info.get(field).and_then(Value::as_str) else {
+        return DecodedUrlField::Skip;
+    };
+    let mut raw_url = raw_url.trim().to_string();
+    // `main_url` 有两种形态，不能一律先解一层 base64：
+    //   1) base64 包着的明文地址（解码后以 `http` 开头）；
+    //   2) spade 密文（base64 解出来以 a8 00 01 00 开头），要用 key_seed 解。
+    // 旧实现无条件先解一层，把第 2 种毁成了不可再解的字节串——实测
+    // 2026-10-12：fallback 列表（含 1080p 那一档）全部解不出来，面板因此
+    // 拿到一个不是 URL 的垃圾串。这里只认第 1 种，第 2 种把**原始 base64**
+    // 交给 decrypt_spade_url 自己再解一层。
+    if !raw_url.is_empty() && !playable_url_text(&raw_url) {
+        if let Ok(dec) = audio_b64_decode(&raw_url) {
+            if dec.starts_with(b"http") {
+                raw_url = String::from_utf8_lossy(&dec).into_owned();
+            }
+        }
+    }
+    let url = if playable_url_text(&raw_url) {
+        raw_url
+    } else if let Some(key_seed) = key_seed {
+        decrypt_spade_url(&raw_url, key_seed)
+    } else {
+        return DecodedUrlField::Skip;
+    };
+    if playable_url_text(&url) {
+        DecodedUrlField::Playable(url)
+    } else if !url.is_empty() {
+        DecodedUrlField::Unresolved(url)
+    } else {
+        DecodedUrlField::Skip
+    }
+}
+
+/// The URL fields of one variant entry, in the order the resolver has always
+/// preferred them: the rendition's own address first, then its backups.
+const VARIANT_URL_FIELDS: [&str; 4] = ["main_url", "backup_url", "backup_url_1", "play_url"];
+
 /// Decrypts one `video_list` entry into a playable (url, content key) pair.
 /// Shared by the best-stream selector and the multi-variant listing so both
 /// apply the same URL decryption and per-variant spade key derivation.
@@ -1053,40 +1120,46 @@ fn decrypt_variant_entry(
     key_seed: Option<&[u8]>,
 ) -> Option<(String, Vec<u8>)> {
     let mut unresolved = None;
-    for field in ["main_url", "backup_url", "backup_url_1", "play_url"] {
-        let Some(raw_url) = info.get(field).and_then(Value::as_str) else {
-            continue;
-        };
-        let mut raw_url = raw_url.trim().to_string();
-        // `main_url` 有两种形态，不能一律先解一层 base64：
-        //   1) base64 包着的明文地址（解码后以 `http` 开头）；
-        //   2) spade 密文（base64 解出来以 a8 00 01 00 开头），要用 key_seed 解。
-        // 旧实现无条件先解一层，把第 2 种毁成了不可再解的字节串——实测
-        // 2026-10-12：fallback 列表（含 1080p 那一档）全部解不出来，面板因此
-        // 拿到一个不是 URL 的垃圾串。这里只认第 1 种，第 2 种把**原始 base64**
-        // 交给 decrypt_spade_url 自己再解一层。
-        if !raw_url.is_empty() && !playable_url_text(&raw_url) {
-            if let Ok(dec) = audio_b64_decode(&raw_url) {
-                if dec.starts_with(b"http") {
-                    raw_url = String::from_utf8_lossy(&dec).into_owned();
+    for field in VARIANT_URL_FIELDS {
+        match decode_variant_url_field(info, field, key_seed) {
+            DecodedUrlField::Playable(url) => {
+                return Some((url, derive_variant_content_key(info)));
+            }
+            DecodedUrlField::Unresolved(url) => {
+                if unresolved.is_none() {
+                    unresolved = Some(url);
                 }
             }
-        }
-        let url = if playable_url_text(&raw_url) {
-            raw_url
-        } else if let Some(key_seed) = key_seed {
-            decrypt_spade_url(&raw_url, key_seed)
-        } else {
-            continue;
-        };
-        if playable_url_text(&url) {
-            return Some((url, derive_variant_content_key(info)));
-        }
-        if !url.is_empty() && unresolved.is_none() {
-            unresolved = Some(url);
+            DecodedUrlField::Skip => {}
         }
     }
     unresolved.map(|url| (url, derive_variant_content_key(info)))
+}
+
+/// The same rendition's backup address: the first playable URL in field
+/// order that is not the URL [decrypt_variant_entry] selected. Upstream
+/// models carry `backup_url`/`backup_url_1` precisely so a client can fail
+/// over when the primary CDN object is gone (the official client does);
+/// until now the resolver dropped them whenever `main_url` decoded to a
+/// syntactically playable string, so an episode whose primary object 404s
+/// stayed unplayable through every app-level retry. `None` when the entry
+/// has no distinct playable backup.
+fn decrypt_variant_backup_url(
+    info: &Map<String, Value>,
+    key_seed: Option<&[u8]>,
+) -> Option<String> {
+    let chosen = decrypt_variant_entry(info, key_seed).map(|(url, _)| url);
+    if chosen.as_deref().is_some_and(|url| !playable_url_text(url)) {
+        return None;
+    }
+    for field in VARIANT_URL_FIELDS {
+        if let DecodedUrlField::Playable(url) = decode_variant_url_field(info, field, key_seed) {
+            if chosen.as_deref() != Some(url.as_str()) {
+                return Some(url);
+            }
+        }
+    }
+    None
 }
 
 /// The CENC key fixture may sit at the entry root or inside `encrypt_info`
@@ -1441,6 +1514,10 @@ fn variant_rows_from_entries(
                     "quality_height": short_edge,
                     "url": url,
                     "key_hex": hex::encode(&key),
+                    // 同档备用地址（主地址 CDN 对象缺失时客户端可换它起播）；
+                    // 没有可用的备用地址时为空串，客户端据此不排这一步回退。
+                    "backup_url": decrypt_variant_backup_url(info, key_seed.as_deref())
+                        .unwrap_or_default(),
                 }),
             ))
         })

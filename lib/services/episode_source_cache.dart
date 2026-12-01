@@ -12,11 +12,17 @@ class EpisodeVariant {
   final String keyHex;
   final int height;
 
+  /// 这一档的备用地址（同档另一 CDN 路径，内容与主地址同一份、密钥
+  /// 共用）。主地址的对象在 CDN 上缺失（404）时换它起播；上游没给
+  /// 或与主地址相同时为空串。
+  final String backupUrl;
+
   const EpisodeVariant({
     required this.name,
     required this.url,
     required this.keyHex,
     required this.height,
+    this.backupUrl = '',
   });
 }
 
@@ -54,6 +60,10 @@ class EpisodeSource {
   /// `transcode=1` 时才可能回这个值）。判定与转码见 `bytevc2_transcode.dart`。
   final String codec;
 
+  /// 当前主地址的备用地址（同一档的另一 CDN 路径）。回退阶梯的
+  /// 「换备用地址」步用它替换 [url]；为空表示上游没给可用备用。
+  final String backupUrl;
+
   const EpisodeSource(
     this.url, [
     this.keyHex = '',
@@ -64,6 +74,7 @@ class EpisodeSource {
     this.originalUrl = '',
     this.forceMpv = false,
     this.codec = '',
+    this.backupUrl = '',
   ]);
 
   EpisodeSource withVariant(EpisodeVariant variant) => EpisodeSource(
@@ -76,6 +87,7 @@ class EpisodeSource {
     originalUrl,
     forceMpv,
     codec,
+    variant.backupUrl,
   );
 
   /// 只换外挂字幕（.sub 批：取源出口做转码／配对预处理时用）。
@@ -85,6 +97,21 @@ class EpisodeSource {
     variants,
     vertical,
     next,
+    headers,
+    originalUrl,
+    forceMpv,
+    codec,
+    backupUrl,
+  );
+
+  /// 换到备用地址起播：地址换 [backupUrl]，内容密钥不变（同一份
+  /// 内容的另一 CDN 路径）；备用只用一次，结果不再带备用。
+  EpisodeSource useBackup() => EpisodeSource(
+    backupUrl,
+    keyHex,
+    variants,
+    vertical,
+    subs,
     headers,
     originalUrl,
     forceMpv,
@@ -123,12 +150,15 @@ class EpisodeSource {
             vUri.host.isEmpty) {
           continue;
         }
+        final rawBackup = '${row['backup_url'] ?? ''}'.trim();
+        final backup = rawBackup.isEmpty ? '' : _validBackup(rawBackup, vUrl);
         variants.add(
           EpisodeVariant(
             name: name,
             url: vUrl,
             keyHex: key,
             height: int.tryParse('${row['height'] ?? ''}') ?? 0,
+            backupUrl: backup,
           ),
         );
       }
@@ -140,6 +170,21 @@ class EpisodeSource {
         if (value != null) headers[key.toString()] = value.toString();
       });
     }
+    // 主地址的备用地址：优先响应顶层 backup_url；缺失时按主地址从
+    // 变体行认领同档的 backup_url（本地核心的流式响应只在变体行带）。
+    var backupUrl = '';
+    final rawTopBackup = '${data['backup_url'] ?? ''}'.trim();
+    if (rawTopBackup.isNotEmpty) {
+      backupUrl = _validBackup(rawTopBackup, url);
+    }
+    if (backupUrl.isEmpty) {
+      for (final variant in variants) {
+        if (variant.url == url && variant.backupUrl.isNotEmpty) {
+          backupUrl = variant.backupUrl;
+          break;
+        }
+      }
+    }
     return EpisodeSource(
       url,
       (data['key_hex'] ?? '').toString().trim(),
@@ -150,8 +195,24 @@ class EpisodeSource {
       (data['original_url'] ?? '').toString().trim(),
       data['force_mpv'] == true || response['force_mpv'] == true,
       (data['codec'] ?? response['codec'] ?? '').toString().trim(),
+      backupUrl,
     );
   }
+}
+
+/// 备用地址认领校验：原始字段本身必须是 http/https 绝对地址（不走
+/// absoluteUrl 的相对补全——备用是 CDN 地址，相对值只会是未解密的
+/// 垃圾串）且与主地址不同，否则回退阶梯换过去也只是重播同一条
+/// 死地址。
+String _validBackup(String candidate, String primary) {
+  if (candidate.isEmpty || candidate == primary) return '';
+  final uri = Uri.tryParse(candidate);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return '';
+  }
+  return candidate;
 }
 
 /// The rendition to try after [failed] could not start: the next lower one
@@ -421,6 +482,12 @@ class _SharedEntry {
 /// - 树内同类签名地址缓存（EpisodeSourceCache、SharedEpisodePrefetch）
 ///   早已用 10 分钟，且 10 分钟远小于上述两个已知有效期下限（3600 秒
 ///   的约 1/6），过期地址硬播的风险低；过期后再次调用重新解析。
+///
+/// 播放失败逐出（2026-12-01 播放诊断批）：解析成功不等于能播——CDN
+/// 对象缺失（404）时解析照样「成功」。三个播放页确认某集起播失败后
+/// 都按站+剧+集逐出本缓存，否则刷新/重试只会把同一条死地址瞬间还
+/// 回来（诊断样本 address=0ms 的成因、自动重试全灭）。解析失败本身
+/// 不缓存（见上），逐出管的是「解析成功但播不了」这一类。
 class DramaPlaySourceCache {
   static const timeToLive = Duration(minutes: 10);
 

@@ -1795,12 +1795,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   /// [silent] 是 [_retrySilently] 发起的重试：不重置重试次数，
-  /// [avoidVariant] 是刚失败的那一档清晰度。
+  /// [avoidVariant] 是刚失败的那一档清晰度，
+  /// [useBackup] 是回退阶梯的换备用地址步（同档另一 CDN 路径）。
   Future<void> _loadVideo({
     bool refresh = false,
     bool autoplay = true,
     bool silent = false,
     String? avoidVariant,
+    bool useBackup = false,
   }) async {
     if (!mounted || _switchingSeries || widget.eps.isEmpty) return;
     _loadTrace?.finish('superseded');
@@ -1874,6 +1876,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           episode,
           refresh: refresh,
           avoidVariant: avoidVariant,
+          useBackup: useBackup,
           trace: trace,
         );
       }
@@ -1890,6 +1893,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _fallback.configure(
         ladder: <PlaybackFallbackStep>[
           PlaybackFallbackStep.refreshSource,
+          if (source.backupUrl.isNotEmpty && source.backupUrl != source.url)
+            PlaybackFallbackStep.backupUrl,
           if (source.variants.any((v) => v.url != source.url))
             PlaybackFallbackStep.switchVariant,
           if (DecoderPreferenceCache.current !=
@@ -2167,6 +2172,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       },
     );
     _sources.invalidate(widget.eps[_index].itemId);
+    // 站点链的进程级取址缓存同步逐出：不逐出的话，下面的静默重试与
+    // 回退阶梯经 contentLoader 取址时会瞬间命中同一条死地址（诊断
+    // 样本 address=0ms 的成因），刷新形同没刷、阶梯全灭。
+    final scopeId = widget.sourceScopeId;
+    if (scopeId != null && scopeId.isNotEmpty) {
+      DramaPlaySourceCache.instance.invalidate(
+        siteId: scopeId,
+        seriesId: widget.bookId,
+        videoId: widget.eps[_index].itemId,
+      );
+    }
     if (_retrySilently()) return;
     if (_tryPostDisplayDecoderFallback()) return;
     _prefetchTimer?.cancel();

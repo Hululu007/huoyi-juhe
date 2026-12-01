@@ -283,6 +283,77 @@ void main() {
     expect(() => EpisodeSource.fromResponse({}), throwsA(isA<ApiException>()));
   });
 
+  test('source parsing carries the per-rendition backup url', () {
+    final source = EpisodeSource.fromResponse({
+      'data': {
+        'video_url': 'https://cdn-a.invalid/v/720.mp4',
+        'key_hex': 'abcd',
+        'variants': [
+          {
+            'name': '720p',
+            'url': 'https://cdn-a.invalid/v/720.mp4',
+            'key_hex': 'abcd',
+            'height': 720,
+            'backup_url': 'https://cdn-b.invalid/v/720.mp4',
+          },
+          {
+            'name': '480p',
+            'url': 'https://cdn-a.invalid/v/480.mp4',
+            'key_hex': 'abcd',
+            'height': 480,
+          },
+        ],
+      },
+    });
+    // 顶层没给时按主地址从同档变体行认领。
+    expect(source.backupUrl, 'https://cdn-b.invalid/v/720.mp4');
+    expect(source.variants.first.backupUrl, 'https://cdn-b.invalid/v/720.mp4');
+    expect(source.variants.last.backupUrl, isEmpty);
+    // 换备用只换地址，密钥与档位表不变，备用不再带备用。
+    final backup = source.useBackup();
+    expect(backup.url, 'https://cdn-b.invalid/v/720.mp4');
+    expect(backup.keyHex, 'abcd');
+    expect(backup.backupUrl, isEmpty);
+    // 换档把新档的备用一并带过来。
+    final switched = source.withVariant(source.variants.last);
+    expect(switched.backupUrl, isEmpty);
+  });
+
+  test('source parsing prefers the top-level backup url', () {
+    final source = EpisodeSource.fromResponse({
+      'data': {
+        'video_url': 'https://cdn-a.invalid/v/720.mp4',
+        'backup_url': 'https://cdn-c.invalid/v/720.mp4',
+        'variants': [
+          {
+            'name': '720p',
+            'url': 'https://cdn-a.invalid/v/720.mp4',
+            'height': 720,
+            'backup_url': 'https://cdn-b.invalid/v/720.mp4',
+          },
+        ],
+      },
+    });
+    expect(source.backupUrl, 'https://cdn-c.invalid/v/720.mp4');
+  });
+
+  test('source parsing rejects a backup url identical to the primary', () {
+    final same = EpisodeSource.fromResponse({
+      'data': {
+        'video_url': 'https://cdn-a.invalid/v/720.mp4',
+        'backup_url': 'https://cdn-a.invalid/v/720.mp4',
+      },
+    });
+    expect(same.backupUrl, isEmpty);
+    final junk = EpisodeSource.fromResponse({
+      'data': {
+        'video_url': 'https://cdn-a.invalid/v/720.mp4',
+        'backup_url': '未解密占位串',
+      },
+    });
+    expect(junk.backupUrl, isEmpty);
+  });
+
   test('source parsing carries the episode vertical flag', () {
     // 官方 `VideoInfo.vertical` 随取流响应下发；缺字段必须是 null，
     // 播放页才会保持旧行为（显示「全屏观看」）。

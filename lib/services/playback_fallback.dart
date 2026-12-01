@@ -3,12 +3,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 // 播放失败自动回退（同步批 A6）。失败分类与档位语义学魔蚁
 // easytv-learn 的 player_core_fallback（分类判定序、四档门禁、
 // 每步只试一次的编排），阶梯按修仙版自己的播放路重定义——
-// 修仙版没有多核，页内能自动执行的只有三步：
+// 修仙版没有多核，页内能自动执行的只有四步：
 //   1. refreshSource 换新地址重取（源地址可能过期/被限流）
-//   2. switchVariant 换变体（同集另一档清晰度/另一路流）
-//   3. decoderSoft   换解码路（会话内切软解重建，退出播放页恢复）
+//   2. backupUrl     换备用地址（同档另一 CDN 路径：主地址对象
+//                    缺失 404 而备用存活时，只有这步能救）
+//   3. switchVariant 换变体（同集另一档清晰度/另一路流）
+//   4. decoderSoft   换解码路（会话内切软解重建，退出播放页恢复）
 // 「换线路/换源」在修仙版是详情页与换源弹层的手动动作，播放页
-// 内没有线路模型，不假装能自动切：三步走完回 null，错误交给
+// 内没有线路模型，不假装能自动切：四步走完回 null，错误交给
 // 既有报错界面（那里有重试与换源入口）。
 // 与用户侧报错分类（PlaybackIssue）分工：那套决定报错文案，
 // 这套只决定还试不试下一步，两套不合并。
@@ -143,7 +145,7 @@ enum PlaybackFallbackMode {
 }
 
 /// 修仙版回退阶梯（顺序定死，见文件头）。
-enum PlaybackFallbackStep { refreshSource, switchVariant, decoderSoft }
+enum PlaybackFallbackStep { refreshSource, backupUrl, switchVariant, decoderSoft }
 
 /// 一集一次的回退会话：换集/重新装载即 reset。每步最多执行
 /// 一次，绝不回头重试同一步；档位不允许该类失败时 advance
