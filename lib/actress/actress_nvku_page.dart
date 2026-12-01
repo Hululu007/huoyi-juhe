@@ -108,6 +108,10 @@ class ActressNvkuPage extends StatefulWidget {
   final AppRepository repository;
   final LocalStore store;
   final ActressDatabase? database;
+
+  /// 旧页首标题行开关：标题行已于 2026-12-01 按用户令整行
+  /// 删除，本参数不再生效，仅保留兼容既有调用方（无人传值、
+  /// 都走默认 true）。
   final bool showTitle;
 
   /// 影视库服务（标签读库用）：不传时页内自己建一个
@@ -276,11 +280,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 一个（绑 MYTV/db 的库）；[_ownsFilmService] 为真时退出关掉。
   FilmLibraryService? _filmService;
   var _ownsFilmService = false;
-
-  /// 顶部库名标题（2026-11-24 文件夹视图）：当前读的是哪个库的
-  /// 文件名（例如“女优库.db”），只当标题/标识，不做分类；没绑上
-  /// 库、或库打不开时为空，顶栏回落显示“女优库”。
-  var _dbTitle = '';
 
   /// 当前库文件指纹（路径 + mtime + 大小，见 [NvkuEntryCache.dbStamp]）：
   /// 文件夹/标签/分类缓存的 key 成分，库文件一变就自然失效、重查。
@@ -566,10 +565,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     );
   }
 
-  /// 打开影视库服务并取库名标题、标签列表：库打不开（没绑库/
-  /// 文件不存在）时标题留空、标签留空，不抛错、不挡后面的
-  /// 作品加载。（类型文件夹视图已随底部「分类」页签撤下，
-  /// 2026-11-26 用户令，本方法不再加载文件夹。）
+  /// 打开影视库服务并记下库文件指纹：库打不开（没绑库/
+  /// 文件不存在）时不抛错、不挡后面的作品加载。（类型文件夹
+  /// 视图已随底部「分类」页签撤下，2026-11-26 用户令，本方法
+  /// 不再加载文件夹；页首库名标题已随标题行于 2026-12-01
+  /// 删除，本方法不再取库名。）
   Future<void> _loadFilmLibrary() async {
     final service = _filmService;
     if (service == null) return;
@@ -577,11 +577,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 开库后记下库文件指纹：文件夹/标签/分类缓存的 key 成分，库文件
     // 一变（同步写库、用户换文件）缓存就自然失效、重查。
     _dbStamp = NvkuEntryCache.dbStamp(result.dbPath);
-    if (!mounted) return;
-    if (result.error == null && result.displayPath.isNotEmpty) {
-      final name = result.displayPath.split('/').last.trim();
-      if (name.isNotEmpty) setState(() => _dbTitle = name);
-    }
   }
 
   /// 主流作品的番号登记（JavDB 合并段去重用）。
@@ -1399,9 +1394,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 顶栏（2026-11-26 照 AvPlay 截图改浅色：白底 + 浅灰底边，
-  /// 搜索框浅灰填充；结构不变——搜索框本来就嵌在顶栏里、
-  /// showTitle=false 内嵌时宿主已有自己的顶栏，再套一层
-  /// AppBar 会叠两条栏）。
+  /// 搜索框浅灰填充；搜索框嵌在顶栏里、不另套 AppBar 以免叠
+  /// 两条栏。2026-12-01 用户令：页首标题行整行删除，顶栏只剩
+  /// 搜索行一行）。
   Widget _topBar() {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
@@ -1411,59 +1406,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       ),
       child: Column(
         children: [
-          // 2026-11-22 用户令（顶栏合并全部在顶部）：这一页嵌在片库顶栏
-          // 里时（showTitle=false），外层已经有品牌条了，这里不能再出
-          // 一条“女优库 + 本地库 + 刷新”，只留搜索框，避免两条顶栏。
-          if (widget.showTitle) ...[
-            Row(
-            children: [
-              Flexible(
-                child: Text(
-                  // 2026-11-24 文件夹视图：顶栏标题显示当前数据库名
-                  // （例如“女优库.db”），只当标题/标识、说明现在读
-                  // 的是哪个库；库名不做分类（老令不变）。没绑上库时
-                  // 回落显示“女优库”。
-                  _dbTitle.isEmpty ? '女优库' : _dbTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AvStyle.text,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: .5,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AvStyle.accentSoft,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  _offline ? '本地库' : '在线 + 本地',
-                  style: const TextStyle(
-                    color: AvStyle.accent,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const Spacer(),
-              IconButton(
-                tooltip: '刷新',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.refresh_rounded, color: AvStyle.dim, size: 20),
-                onPressed: () {
-                  // 整页刷新（清会话缓存重查）。
-                  unawaited(_boot(refresh: true));
-                },
-              ),
-            ],
-          ),
-            const SizedBox(height: 8),
-          ],
+          // 页首标题行（库名标题＋「在线 + 本地」徽标＋刷新钮）
+          // 已于 2026-12-01 按用户令整行删除，搜索行直接居首、
+          // 不留空带。
           Row(
             children: [
               // 女优 tab 的左上角信息（2026-11-29 版式令）：
