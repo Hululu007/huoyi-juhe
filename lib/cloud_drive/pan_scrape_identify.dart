@@ -43,9 +43,16 @@ class PanScrapeIdentity {
     this.code,
     this.cid,
     this.parsed,
+    this.selfShot = false,
   });
 
   final PanScrapeKind kind;
+
+  /// 自拍分型证据（2026-12-01 刮削重做批：自拍立为一等
+  /// 成人分型，与素人并列）：名字带自拍关键词/自拍平台
+  /// 证据时为 true。分型仍走 domestic（国产成人链取数），
+  /// 分类层据此归「自拍」类（见 pan_scrape_archive）。
+  final bool selfShot;
 
   /// 原始文件名/文件夹名（展示回落用，一个字不改）。
   final String rawName;
@@ -71,13 +78,19 @@ class PanScrapeIdentity {
   };
 
   /// 缓存/去重用的稳定钥匙：番号型用番号、cid 用 cid、
-  /// film 用归一剧名+年份+季。
+  /// film 用归一剧名+年份+季。国产无番号（自拍/厂牌标题
+  /// 型）用 'dom:' 前缀＋归一标题——旧口径回 'code:' 空
+  /// 钥匙会让所有无番号国产条目共用一条身份、互相顶替，
+  /// 2026-12-01 刮削重做批订正。
   String get stableKey => switch (kind) {
     PanScrapeKind.coded ||
     PanScrapeKind.uncensored ||
     PanScrapeKind.fc2 => 'code:${code ?? ''}',
     PanScrapeKind.cid => 'cid:${cid ?? ''}',
-    PanScrapeKind.domestic => 'code:${code ?? ''}',
+    PanScrapeKind.domestic =>
+      code != null && code!.isNotEmpty
+          ? 'code:$code'
+          : 'dom:${parsed?.normalizedKey ?? ''}',
     PanScrapeKind.film =>
       'film:${parsed?.normalizedKey ?? ''}|${parsed?.year ?? ''}|${parsed?.season ?? ''}',
   };
@@ -150,6 +163,106 @@ bool panHasDomesticBrand(String name) {
     if (upper.contains(word.toUpperCase())) return true;
   }
   return false;
+}
+
+/// 自拍分型证据词（2026-12-01 刮削重做批：自拍立为一等
+/// 成人分型）：「自拍」本体词，或自拍平台/厂牌名（糖心/
+/// SWAG/JVID 本就在国产厂牌表里，这里只补自拍专属证
+/// 据）。命中即有自拍证据；与番号正路分开——带标准番号
+/// 的仍走番号分型，自拍只接无番号的国产成人内容。
+const panSelfShotWords = ['自拍', '91自拍', '推特自拍', 'onlyfans自拍'];
+
+/// 名字是否带自拍分型证据。
+bool panHasSelfShotEvidence(String name) {
+  final upper = name.toUpperCase();
+  for (final word in panSelfShotWords) {
+    if (upper.contains(word.toUpperCase())) return true;
+  }
+  return false;
+}
+
+/// 容器/分类夹词表（2026-12-01 刮削重做批）：这类文件
+/// 夹是用户/资源方建的分类容器（夹名就是分类词本身，
+/// 或由分类词拼成，如「高清有码」），不是作品——刮削
+/// 不许给它生成作品记录。词表＝归档 13 类的口头名＋常
+/// 见容器词（全部/合集/未分类等）＋画质桶词（高清/超清
+/// /蓝光，单独成夹时是按画质分的容器）。
+const panContainerFolderWords = {
+  '全部',
+  '全部网盘',
+  '未识别',
+  '未分类',
+  '分类',
+  '合集',
+  '资源',
+  '视频',
+  '影片',
+  '电影',
+  '电视剧',
+  '动漫',
+  '动画',
+  '纪录片',
+  '综艺',
+  '有码',
+  '无码',
+  '国产',
+  '国产成人',
+  '成人',
+  '欧美',
+  '素人',
+  '自拍',
+  'FC2',
+  '日本',
+  '韩国',
+  '高清',
+  '超清',
+  '蓝光',
+  '4K',
+};
+
+/// 文件夹名是不是容器/分类夹：把名字拆成「词」序列
+/// （分隔符/数字/年份先清掉），整串恰由容器词表里的词
+/// 拼成（1–3 个词）才算——正经作品名（庆余年/某故事）
+/// 拆不出这种全容器拼法，不误伤。只对文件夹条目用，
+/// 文件名不走这条判定。注意不走 [panStripNoise]：它的
+/// 噪声词表会把「有码/无码」当噪声剥掉，容器判定恰恰
+/// 要认这些词。
+bool panIsContainerFolderName(String name) {
+  var text = name.toUpperCase();
+  text = text.replaceAll(RegExp(r'\[[^\[\]]*\]'), ' ');
+  text = text.replaceAll(RegExp(r'【[^】]*】'), ' ');
+  text = text.replaceAll(RegExp(r'(19|20)\d{2}'), ' ');
+  text = text.replaceAll(RegExp(r'[^A-Z0-9\u4E00-\u9FFF]+'), ' ').trim();
+  if (text.isEmpty) return false;
+  final compact = text.replaceAll(' ', '');
+  if (panContainerFolderWords.contains(compact)) return true;
+  // 拼合判定：整串能被容器词贪心切完（最多 3 段）。
+  var rest = compact;
+  var segments = 0;
+  while (rest.isNotEmpty && segments < 3) {
+    String? hit;
+    for (final word in panContainerFolderWords) {
+      final w = word.toUpperCase();
+      if (rest.startsWith(w) && (hit == null || w.length > hit.length)) {
+        hit = w;
+      }
+    }
+    if (hit == null) return false;
+    rest = rest.substring(hit.length);
+    segments++;
+  }
+  return rest.isEmpty && segments >= 2;
+}
+
+/// 强集数形态证据（分类判「电视剧」的证据之一）：名字
+/// 带「第X集/话」、SxxEyy 或 EP+数字这类明确的集数写
+/// 法。与之相对，文件名解析里的裸尾数（「剧名 12」）、
+/// 裸 E 数字是弱猜测，不算证据——2026-12-01 刮削重做
+/// 批起，弱猜测不许再单独把条目标成电视剧。
+bool panHasStrongEpisodeForm(String name) {
+  return RegExp(r'第\s*[零〇一二两三四五六七八九十百\d]+\s*[集话]').hasMatch(name) ||
+      RegExp(r'\bS\d{1,3}\s*E\d{1,4}\b', caseSensitive: false).hasMatch(name) ||
+      RegExp(r'\bEP\s*\d{1,4}\b', caseSensitive: false).hasMatch(name);
 }
 
 /// 站点广告/噪声域名正则（JavSP 的 ignore 思路，调查 §1.2：
@@ -271,6 +384,7 @@ PanScrapeIdentity panIdentify(String rawName) {
         rawName: rawName,
         code: code,
         parsed: parseCloudFileName(rawName),
+        selfShot: panHasSelfShotEvidence(rawName),
       );
     }
     final prefix = code.split('-').first;
@@ -280,6 +394,7 @@ PanScrapeIdentity panIdentify(String rawName) {
         rawName: rawName,
         code: code,
         parsed: parseCloudFileName(rawName),
+        selfShot: panHasSelfShotEvidence(rawName),
       );
     }
     // 无码判别：厂牌前缀命中，或原名带无码标记（-U/UC 后缀、
@@ -314,7 +429,19 @@ PanScrapeIdentity panIdentify(String rawName) {
     );
   }
 
-  // 3) 国产标记（无标准番号形态时按词判）。
+  // 3) 自拍/国产标记（无标准番号形态时按词判）：自拍证
+  // 据优先于厂牌词（更具体的分型），都归国产成人链取
+  // 数；国产成人不许因没番号落影视链（旧口径会掉进第
+  // 4 步 film 型、被标电视剧/未识别，正是本次重做要除
+  // 的误判）。
+  if (panHasSelfShotEvidence(rawName)) {
+    return PanScrapeIdentity(
+      kind: PanScrapeKind.domestic,
+      rawName: rawName,
+      parsed: parseCloudFileName(rawName),
+      selfShot: true,
+    );
+  }
   if (panHasDomesticBrand(rawName)) {
     return PanScrapeIdentity(
       kind: PanScrapeKind.domestic,

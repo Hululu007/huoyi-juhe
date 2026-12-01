@@ -42,6 +42,7 @@ import 'pan_scrape_move_executor.dart';
 import 'pan_scrape_organize.dart';
 import 'pan_scrape_service.dart';
 import 'pan_scrape_settings.dart';
+import 'pan_scrape_sweep.dart';
 
 /// 条目键：与多媒体页 _PanEntry.key 同形（providerId|<网盘>:<文件id>），
 /// 刮削缓存双索引才对得上。
@@ -744,6 +745,17 @@ class PanScrapeAutoQueue {
   final _disposals = <PanAutoDisposalJob>[];
   final _organizes = <PanAutoOrganizeJob>[];
   final _doneFp = <String, String>{};
+
+  /// 内容型容器夹账（2026-12-01 刮削重做批）：发现轮列
+  /// 全后确认「只有子夹、没有视频」的文件夹（网盘id|夹
+  /// id）——不当作品刮、已有记录删掉。只存内存：进程重
+  /// 启后靠下一轮发现重新确认（同名分类夹另有名字判定
+  /// 在入队筛常驻拦截，不依赖本账）。
+  final _containerFolders = <String>{};
+
+  /// 最近一轮代次清扫的账（启动自动清扫/手动清理后更
+  /// 新；设置页手动入口据此报数）。
+  PanScrapeSweepReport? lastSweepReport;
   final _disposedKeys = <String>{};
   final _loggedIn = <String>{};
   final _discoveryGen = <String, int>{};
@@ -830,8 +842,39 @@ class PanScrapeAutoQueue {
         if (!record.restored) _disposedKeys.add(record.itemKey);
       }
     } catch (_) {}
+    // 代次清扫（2026-12-01 刮削重做批）：旧规则代次的
+    // 记录逐条审计，误判三类失效——指纹一并清掉，下轮
+    // 发现按新规重刮；刮好的成人记录不动。清扫失败不
+    // 挡队列启动（旧记录原样、下次启动再扫）。
+    try {
+      lastSweepReport = await panSweepScrapeRecords(
+        cache: _service.cache,
+        onInvalidated: (itemKey) => _doneFp.remove(itemKey),
+      );
+      if (lastSweepReport!.invalidated > 0) await _persist();
+    } catch (_) {}
     _emitProgress();
     _pump();
+  }
+
+  /// 手动清理刮错记录并重刮（网盘设置里的入口）：全量
+  /// 强制重审一遍记录（不看代次），失效的清指纹并立即
+  /// 给已登录网盘起一轮发现按新规重刮。只动刮削记录/
+  /// 指纹账，绝不动网盘文件（清扫红线见
+  /// pan_scrape_sweep.dart）。
+  Future<PanScrapeSweepReport> purgeMisjudgedAndRescrape() async {
+    final report = await panSweepScrapeRecords(
+      cache: _service.cache,
+      force: true,
+      onInvalidated: (itemKey) => _doneFp.remove(itemKey),
+    );
+    lastSweepReport = report;
+    await _persist();
+    for (final providerId in _loggedIn.toList()) {
+      unawaited(startRound(providerId));
+    }
+    _emitProgress();
+    return report;
   }
 
   /// 登录集合差分：新登录的起发现轮，退出的清队（待刮/待
@@ -1068,6 +1111,12 @@ class PanScrapeAutoQueue {
       if (!visited.add(current.id)) continue;
       // 广告夹本身不下钻：已移走的别再发现再判。
       if (current.name == panAdFolderName) continue;
+      // 容器夹内容判定材料（2026-12-01 刮削重做批）：
+      // 本夹列全后若只有子夹、没有视频，它是分类容器
+      // 不是作品夹。列不全（失败/撞上限）不下结论。
+      var sawSubfolder = false;
+      var sawVideo = false;
+      var listedFully = false;
       for (var page = 1; page <= maxPagesPerFolder; page++) {
         if (!_roundAlive(providerId, gen)) return;
         // 一页列取：撞限流→整段休息→重试同一页（不进普通
@@ -1102,7 +1151,11 @@ class PanScrapeAutoQueue {
           ..._disposedKeys,
         }.difference(disposalKeysBefore);
         for (final file in result.files) {
-          if (!file.isFolder) continue;
+          if (!file.isFolder) {
+            if (file.kind == CloudFileKind.video) sawVideo = true;
+            continue;
+          }
+          sawSubfolder = true;
           _folderNames['$providerId|${file.id}'] = file.name;
           final childPath = current.path.isEmpty
               ? file.name
@@ -1122,7 +1175,10 @@ class PanScrapeAutoQueue {
         // 都办完，才许往下走（休息或下一页请求）。
         await _waitPageUnit(newScrapeKeys, pageDisposalKeys);
         if (!_roundAlive(providerId, gen)) return;
-        if (!result.hasMore) break;
+        if (!result.hasMore) {
+          listedFully = true;
+          break;
+        }
         if (page == maxPagesPerFolder) {
           _discoveryCapped[providerId] = true;
           _emitProgress();
@@ -1132,6 +1188,17 @@ class PanScrapeAutoQueue {
         await _restFull(providerId);
         if (!_roundAlive(providerId, gen)) return;
       }
+      // 容器夹内容判定（2026-12-01 刮削重做批）：列全
+      // 且只有子夹、没有视频（根目录除外）→ 它是分类
+      // 容器不是作品：删掉可能已落的作品记录、记入容
+      // 器账，之后入队筛不再把它当作品刮（子夹照常递
+      // 归处理）。只删刮削记录，不动网盘文件。
+      if (listedFully &&
+          current.id != rootId &&
+          sawSubfolder &&
+          !sawVideo) {
+        await _markContainerFolder(providerId, current.id);
+      }
       // 跨夹：下一夹的第一页也算下一页——本夹翻完、后面
       // 还有夹要列时同样先休息；轮次最后一页后不休息。
       if (!_roundAlive(providerId, gen)) return;
@@ -1139,6 +1206,20 @@ class PanScrapeAutoQueue {
         await _restFull(providerId);
         if (!_roundAlive(providerId, gen)) return;
       }
+    }
+  }
+
+  /// 标记内容型容器夹：记账＋摘掉可能还在排队的作品刮
+  /// 削任务＋删掉已落的刮削记录。已办指纹保留——同指纹
+  /// 不再重喂；夹改名/内容变了（指纹变）下轮重新评估。
+  Future<void> _markContainerFolder(String providerId, String folderId) async {
+    _containerFolders.add('$providerId|$folderId');
+    final itemKey = panAutoItemKey(providerId, folderId);
+    _pending.removeWhere((job) => job.itemKey == itemKey);
+    try {
+      await _service.cache.remove(itemKey);
+    } catch (_) {
+      // 记录删不掉不挡发现轮：下一轮列到它还会再删。
     }
   }
 
@@ -1185,6 +1266,15 @@ class PanScrapeAutoQueue {
     for (final file in files) {
       final itemKey = panAutoItemKey(providerId, file.id);
       if (_disposedKeys.contains(itemKey)) continue;
+      if (file.isFolder &&
+          (panIsContainerFolderName(file.name) ||
+              _containerFolders.contains('$providerId|${file.id}'))) {
+        // 容器/分类夹不当作品刮（2026-12-01 刮削重做
+        // 批）：名字是分类词、或已被发现轮确认只有子夹
+        // 没视频的文件夹，不入刮削队、不落作品记录；
+        // 它下面的子夹/文件由发现轮递归照常处理。
+        continue;
+      }
       final fingerprint = panAutoFingerprint(providerId, file);
       if (!file.isFolder &&
           panAutoAdExtensions.contains(fileExtension(file.name))) {

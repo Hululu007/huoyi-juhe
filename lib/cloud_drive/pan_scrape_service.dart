@@ -190,6 +190,7 @@ class PanScrapeService {
           durationMinutes: merged.durationMinutes,
           code: merged.code,
           tmdbId: merged.tmdbId,
+          mediaType: merged.mediaType,
           sourceSite: merged.sourceSite,
           fieldSources: merged.fieldSources,
         );

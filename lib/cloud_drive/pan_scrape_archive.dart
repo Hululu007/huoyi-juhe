@@ -18,9 +18,11 @@ library;
 import 'pan_scrape_identify.dart';
 import 'pan_scrape_models.dart';
 
-/// 分类定稿（id → 中文名）。名单由用户令点名的 12 类定
-/// 稿：电影/电视剧/动漫/纪录片/综艺/有码/无码/FC2/
-/// 国产成人/欧美/素人/未识别。
+/// 分类定稿（id → 中文名）。名单由用户令点名定稿：电
+/// 影/电视剧/动漫/纪录片/综艺/有码/无码/FC2/国产成人/
+/// 欧美/素人/未识别；2026-12-01 刮削重做批按用户令增
+/// 「自拍」一类（与素人并列的一等成人分型），插在素人
+/// 之后、未识别之前，其余各类 id 与次序不动。
 class PanScrapeCategory {
   const PanScrapeCategory(this.id, this.label);
   final String id;
@@ -39,6 +41,7 @@ const panScrapeCategories = [
   PanScrapeCategory('domestic_adult', '国产成人'),
   PanScrapeCategory('western', '欧美'),
   PanScrapeCategory('amateur', '素人'),
+  PanScrapeCategory('self_shot', '自拍'),
   PanScrapeCategory('unidentified', '未识别'),
 ];
 
@@ -58,16 +61,20 @@ final _documentaryWords = RegExp(
 );
 final _varietyWords = RegExp(r'综艺|真人秀|脱口秀|variety', caseSensitive: false);
 
-/// 分类判定：识别分型优先，影视型再按 TMDB 媒体类型＋
-/// 名称关键词细分。判定不出回 'unidentified'。
+/// 分类判定：识别分型优先，影视型再按证据细分。判定
+/// 不出回 'unidentified'。
 /// 规则（与分型一一对应，不串扰）：
 /// - fc2 型 → FC2；uncensored 型 → 无码；domestic 型 →
-///   国产成人；coded 型 → 有码（但主要来源是 theporndb
-///   时归欧美）；cid 型 → 素人（连写 cid 多为 FANZA 素
-///   人/同人作品）；
-/// - film 型：动漫/纪录片/综艺关键词命中优先，其次
-///   TMDB tv → 电视剧、movie → 电影；TMDB 没刮到时按季
-///   集特征（有季集号 → 电视剧）兜底，再不行未识别；
+///   国产成人（带自拍证据 → 自拍）；coded 型 → 有码
+///   （但主要来源是 theporndb 时归欧美）；cid 型 →
+///   素人（连写 cid 多为 FANZA 素人/同人作品）；
+/// - film 型（2026-12-01 刮削重做批改证据制）：动漫/
+///   纪录片/综艺关键词命中优先；其余类型判定必须有证
+///   据——站点识别（TMDB 系直给的 mediaType、或 TMDB
+///   命中编号）或集数形态（季号/第X集/SxxEyy/EP 这类
+///   强形态）。无证据归未识别，**不许默认电视剧**；
+///   旧口径的两条默认（文件名解析出集号即电视剧——集
+///   号含裸尾数弱猜测；有剧名即电影）就此废止；
 /// - 刮削完全失败（meta 为 null）→ 未识别。
 String panClassify(PanScrapeIdentity identity, PanScrapedMeta? meta) {
   if (meta == null) return 'unidentified';
@@ -77,7 +84,7 @@ String panClassify(PanScrapeIdentity identity, PanScrapedMeta? meta) {
     case PanScrapeKind.uncensored:
       return 'uncensored';
     case PanScrapeKind.domestic:
-      return 'domestic_adult';
+      return identity.selfShot ? 'self_shot' : 'domestic_adult';
     case PanScrapeKind.cid:
       return 'amateur';
     case PanScrapeKind.coded:
@@ -91,14 +98,18 @@ String panClassify(PanScrapeIdentity identity, PanScrapedMeta? meta) {
       if (_animeWords.hasMatch(name)) return 'anime';
       if (_documentaryWords.hasMatch(name)) return 'documentary';
       if (_varietyWords.hasMatch(name)) return 'variety';
-      // TMDB 媒体类型藏在来源字段里没有直给，用 tmdbId 与
-      // 标题解析的季集特征判：有季/集号按电视剧。
+      // 站点识别证据：TMDB 系命中时直给的媒体类型。
+      if (meta.mediaType == 'tv') return 'tv';
+      if (meta.mediaType == 'movie') return 'movie';
+      // 集数形态证据：季号（解析只认第X季/Sxx，都是强
+      // 形态）或名字里的强集数写法。解析出的裸集号（尾
+      // 数/裸 E 猜测）不在此列，不算证据。
       final parsed = identity.parsed;
-      if (parsed != null && (parsed.season != null || parsed.episode != null)) {
-        return 'tv';
-      }
+      if (parsed != null && parsed.season != null) return 'tv';
+      if (panHasStrongEpisodeForm(identity.rawName)) return 'tv';
+      // TMDB 命中编号＝站点认出了这部作品（旧记录无
+      // mediaType 时的兼容证据），按电影归。
       if (meta.tmdbId > 0) return 'movie';
-      if (parsed != null && parsed.seriesTitle.isNotEmpty) return 'movie';
       return 'unidentified';
   }
 }

@@ -465,6 +465,9 @@ class PanTmdbAdapter extends PanScrapeAdapter {
         rating: meta.voteAverage?.toString() ?? '',
         releaseDate: meta.year,
         tmdbId: meta.tmdbId,
+        // 站点直给的媒体类型带出去：分类判定的「站点
+        // 识别」证据（2026-12-01 刮削重做批）。
+        mediaType: meta.mediaType,
         sourceSite: 'tmdb',
       );
     } catch (_) {
@@ -475,6 +478,11 @@ class PanTmdbAdapter extends PanScrapeAdapter {
 
 /// 豆瓣适配器：subject_suggest 公开 JSON 接口（本机实拉
 /// 200）。按片名搜、年份对上优先。
+///
+/// 认领门槛（2026-12-01 刮削重做批）：建议条目标题必须
+/// 与搜索标题对得上（归一后互相包含）才认——旧口径无
+/// 条件拿首条建议，曾把容器夹名（「高清有码」之类）配
+/// 上毫不相干的作品与年份，是伪作品记录的编造路径。
 class PanDoubanAdapter extends PanScrapeAdapter {
   @override
   PanScrapeSiteSpec get spec => panScrapeSiteSpecs['douban']!;
@@ -489,10 +497,16 @@ class PanDoubanAdapter extends PanScrapeAdapter {
         '${Uri.encodeComponent(parsed.searchTitle)}',
       );
       final list = panJsonList(panDecodeJson(body));
+      final wanted = _normalizeTitle(parsed.searchTitle);
       Map<String, dynamic>? best;
       for (final raw in list) {
         final item = panJsonMap(raw);
         if (item == null) continue;
+        final candidate = _normalizeTitle(panJsonStr(item['title']));
+        if (candidate.isEmpty || wanted.isEmpty) continue;
+        if (!candidate.contains(wanted) && !wanted.contains(candidate)) {
+          continue;
+        }
         best ??= item;
         if (parsed.year != null && panJsonStr(item['year']) == parsed.year) {
           best = item;
@@ -511,6 +525,11 @@ class PanDoubanAdapter extends PanScrapeAdapter {
       return null;
     }
   }
+
+  /// 标题归一（认领比对用）：小写、只留字母数字与汉字。
+  static String _normalizeTitle(String title) => title
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
 }
 
 /// Bangumi 适配器：api.bgm.tv 搜索接口（type=2 动画/

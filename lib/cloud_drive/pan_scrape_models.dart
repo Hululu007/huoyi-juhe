@@ -36,6 +36,7 @@ class PanScrapedMeta {
     this.durationMinutes = 0,
     this.code = '',
     this.tmdbId = 0,
+    this.mediaType = '',
     this.sourceSite = '',
     this.fieldSources = const {},
   });
@@ -73,6 +74,12 @@ class PanScrapedMeta {
 
   /// TMDB 编号（film 型 TMDB 命中时）。
   final int tmdbId;
+
+  /// 站点给出的媒体类型（'tv'/'movie'，TMDB 系命中时直
+  /// 给；其余站为空）。分类判定的「站点识别」证据通道：
+  /// 类型判定要有证据，不许靠文件名猜（2026-12-01 刮削
+  /// 重做批）。老记录没有这个字段、读回为空。
+  final String mediaType;
 
   /// 本条（未合并时）出自哪站；合并后为主要来源站。
   final String sourceSite;
@@ -118,6 +125,7 @@ class PanScrapedMeta {
     'durationMinutes': durationMinutes,
     'code': code,
     'tmdbId': tmdbId,
+    if (mediaType.isNotEmpty) 'mediaType': mediaType,
     'sourceSite': sourceSite,
     'fieldSources': fieldSources,
   };
@@ -153,6 +161,7 @@ class PanScrapedMeta {
       durationMinutes: (json['durationMinutes'] as num?)?.toInt() ?? 0,
       code: s(json['code']),
       tmdbId: (json['tmdbId'] as num?)?.toInt() ?? 0,
+      mediaType: s(json['mediaType']),
       sourceSite: s(json['sourceSite']),
       fieldSources: ms(json['fieldSources']),
     );
@@ -249,6 +258,7 @@ abstract final class PanScrapeMerger {
 
     var duration = 0;
     var tmdbId = 0;
+    var mediaType = '';
     var code = '';
     var originalTitle = '';
     var director = '';
@@ -258,6 +268,9 @@ abstract final class PanScrapeMerger {
         duration = meta.durationMinutes;
       }
       if (tmdbId == 0 && meta.tmdbId > 0) tmdbId = meta.tmdbId;
+      if (mediaType.isEmpty && meta.mediaType.isNotEmpty) {
+        mediaType = meta.mediaType;
+      }
       if (code.isEmpty && meta.code.isNotEmpty) code = meta.code;
       if (originalTitle.isEmpty && meta.originalTitle.isNotEmpty) {
         originalTitle = meta.originalTitle;
@@ -288,6 +301,7 @@ abstract final class PanScrapeMerger {
       durationMinutes: duration,
       code: code,
       tmdbId: tmdbId,
+      mediaType: mediaType,
       sourceSite: sources['cover'] ?? sources['title'] ?? '',
       fieldSources: sources,
     );
