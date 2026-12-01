@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'apk_plugin_stations.dart';
@@ -296,10 +297,26 @@ class ApkPluginRepo {
               : (progress) => onProgress(account.pluginId, progress),
         );
         updated.add(account.pluginId);
-      } catch (_) {
-        // 静默：失败留旧版，下次拉索引再对账。
+      } catch (error) {
+        // 静默：失败只记日志、不打扰用户，留旧版下次拉索引再对账。
+        debugPrint('站点插件静默装新版失败（${account.pluginId}）：$error');
       }
     }
     return updated;
+  }
+
+  /// 启动后后台检查（用户 2026-12-01 令「站点在线更新」）：拉一次
+  /// 索引并对已装包静默对账新版。全程不抛、不弹窗、界面不出现
+  /// 任何「更新」字样；失败只记日志。触发时机仅两处：本入口在
+  /// 启动后由 main 挂一次，另一处是进插件仓库区段时的同一条
+  /// 对账——不做高频轮询。
+  Future<List<String>> checkForUpdatesSilently() async {
+    try {
+      final index = await fetchIndex();
+      return await autoUpdateInstalled(index);
+    } catch (error) {
+      debugPrint('站点插件启动后台检查失败：$error');
+      return const [];
+    }
   }
 }

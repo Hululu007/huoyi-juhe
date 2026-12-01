@@ -844,6 +844,91 @@ void main() {
       expect(await repo.autoUpdateInstalled(index), isEmpty);
     });
 
+    test('启动静默检查：索引拉取失败不抛、返回空清单', () async {
+      final repo = ApkPluginRepo(
+        indexFetcher: (_) async => throw Exception('网络不通'),
+        stations: stations,
+      );
+      expect(await repo.checkForUpdatesSilently(), isEmpty);
+    });
+
+    test('启动静默检查集成：索引高版静默装上；单包下载失败不拦另一包', () async {
+      List<int> pkg(String pluginId, String stationId, String version) =>
+          buildFxpPackageBytes(
+            pluginId: pluginId,
+            name: '静默包$stationId',
+            version: version,
+            stations: [pyRow(stationId, '$stationId.py')],
+            payloads: [
+              (type: 'py', name: '$stationId.py', bytes: utf8.encode(pyBytes)),
+            ],
+          );
+      final goodV1 = pkg('com.fanren.plugin.py.sil1', 'apk_sil1', '1.0.0');
+      final goodV2 = pkg('com.fanren.plugin.py.sil1', 'apk_sil1', '1.1.0');
+      final badV1 = pkg('com.fanren.plugin.py.sil2', 'apk_sil2', '1.0.0');
+      final badV2 = pkg('com.fanren.plugin.py.sil2', 'apk_sil2', '1.1.0');
+      final byUrl = <String, List<int>>{
+        'https://example.com/repo/packages/sil1.exe': goodV1,
+        'https://example.com/repo/packages/sil2.exe': badV1,
+      };
+      final repo = ApkPluginRepo(
+        indexUrl: 'https://example.com/repo/index.json',
+        indexFetcher: (_) async => jsonEncode({
+          'name': '仓库',
+          'plugins': [
+            {
+              'pluginId': 'com.fanren.plugin.py.sil1',
+              'name': '静默包apk_sil1',
+              'version': '1.1.0',
+              'url': 'packages/sil1.exe',
+              'sha256': sha256.convert(goodV2).toString(),
+            },
+            {
+              'pluginId': 'com.fanren.plugin.py.sil2',
+              'name': '静默包apk_sil2',
+              'version': '1.1.0',
+              'url': 'packages/sil2.exe',
+              'sha256': sha256.convert(badV2).toString(),
+            },
+          ],
+        }),
+        packageFetcher: (uri) async {
+          final bytes = byUrl[uri.toString()];
+          if (bytes == null) throw Exception('下载失败');
+          return bytes;
+        },
+        stations: stations,
+      );
+      await repo.installFromRepo(
+        entryFor(
+          pluginId: 'com.fanren.plugin.py.sil1',
+          version: '1.0.0',
+          packageBytes: goodV1,
+          url: 'packages/sil1.exe',
+        ),
+      );
+      await repo.installFromRepo(
+        entryFor(
+          pluginId: 'com.fanren.plugin.py.sil2',
+          version: '1.0.0',
+          packageBytes: badV1,
+          url: 'packages/sil2.exe',
+        ),
+      );
+      // 对账时：sil1 换新版字节，sil2 的下载直接失败。
+      byUrl['https://example.com/repo/packages/sil1.exe'] = goodV2;
+      byUrl.remove('https://example.com/repo/packages/sil2.exe');
+
+      final updated = await repo.checkForUpdatesSilently();
+      expect(updated, ['com.fanren.plugin.py.sil1']);
+      final accounts = await stations.listInstalled();
+      final versions = {
+        for (final account in accounts) account.pluginId: account.version,
+      };
+      expect(versions['com.fanren.plugin.py.sil1'], '1.1.0');
+      expect(versions['com.fanren.plugin.py.sil2'], '1.0.0');
+    });
+
     test('卸载隐藏：卸 v1 后索引 v1 不显示、v2 显示；重装清记录', () async {
       final file = await writeFxp(
         'hide.exe',

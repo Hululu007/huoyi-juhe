@@ -1,3 +1,4 @@
+import 'services/apk_plugin_repo.dart';
 import 'services/audio_downloader.dart';
 import 'widgets/apk_install_wizard.dart';
 import 'widgets/desktop_app_frame.dart';
@@ -96,6 +97,11 @@ Future<void> main() async {
     // 管理页会给中文提示。fail-soft，不挡启动。
     unawaited(ImportJobService.instance.ensureStartupChecked());
     runApp(const ProviderScope(child: FqApp()));
+    // 站点在线更新（2026-12-01 用户令）：启动后后台拉一次插件
+    // 仓库索引，已装站点有更高版本就静默装上（不出现「更新」
+    // 字样、失败只记日志）；另一触发点是进插件仓库区段时对账，
+    // 不做轮询。fail-soft，不挡启动、不等它。
+    unawaited(ApkPluginRepo().checkForUpdatesSilently());
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
 
