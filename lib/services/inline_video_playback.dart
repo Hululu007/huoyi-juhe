@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import '../models/media_item.dart';
 import '../widgets/player/player_video_layout.dart';
 import 'api_client.dart';
+import 'bytevc2_transcode.dart';
 import 'drama_download_store.dart';
 import 'drama_mute_preferences.dart';
 import 'episode_source_cache.dart';
@@ -258,10 +259,16 @@ class InlineVideoPlayback {
   bool _playbackRequested(NativePlayer player) =>
       player.playing || (player.playWhenReady && !player.completed);
 
-  Future<Map<String, dynamic>> _content(String itemId) {
+  Future<Map<String, dynamic>> _content(String itemId) async {
     final loader = contentLoader;
     if (loader != null) return loader(itemId, _tab);
-    return ApiClient.instance.content(itemId, tab: _tab, mode: 'stream');
+    return ApiClient.instance.content(
+      itemId,
+      tab: _tab,
+      mode: 'stream',
+      // 装了内置转码器就声明自己吃 bytevc2；否则核心维持原拒绝结论。
+      transcode: await Bytevc2TranscodeService.instance.available(),
+    );
   }
 
   /// The series directory, cached once per page session. A single-episode
@@ -418,7 +425,7 @@ class InlineVideoPlayback {
         position.value = effectiveStart;
       }
       activeVid.value = episodes[index].itemId;
-      var source = await _sources.request(episodes[index]).future;
+      var source = await _sourceFor(episodes[index]);
       // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
       // 的 variants 里找，找到就用，找不到回默认。记忆由
       // [QualityMemory] 在 Feed 与播放页之间共享；只记名、不搬
@@ -436,8 +443,9 @@ class InlineVideoPlayback {
       if (!_current(generation)) return;
       final uri = Uri.tryParse(source.url);
       if (uri == null ||
-          (uri.scheme != 'http' && uri.scheme != 'https') ||
-          uri.host.isEmpty) {
+          (uri.scheme != 'file' &&
+              ((uri.scheme != 'http' && uri.scheme != 'https') ||
+                  uri.host.isEmpty))) {
         throw const ApiException('获取播放地址失败');
       }
       // A parked player is only torn down here, and only its own release is
@@ -900,10 +908,9 @@ class InlineVideoPlayback {
     await player.seek(clamped);
   }
 
-  /// 听书页的取流入口：离线优先，在线走会话的取流
-  /// 缓存——与全页播放页 `_resolveSource` 同构。失败返回 null，由听书页
-  /// 呈现错误态，不抛穿。
-  Future<EpisodeSource?> resolveListenSource(Chapter episode) async {
+  /// 本集要播的地址：离线优先，在线走会话的取流缓存并过 bytevc2
+  /// 转码收口（非 bytevc2 源原样穿过）——与全页播放页 `_resolveSource` 同构。
+  Future<EpisodeSource> _sourceFor(Chapter episode) async {
     final store = HiveDramaDownloadStore.instance;
     if (store.isReady) {
       try {
@@ -915,8 +922,16 @@ class InlineVideoPlayback {
         // 离线索引读不出来就当没有缓存。
       }
     }
+    return Bytevc2TranscodeService.playable(
+      episode,
+      await _sources.request(episode).future,
+    );
+  }
+
+  /// 听书页的取流入口：失败返回 null，由听书页呈现错误态，不抛穿。
+  Future<EpisodeSource?> resolveListenSource(Chapter episode) async {
     try {
-      return await _sources.request(episode).future;
+      return await _sourceFor(episode);
     } catch (_) {
       return null;
     }

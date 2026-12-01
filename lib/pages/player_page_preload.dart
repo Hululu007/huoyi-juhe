@@ -359,7 +359,14 @@ extension _PlayerPagePreload on _PlayerPageState {
         height = next.height > 0 ? next.height : null;
       }
     }
-    return (await _withPreparedSubs(online), height);
+    // bytevc2 档在这里换成本地 H.264 文件再交给播放器：非 bytevc2 源
+    // 原样穿过。放最后一步，画质/坏档换档都先在原始源上做完。
+    return (
+      await _withPreparedSubs(
+        await Bytevc2TranscodeService.playable(episode, online),
+      ),
+      height,
+    );
   }
 }
 

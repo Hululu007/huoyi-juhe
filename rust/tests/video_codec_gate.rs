@@ -393,6 +393,163 @@ async fn stream_variants_merge_the_fallback_list_so_the_top_tier_survives() {
     assert_eq!(wire["dr_scene"], "player");
 }
 
+/// A caller that declares `transcode=1` (it ships the bundled transcoder)
+/// gets the best bytevc2 tier of a bytevc2-only episode instead of the
+/// terminal rejection, marked with `codec: "bytevc2"` so the client knows it
+/// has to transcode before decoding. Undeclared callers keep the rejection
+/// (covered by `bytevc2_only_is_terminal_across_response_shapes_and_modes`).
+#[tokio::test]
+async fn transcode_declared_bytevc2_only_primary_is_served_with_codec_marker() {
+    let payload = json!({"data": {"video_model": {
+        "key_seed": "AAAA",
+        "video_list": {
+            "video_1": {"main_url": "https://example.invalid/bytevc2-720.mp4",
+                "codec_type": "bytevc2", "vwidth": 720, "vheight": 1280},
+            "video_2": {"main_url": REJECTED_URL,
+                "codec_type": "bytevc2", "vwidth": 1080, "vheight": 1920,
+                "spade_a": SPADE_A}
+        }
+    }}});
+    let upstream = MockUpstream::start(move |_| MockReply::json(payload.clone())).await;
+    let dir = TempDir::new("video-codec-transcode-primary");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    let (status, body) = request_video(&server, "mode=stream&transcode=1").await;
+    assert_eq!(status, 200, "{body}");
+    // The best bytevc2 tier wins the last-resort race.
+    assert_eq!(body["video_url"], REJECTED_URL, "{body}");
+    assert_eq!(body["key_hex"], KEY_HEX, "{body}");
+    assert_eq!(body["codec"], "bytevc2", "{body}");
+    // The bytevc2 tiers must not leak into the native variant list.
+    assert!(
+        body["variants"].as_array().is_none_or(|v| v.is_empty()),
+        "{body}"
+    );
+    // Stream mode never downloads media bytes server-side.
+    assert!(upstream
+        .requests()
+        .iter()
+        .all(|r| !r.path.ends_with(".mp4")));
+}
+
+/// With a natively decodable tier present, a transcode declaration changes
+/// nothing: the native tier wins and `codec` stays empty.
+#[tokio::test]
+async fn transcode_declared_mixed_keeps_native_h264_and_empty_codec() {
+    let payload = json!({"data": {"video_model": {
+        "key_seed": "AAAA",
+        "video_list": {
+            "video_1": {"main_url": ALLOWED_URL, "codec_type": "h264", "vwidth": 720},
+            "video_2": {"main_url": REJECTED_URL, "codec_type": "bytevc2", "vwidth": 1080}
+        }
+    }}});
+    let upstream = MockUpstream::start(move |_| MockReply::json(payload.clone())).await;
+    let dir = TempDir::new("video-codec-transcode-mixed");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    let (status, body) = request_video(&server, "mode=stream&transcode=1").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["video_url"], ALLOWED_URL, "{body}");
+    assert_eq!(body["codec"], "", "{body}");
+}
+
+/// The fallback list is the only place a bytevc2 tier lives: the rejected
+/// fallback body must be preserved for a declaring caller (df57bc3), so the
+/// last resort can read the tier out of it without a second request.
+#[tokio::test]
+async fn transcode_declared_fallback_bytevc2_is_preserved() {
+    let model = json!({
+        "fallback_api": "https://example.invalid/fallback",
+        "video_list": [{
+            "main_url": "https://example.invalid/original.mp4",
+            "encrypt_info": {"encrypt": true}
+        }]
+    });
+    let upstream = MockUpstream::start(move |req| {
+        if req.path == "/fallback" {
+            return MockReply::json(json!({"video_info": {"data": {
+                "key_seed": "AAAA", "video_list": {"video_1": {
+                    "main_url": REJECTED_URL, "codec_type": "bytevc2",
+                    "spade_a": SPADE_A
+                }}
+            }}}));
+        }
+        MockReply::json(json!({"data": {"video_model": model}}))
+    })
+    .await;
+    let dir = TempDir::new("video-codec-transcode-fallback");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    let (status, body) = request_video(&server, "mode=stream&transcode=1").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["video_url"], REJECTED_URL, "{body}");
+    assert_eq!(body["key_hex"], KEY_HEX, "{body}");
+    assert_eq!(body["codec"], "bytevc2", "{body}");
+    let requests = upstream.requests();
+    assert!(requests.iter().any(|r| r.path == "/fallback"));
+}
+
+/// A failed fallback cannot erase a usable bytevc2-only primary (df57bc3):
+/// without a declaration the request still ends in the retryable fetch
+/// failure, with one the primary's clear URL and its spade key are served.
+#[tokio::test]
+async fn transcode_declared_failed_fallback_keeps_primary_bytevc2() {
+    let model = json!({
+        "fallback_api": "https://example.invalid/fallback",
+        "video_list": [{
+            "main_url": "https://example.invalid/original.mp4",
+            "video_meta": {"codec_type": "bytevc2"},
+            "encrypt_info": {"encrypt": true, "spade_a": SPADE_A}
+        }]
+    });
+    let upstream = MockUpstream::start(move |req| {
+        if req.path == "/fallback" {
+            return MockReply::status(503);
+        }
+        MockReply::json(json!({"data": {"video_model": model}}))
+    })
+    .await;
+    let dir = TempDir::new("video-codec-transcode-df57bc3");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    let (status, body) = request_video(&server, "mode=stream").await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"], "视频取流失败，请稍后重试", "{body}");
+    let (status, body) = request_video(&server, "mode=stream&transcode=1").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["video_url"], "https://example.invalid/original.mp4");
+    assert_eq!(body["key_hex"], KEY_HEX, "{body}");
+    assert_eq!(body["codec"], "bytevc2", "{body}");
+}
+
+/// Non-stream (download) mode with a declaration: the bytevc2 rendition is
+/// downloaded like any other and the local-source contract carries the
+/// codec marker, so the client can transcode the saved bytes.
+#[tokio::test]
+async fn transcode_declared_download_keeps_local_source_and_codec() {
+    let upstream = MockUpstream::start(|req| {
+        if req.path == "/bytevc2.mp4" {
+            return MockReply {
+                status: 200,
+                headers: vec![],
+                body: b"video fixture".to_vec(),
+            };
+        }
+        MockReply::json(json!({"data": {"video_model": {
+            "key_seed": "AAAA", "video_list": {
+                "video_1": {"main_url": REJECTED_URL, "codec_type": "bytevc2"}
+            }
+        }}}))
+    })
+    .await;
+    let dir = TempDir::new("video-codec-transcode-download");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    let (status, body) = request_video(&server, "transcode=1").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["video_url"], "/src/episode.mp4", "{body}");
+    assert_eq!(body["codec"], "bytevc2", "{body}");
+    assert_eq!(
+        std::fs::read(dir.join("src/episode.mp4")).unwrap(),
+        b"video fixture"
+    );
+}
+
 /// The fallback list's low tiers are often bytevc2. Merging must not smuggle
 /// them past the codec gate.
 #[tokio::test]

@@ -13,19 +13,20 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * bytevc2 转码验证插件（43 轮验证批）：只做四项真机探测，不接播放链。
+ * bytevc2 转码插件（43 轮验证批入树，bytevc2 生产接线批起兼供播放链）。
  *
  * 转码器是打了 BVC2 解码补丁的 FFmpeg 可执行文件，改名 libbvc2transcode.so
  * 放 jniLibs（见 third_party/bytevc2/）。它不是 JNI 库：靠安装期把原生库
  * 解包落盘（build.gradle.kts 的 useLegacyPackaging）后直接 exec，exec 被拒
- * 时用 /system/bin/linker64 拉起。探测逻辑镜像上游 fqapp 的
- * Bytevc2TranscodePlugin.available / exec 形态，按本包包名与验证用途改写。
+ * 时用 /system/bin/linker64 拉起。exec 形态镜像上游 fqapp 的
+ * Bytevc2TranscodePlugin（通道名与包名按本包改写）。
  *
  * 通道 fanrenxiuxian/bytevc2verify：
  * - inspect   -> 转码器在 nativeLibraryDir 的落盘情况（路径/存在/大小/可执行）
- * - runDirect -> 直接 exec 转码器跑 -version，回退出码与输出尾段
- * - runLinker -> 用 linker64 拉起转码器跑 -version，回退出码与输出尾段
- * - transcode -> upstream 同款转码参数跑一次真转码（验证页第 4 项用）
+ * - available -> 转码器文件在不在（生产链 Bytevc2TranscodeService 的可用性探测）
+ * - runDirect -> 直接 exec 转码器跑 -version，回退出码与输出尾段（验证页用）
+ * - runLinker -> 用 linker64 拉起转码器跑 -version，回退出码与输出尾段（验证页用）
+ * - transcode -> upstream 同款转码参数跑一次真转码（验证页第 4 项与生产链共用）
  */
 class Bytevc2VerifyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
@@ -50,6 +51,7 @@ class Bytevc2VerifyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "inspect" -> result.success(inspect())
+            "available" -> result.success(binaryFile().isFile)
             "runDirect" -> runVersion(result, useLinker = false)
             "runLinker" -> runVersion(result, useLinker = true)
             "transcode" -> transcode(call, result)

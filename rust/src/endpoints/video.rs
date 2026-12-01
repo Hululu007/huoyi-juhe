@@ -59,6 +59,15 @@ const VIDEO_TAB_BASE: &str =
 /// Same-door re-probe delay for an empty body, before the door is parked.
 const SAME_DOOR_REPROBE_DELAY: Duration = Duration::from_millis(250);
 
+/// Request flag by which the caller declares it decodes `bytevc2` itself (it
+/// ships a transcoder). Without it the codec gate stays as strict as
+/// `CRIT-004` left it, so every existing caller keeps its current verdict.
+const TRANSCODE_PARAM: &str = "transcode";
+
+/// Codec name reported back for the one stream that only plays after the
+/// caller's own transcode.
+const BYTEVC2_CODEC: &str = "bytevc2";
+
 /// Reading directory endpoint used as the primary pseries directory source.
 const DIRECTORY_READING_URL: &str =
     "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/directory/all_items/v?";
@@ -149,6 +158,9 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
         }
 
         let stream_mode = params.get_str("mode") == "stream";
+        // A client that transcodes `bytevc2` itself says so here; the strict
+        // gate below is what every other caller keeps.
+        let transcodes_bytevc2 = params.get_str(TRANSCODE_PARAM) == "1";
         let source_trace_id =
             STREAM_TRACE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let work_started = Instant::now();
@@ -178,8 +190,28 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             &parsed,
             &fallback_bodies,
             resolution_deadline,
+            transcodes_bytevc2,
         )
         .await;
+
+        // 编码门把所有原生可解码档拒完之后，声明了自带转码器的调用方还有
+        // 最后一条路：从本次已取回的正文里挑最佳 bytevc2 档，把地址与内容
+        // 密钥连同 codec 标记回给它自己转码（上游 #485／df57bc3 同款口径）。
+        // 未声明的调用方永远走不到这里，原拒绝结论不变。
+        let mut codec = "";
+        let resolved = if transcodes_bytevc2
+            && !matches!(resolved, VideoSourceResolution::Found(_, _))
+        {
+            match transcodable_source(&parsed, &fallback_bodies) {
+                VideoSourceResolution::Found(url, key) => {
+                    codec = BYTEVC2_CODEC;
+                    VideoSourceResolution::Found(url, key)
+                }
+                _ => resolved,
+            }
+        } else {
+            resolved
+        };
 
         // 官方 `wp3/o1.java:301-347` 的 `isSupportShowLandIcon` 按服务端
         // `vertical` 决定竖屏剧集是否给「全屏观看」（竖屏不给）。该字段随
@@ -232,7 +264,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             .collect::<Vec<_>>()
             .join(",");
         log::info!(
-            "stream trace request={source_trace_id} event=final mode={} selected_source=v5 bodies=1 fallback_bodies={} quality_count={} qualities=[{quality_trace}] primary_in_variants={primary_in_variants}",
+            "stream trace request={source_trace_id} event=final mode={} selected_source=v5 bodies=1 fallback_bodies={} quality_count={} qualities=[{quality_trace}] primary_in_variants={primary_in_variants} codec={codec}",
             if stream_mode { "stream" } else { "single" },
             fallback_bodies
                 .lock()
@@ -246,6 +278,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             "key_hex": hex::encode(&content_key),
             "video_id": video_id,
             "source_trace_id": source_trace_id,
+            "codec": codec,
             // 分集方向（官方 `VideoInfo.vertical`）：缺字段时 null，客户端
             // 据此保持旧行为（显示「全屏观看」）。
             "vertical": vertical,
@@ -264,6 +297,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
                     "video_url": local_path,
                     "video_id": video_id,
                     "source_trace_id": source_trace_id,
+                    "codec": codec,
                     "vertical": vertical,
                     "video_info": {
                         "data": {
@@ -873,6 +907,7 @@ async fn resolve_video_source_fallback_status(
     parsed: &ParsedVideoResponse,
     fallback_bodies: Option<&FallbackBodyCache>,
     deadline: Instant,
+    transcodes_bytevc2: bool,
 ) -> FallbackResolution {
     let mut codec_rejected = false;
     let mut conclusive = true;
@@ -911,7 +946,21 @@ async fn resolve_video_source_fallback_status(
                     }
                     return FallbackResolution::Found(url, key);
                 }
-                VideoSourceResolution::CodecRejected => codec_rejected = true,
+                VideoSourceResolution::CodecRejected => {
+                    codec_rejected = true;
+                    // 自带转码器的调用方需要这份刚被编码门拒掉的正文：留在
+                    // 它自己的键下，最后手段直接从里面取 bytevc2 档，不必
+                    // 二次请求（上游 df57bc3 同款）。未声明时不留、行为不变。
+                    if transcodes_bytevc2 {
+                        if let Some(cache) = fallback_bodies {
+                            let mut cache =
+                                cache.lock().unwrap_or_else(|error| error.into_inner());
+                            cache
+                                .entry(fallback_url.clone())
+                                .or_insert_with(|| fallback_data.clone());
+                        }
+                    }
+                }
                 VideoSourceResolution::NotFound => conclusive = false,
             },
             Err(_) => conclusive = false,
@@ -946,6 +995,7 @@ async fn resolve_video_source_until(
     parsed: &ParsedVideoResponse,
     fallback_bodies: &FallbackBodyCache,
     deadline: Instant,
+    transcodes_bytevc2: bool,
 ) -> VideoSourceResolution {
     let direct = resolve_video_source_direct(parsed);
     if matches!(direct, VideoSourceResolution::Found(_, _)) {
@@ -958,6 +1008,7 @@ async fn resolve_video_source_until(
         parsed,
         Some(fallback_bodies),
         deadline,
+        transcodes_bytevc2,
     )
     .await
     {
@@ -1633,6 +1684,101 @@ fn extract_fallback_video_source(root: &Map<String, Value>) -> VideoSourceResolu
     })
 }
 
+/// Last resort for a caller that transcodes `bytevc2` itself.
+///
+/// Only reached once the strict selector has refused every tier of every body
+/// this request already holds, so it can only turn a refusal into a stream that
+/// was rejected for its codec alone, never in place of one that plays as-is. No
+/// extra request: it reads the bodies the request already fetched.
+fn transcodable_source(
+    parsed: &ParsedVideoResponse,
+    fallback_bodies: &FallbackBodyCache,
+) -> VideoSourceResolution {
+    for model in &parsed.models {
+        if let VideoSourceResolution::Found(url, key) =
+            extract_transcodable_video_model_source(model)
+        {
+            return VideoSourceResolution::Found(url, key);
+        }
+    }
+    let bodies: Vec<Arc<Map<String, Value>>> = fallback_bodies
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    for body in bodies {
+        if let VideoSourceResolution::Found(url, key) =
+            extract_transcodable_fallback_source(body.as_ref())
+        {
+            return VideoSourceResolution::Found(url, key);
+        }
+    }
+    VideoSourceResolution::NotFound
+}
+
+/// The model's own list read with the codec gate relaxed to `bytevc2`.
+/// URL decryption and content-key derivation use the shared entry extractor.
+fn extract_transcodable_video_model_source(model: &Map<String, Value>) -> VideoSourceResolution {
+    let key_seed = model
+        .get("key_seed")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| audio_b64_decode(s).ok());
+    // CENC encrypts the media, not necessarily its URL. Plain URLs need only
+    // the entry's spade content key; encrypted URLs still require key_seed.
+    let resolve = |info: &Map<String, Value>| decrypt_variant_entry(info, key_seed.as_deref());
+    transcodable_list_source(model.get("video_list"), resolve)
+}
+
+/// A `fallback_api` body read with the codec gate relaxed to `bytevc2`.
+fn extract_transcodable_fallback_source(root: &Map<String, Value>) -> VideoSourceResolution {
+    let Some(data_root) = root
+        .get("video_info")
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_object())
+    else {
+        return VideoSourceResolution::NotFound;
+    };
+    let key_seed = data_root
+        .get("key_seed")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| audio_b64_decode(s).ok());
+    let resolve = |info: &Map<String, Value>| decrypt_variant_entry(info, key_seed.as_deref());
+    transcodable_list_source(data_root.get("video_list"), resolve)
+}
+
+/// Picks the best `bytevc2` tier out of either `video_list` shape.
+///
+/// Ranking is [`video_quality_rank`], and only `bytevc2` entries are kept: a
+/// natively decodable tier never reaches here, because the strict pass would
+/// have returned it.
+fn transcodable_list_source(
+    video_list: Option<&Value>,
+    mut resolve: impl FnMut(&Map<String, Value>) -> Option<(String, Vec<u8>)>,
+) -> VideoSourceResolution {
+    let entries: Vec<&Map<String, Value>> = match video_list {
+        Some(Value::Object(list)) => list.values().filter_map(Value::as_object).collect(),
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_object).collect(),
+        _ => return VideoSourceResolution::NotFound,
+    };
+    let mut infos: Vec<(i64, &Map<String, Value>)> = entries
+        .into_iter()
+        .filter(|info| is_bytevc2(info))
+        .map(|info| (video_quality_rank(info), info))
+        .collect();
+    infos.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    for (_, info) in infos {
+        if let Some((url, key)) = resolve(info) {
+            if playable_url_text(&url) {
+                return VideoSourceResolution::Found(url, key);
+            }
+        }
+    }
+    VideoSourceResolution::NotFound
+}
+
 fn select_video_source<'a>(
     variants: impl Iterator<Item = &'a Value>,
     mut resolve: impl FnMut(&Map<String, Value>) -> Option<(String, Vec<u8>)>,
@@ -1671,36 +1817,60 @@ fn video_quality_metric(info: &Map<String, Value>, names: &[&str]) -> i64 {
     0
 }
 
+/// Every codec label an upstream entry carries, lowercased into one string:
+/// `codec_type` at the entry root and inside `video_meta`, plus `gear_des_key`
+/// (which spells the codec in the tier name, `bytevc2_1080p`).
+fn video_codec_text(info: &Map<String, Value>) -> String {
+    let mut value = String::new();
+    if let Some(v) = info.get("codec_type").and_then(|v| v.as_str()) {
+        value.push_str(&v.to_lowercase());
+    }
+    if let Some(meta) = info.get("video_meta").and_then(|v| v.as_object()) {
+        if let Some(v) = meta.get("codec_type").and_then(|v| v.as_str()) {
+            value.push(' ');
+            value.push_str(&v.to_lowercase());
+        }
+    }
+    if let Some(v) = info.get("gear_des_key").and_then(|v| v.as_str()) {
+        value.push(' ');
+        value.push_str(&v.to_lowercase());
+    }
+    value
+}
+
+/// The ByteDance VVC tier: no playback path decodes it without a client-side
+/// transcode, so the strict gate refuses it (`CRIT-004`).
+fn is_bytevc2(info: &Map<String, Value>) -> bool {
+    video_codec_text(info).contains(BYTEVC2_CODEC)
+}
+
+/// Quality rank without the codec gate. H.264 wins ties at equal quality
+/// because it decodes everywhere; `bytevc2` loses them, because playing it
+/// costs a transcode on top of the bytes it already needs.
+fn video_quality_rank(info: &Map<String, Value>) -> i64 {
+    let w = video_quality_metric(info, &["vwidth"]);
+    let h = video_quality_metric(info, &["vheight"]);
+    let b = video_quality_metric(info, &["bitrate", "real_bitrate"]);
+    let codec = video_codec_text(info);
+    let bonus = if codec.contains("h264") || codec.contains("avc1") {
+        1
+    } else if codec.contains(BYTEVC2_CODEC) {
+        -1
+    } else {
+        0
+    };
+    w * 1_000_000_000 + h * 1_000_000 + b + bonus
+}
+
 fn video_quality_score(info: &Map<String, Value>) -> Option<i64> {
     // Codec gates mirror the reference short-drama client: bytevc2
     // (H.266-class) has no decoder on the playback path, so a variant that
     // carries it must never win the quality race even as a last resort;
     // H.264 decodes everywhere, so it wins ties at equal quality.
-    let codec = {
-        let mut value = String::new();
-        if let Some(v) = info.get("codec_type").and_then(|v| v.as_str()) {
-            value.push_str(&v.to_lowercase());
-        }
-        if let Some(meta) = info.get("video_meta").and_then(|v| v.as_object()) {
-            if let Some(v) = meta.get("codec_type").and_then(|v| v.as_str()) {
-                value.push(' ');
-                value.push_str(&v.to_lowercase());
-            }
-        }
-        if let Some(v) = info.get("gear_des_key").and_then(|v| v.as_str()) {
-            value.push(' ');
-            value.push_str(&v.to_lowercase());
-        }
-        value
-    };
-    if codec.contains("bytevc2") {
+    if is_bytevc2(info) {
         return None;
     }
-    let w = video_quality_metric(info, &["vwidth"]);
-    let h = video_quality_metric(info, &["vheight"]);
-    let b = video_quality_metric(info, &["bitrate", "real_bitrate"]);
-    let bonus = i64::from(codec.contains("h264") || codec.contains("avc1"));
-    Some(w * 1_000_000_000 + h * 1_000_000 + b + bonus)
+    Some(video_quality_rank(info))
 }
 
 fn int64_from_any(v: &Value) -> i64 {

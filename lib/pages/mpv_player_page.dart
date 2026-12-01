@@ -8,6 +8,7 @@ import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
 import '../models/media_item.dart';
 import '../services/api_client.dart';
+import '../services/bytevc2_transcode.dart';
 import '../services/app_log.dart';
 import '../services/drama_download_store.dart';
 import '../services/episode_source_cache.dart';
@@ -143,6 +144,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
               episode.itemId,
               tab: '短剧',
               mode: 'stream',
+              // 装了内置转码器就声明自己吃 bytevc2；否则核心维持原拒绝结论。
+              transcode: await Bytevc2TranscodeService.instance.available(),
             )),
       ),
     );
@@ -265,7 +268,12 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     final episode = widget.eps[index];
     try {
       final offline = await _offlineSource(episode);
-      final source = offline ?? await _sources.request(episode).future;
+      final source =
+          offline ??
+          await Bytevc2TranscodeService.playable(
+            episode,
+            await _sources.request(episode).future,
+          );
       if (_disposed || generation != _loadGeneration) return;
       if (offline != null && source.keyHex.isNotEmpty) {
         // 离线缓存是加密字节，解密在 EXO 宿主里，libmpv 读不了。

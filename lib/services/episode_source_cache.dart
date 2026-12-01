@@ -49,6 +49,11 @@ class EpisodeSource {
   /// 镜像批件③）：随源保留，起播路由据此强制选核。普通源恒 false。
   final bool forceMpv;
 
+  /// 这一档的流编码，由 Rust 核心标注（上游 #466 同款契约）。`''` = 正常
+  /// 可解码；`bytevc2` = 只有自带转码器的客户端能播（核心只在请求带
+  /// `transcode=1` 时才可能回这个值）。判定与转码见 `bytevc2_transcode.dart`。
+  final String codec;
+
   const EpisodeSource(
     this.url, [
     this.keyHex = '',
@@ -58,6 +63,7 @@ class EpisodeSource {
     this.headers = const {},
     this.originalUrl = '',
     this.forceMpv = false,
+    this.codec = '',
   ]);
 
   EpisodeSource withVariant(EpisodeVariant variant) => EpisodeSource(
@@ -69,6 +75,7 @@ class EpisodeSource {
     headers,
     originalUrl,
     forceMpv,
+    codec,
   );
 
   /// 只换外挂字幕（.sub 批：取源出口做转码／配对预处理时用）。
@@ -81,6 +88,7 @@ class EpisodeSource {
     headers,
     originalUrl,
     forceMpv,
+    codec,
   );
 
   factory EpisodeSource.fromResponse(Map<String, dynamic> response) {
@@ -141,6 +149,7 @@ class EpisodeSource {
       headers,
       (data['original_url'] ?? '').toString().trim(),
       data['force_mpv'] == true || response['force_mpv'] == true,
+      (data['codec'] ?? response['codec'] ?? '').toString().trim(),
     );
   }
 }
