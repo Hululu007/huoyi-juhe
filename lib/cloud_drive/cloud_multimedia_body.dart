@@ -2,10 +2,10 @@
 /// 魔蚁 MultimediaScreen 的形态与语义，按修仙版既有链路落地：
 ///
 /// - 数据走 [CloudDriveContentClient]（站号 `cloud:<网盘id>`）：
-///   网盘源切换（全部网盘聚合 + 逐家）、文件夹下钻（条目 id 的
-///   `folder:` 前缀）、搜索（根目录走 [CloudDriveContentClient.search]、
-///   下钻后走 [CloudDriveContentClient.searchIn]），与网盘当站的
-///   片库流同一套引擎、同一份目录缓存；
+///   全部网盘聚合（2026-12-01 改版删了逐家切换片，恒聚合）、
+///   文件夹下钻（条目 id 的 `folder:` 前缀），与网盘当站的
+///   片库流同一套引擎、同一份目录缓存；页内搜索栏同批删
+///   除，搜网盘走 App 全局搜索的网盘段（只搜刮削记录）；
 /// - 卡片是海报墙（复用首页 [HomeMediaCard]）：文件夹与视频同格，
 ///   文件夹带「文件夹」角标；点文件夹下钻，点视频走
 ///   [openDramaSiteItem] 既有详情/播放链，不另开播放路径；
@@ -567,7 +567,16 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   /// 份与打开链不动。未刮/刮不到时保持原文件名原样。
   Future<void> _enrichAll(List<_PanEntry> entries, int generation) async {
     final candidates = entries
-        .where((e) => !e.isAggregateFolder)
+        .where(
+          (e) =>
+              !e.isAggregateFolder &&
+              // 容器/分类夹不出候选（2026-12-01 刮削重做批
+              // 留账、墙批落点）：夹名本身是分类词的文件夹
+              // 不是作品，页面按名刮削路径与队列入队筛同
+              // 口径拦下，不给它生成作品记录；夹内文件与子
+              // 夹递归不受影响（判定只认夹名、不拦下钻）。
+              !(e.isFolder && panIsContainerFolderName(e.item.title)),
+        )
         .take(_scrapeSettings.perPageCap)
         .toList();
     if (candidates.isEmpty) return;
@@ -947,23 +956,18 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   }
 
   void _onBack() {
-    if (_drillStack.isEmpty) return;
+    if (_drillStack.isEmpty) {
+      // 根级：回媒体库（顶部切换片删除后的回墙出口）。
+      if (_showWall) return;
+      setState(() => _showWall = true);
+      unawaited(_loadWall());
+      return;
+    }
     setState(() {
       _drillStack.removeLast();
       _searchController.clear();
     });
     unawaited(_load(clearFirst: true));
-  }
-
-  void _onSelectDrive(String providerId) {
-    if (_selectedSource == providerId) return;
-    setState(() {
-      _selectedSource = providerId;
-      _drillStack.clear();
-      _searchController.clear();
-    });
-    unawaited(_load(clearFirst: true));
-    unawaited(_loadWall());
   }
 
   Future<void> _openCloudLogin() async {
@@ -1013,14 +1017,12 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
             queue: _autoQueue!,
             focusProviderId: _selectedSource,
           ),
-        _driveRow(),
-        _searchRow(),
-        _viewToggleRow(),
+        _headerRow(),
         if (!_showWall &&
             (_scrapeSettings.archiveViewEnabled ||
                 _entries.any((e) => _virtualDisposedKeys.contains(e.key))))
           _categoryRow(),
-        if (!_showWall && _drillStack.isNotEmpty) _breadcrumbRow(),
+        if (!_showWall) _breadcrumbRow(),
         if (_error.isNotEmpty && _entries.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -1084,48 +1086,37 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     );
   }
 
-  Widget _driveRow() {
-    return Row(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 4, 2, 2),
-            child: Row(
-              children: [
-                ChoiceChip(
-                  key: const ValueKey('pan-multimedia-drive-chip-all'),
-                  label: const Text('全部网盘'),
-                  selected: _selectedSource.isEmpty,
-                  onSelected: (_) => _onSelectDrive(''),
-                ),
-                const SizedBox(width: 8),
-                for (final entry in _drives) ...[
-                  ChoiceChip(
-                    key: ValueKey('pan-multimedia-drive-chip-${entry.id}'),
-                    label: Text(entry.name),
-                    selected: _selectedSource == _providerIdOf(entry),
-                    onSelected: (_) => _onSelectDrive(_providerIdOf(entry)),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-              ],
-            ),
+  /// 顶部行（2026-12-01 媒体墙改版精简）：只剩标题＋右上
+  /// 角设置入口。原「全部网盘／逐家网盘」切换片、页内搜
+  /// 索栏、刷新钮、媒体库/文件夹切换片全删——网盘恒为全
+  /// 部聚合（_selectedSource 恒空），搜索走 App 全局搜索
+  /// 的网盘段，目录浏览从媒体墙分段头「全部 ›」与空态按
+  /// 钮进文件夹视图（面包屑根级可返回媒体库，不断路）。
+  Widget _headerRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
+      child: Row(
+        children: [
+          const Text(
+            '网盘',
+            key: ValueKey('pan-multimedia-title'),
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
           ),
-        ),
-        IconButton(
-          key: const ValueKey('pan-multimedia-scrape-settings'),
-          icon: const Icon(Icons.tune),
-          tooltip: '刮削设置',
-          onPressed: () => unawaited(_openScrapeSettings()),
-        ),
-        IconButton(
-          key: const ValueKey('pan-multimedia-manage'),
-          icon: const Icon(Icons.manage_accounts_outlined),
-          tooltip: '网盘登录与管理',
-          onPressed: () => unawaited(_openCloudLogin()),
-        ),
-      ],
+          const Spacer(),
+          IconButton(
+            key: const ValueKey('pan-multimedia-scrape-settings'),
+            icon: const Icon(Icons.tune),
+            tooltip: '刮削设置',
+            onPressed: () => unawaited(_openScrapeSettings()),
+          ),
+          IconButton(
+            key: const ValueKey('pan-multimedia-manage'),
+            icon: const Icon(Icons.manage_accounts_outlined),
+            tooltip: '网盘登录与管理',
+            onPressed: () => unawaited(_openCloudLogin()),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1185,80 +1176,12 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     );
   }
 
-  /// 视图切换行：媒体库（默认）／文件夹。文件夹视图降为
-  /// 次级入口、默认不打开，但随时可达。
-  Widget _viewToggleRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
-      child: Row(
-        children: [
-          ChoiceChip(
-            key: const ValueKey('pan-multimedia-view-wall'),
-            avatar: const Icon(Icons.grid_view, size: 16),
-            label: const Text('媒体库'),
-            selected: _showWall,
-            onSelected: (_) {
-              if (_showWall) return;
-              setState(() => _showWall = true);
-              unawaited(_loadWall());
-            },
-          ),
-          const SizedBox(width: 8),
-          ChoiceChip(
-            key: const ValueKey('pan-multimedia-view-folder'),
-            avatar: const Icon(Icons.folder_open_outlined, size: 16),
-            label: const Text('文件夹'),
-            selected: !_showWall,
-            onSelected: (_) {
-              if (!_showWall) return;
-              setState(() => _showWall = false);
-              if (_entries.isEmpty) unawaited(_load(clearFirst: true));
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _searchRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              key: const ValueKey('pan-multimedia-search'),
-              controller: _searchController,
-              decoration: const InputDecoration(
-                hintText: '搜索网盘视频',
-                prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) {
-                // 搜索是文件夹视图的能力：在墙上提交自动
-                // 切过去，结果与既有搜索完全一致。
-                if (_showWall) setState(() => _showWall = false);
-                unawaited(_load());
-              },
-            ),
-          ),
-          const SizedBox(width: 8),
-          IconButton(
-            key: const ValueKey('pan-multimedia-refresh'),
-            icon: const Icon(Icons.refresh),
-            tooltip: '刷新',
-            onPressed: () => _showWall
-                ? unawaited(_loadWall())
-                : unawaited(_load(dropCache: true)),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// 面包屑行（文件夹视图常驻）：下钻后是路径＋返回上一
+  /// 级；根级时返回键回媒体库（顶部切换片删除后，这是文
+  /// 件夹视图回墙的出口，免得进来出不去），文案显当前分
+  /// 类筛选或「全部文件」。
   Widget _breadcrumbRow() {
+    final atRoot = _drillStack.isEmpty;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 12, 0),
       child: Row(
@@ -1266,12 +1189,18 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
           IconButton(
             key: const ValueKey('pan-multimedia-back'),
             icon: const Icon(Icons.arrow_back),
-            tooltip: '返回上一级',
+            tooltip: atRoot ? '返回媒体库' : '返回上一级',
             onPressed: _onBack,
           ),
           Expanded(
             child: Text(
-              _drillStack.map((e) => e.title).join(' / '),
+              atRoot
+                  ? (_categoryFilter.isEmpty
+                        ? '全部文件'
+                        : _categoryFilter == panAdCollectionCategoryId
+                        ? panAdCollectionLabel
+                        : panWallCategoryLabel(_categoryFilter))
+                  : _drillStack.map((e) => e.title).join(' / '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),

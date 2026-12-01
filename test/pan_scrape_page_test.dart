@@ -97,7 +97,7 @@ void main() {
       );
       await _settle(tester);
       // 2026-11-30 起默认媒体库墙：本用例验文件夹网格，先切过去。
-      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
       await _settle(tester);
       // 番号条目：封面补上（标题无源，保持原名不编造）。
       final cards = tester
@@ -137,7 +137,7 @@ void main() {
         ),
       );
       await _settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
       await _settle(tester);
       var card = tester.widget<HomeMediaCard>(find.byType(HomeMediaCard).first);
       expect(card.item.cover, isEmpty);
@@ -180,7 +180,7 @@ void main() {
         ),
       );
       await _settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
       await _settle(tester);
       expect(find.text('ZZZ-999 查无此片.mkv'), findsOneWidget);
     });

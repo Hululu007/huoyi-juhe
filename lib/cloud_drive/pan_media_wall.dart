@@ -1,6 +1,8 @@
 /// 网盘媒体库海报墙（呈现层）：把刮削缓存里的成果本身组
-/// 成媒体库式界面——hero 大图轮播＋按归档分类分组的海报
-/// 横滑＋「最近更新」＋未识别兜底组。数据只读刮削缓存
+/// 成媒体库式界面——hero 大图轮播＋继续观看＋「最近更新」
+/// ＋按归档分类分组＋国家/年代段（2026-12-01 改版按 Emby
+/// 式分类组织补）＋未识别兜底组；内容行是横版 16:9 卡
+/// （向星辰115 TV 海报墙看齐）。数据只读刮削缓存
 /// （[PanScrapeCache.allRecords]），不触发任何刮削/移动，
 /// 队列、缓存写逻辑、广告处置、网盘接口一律不在本文件。
 ///
@@ -154,6 +156,8 @@ class PanMediaWallData {
     required this.ads,
     required this.scrapedCount,
     this.continueWatching = const [],
+    this.countries = const [],
+    this.years = const [],
   });
 
   final List<PanMediaWallEntry> hero;
@@ -162,6 +166,15 @@ class PanMediaWallData {
   final List<PanContinueWatchingEntry> continueWatching;
   final List<PanMediaWallEntry> recent;
   final List<PanMediaWallGroup> groups;
+
+  /// 国家段（Emby 式分类组织，2026-12-01 媒体墙改版）：
+  /// 由 [panWallCountryOf] 按类型/站点/标题文字推导，推
+  /// 导不出的条目不进任何国家组——不瞎归。
+  final List<PanMediaWallGroup> countries;
+
+  /// 年代段：近 5 年逐年、再往前按年代合并；无年份的条
+  /// 目不进任何年代组。
+  final List<PanMediaWallGroup> years;
 
   /// 负缓存兜底组（刮过没刮到的文件名卡）。
   final List<PanMediaWallEntry> unidentified;
@@ -178,6 +191,8 @@ class PanMediaWallData {
       continueWatching.isEmpty &&
       recent.isEmpty &&
       groups.isEmpty &&
+      countries.isEmpty &&
+      years.isEmpty &&
       unidentified.isEmpty &&
       ads.isEmpty;
 
@@ -190,6 +205,8 @@ class PanMediaWallData {
     continueWatching: entries,
     recent: recent,
     groups: groups,
+    countries: countries,
+    years: years,
     unidentified: unidentified,
     ads: ads,
     scrapedCount: scrapedCount,
@@ -256,9 +273,10 @@ List<PanContinueWatchingEntry> buildPanContinueWatching({
 }
 
 /// 由稳定钥匙重建识别结果（喂 [panClassify] 与强刮用）：
-/// 番号/cid 钥匙把钥匙本体喂回 [panIdentify]（同一套识
-/// 别规则，不另写第二份）；film 钥匙拆出归一键/年份/季
-/// 号重建 [ParsedCloudFileName]，保住电视剧判定。
+/// 番号钥匙把钥匙本体喂回 [panIdentify]（同一套识别规
+/// 则，不另写第二份）；cid/dom 钥匙分型已钉死、直接构
+/// 造（dom 自拍证据按标题重判）；film 钥匙拆出归一键/
+/// 年份/季号重建 [ParsedCloudFileName]，保住电视剧判定。
 PanScrapeIdentity panIdentityFromStableKey(
   String identityKey, {
   PanScrapedMeta? meta,
@@ -275,6 +293,25 @@ PanScrapeIdentity panIdentityFromStableKey(
       kind: PanScrapeKind.cid,
       rawName: meta?.title ?? '',
       cid: cid,
+    );
+  }
+  if (identityKey.startsWith('dom:')) {
+    // 无番号国产（2026-12-01 刮削重做批新钥匙）：钥匙体
+    // 是归一标题，分型钉死 domestic，不喂回识别器（标题
+    // 喂回去可能被影视链抢走）；自拍证据不在钥匙里，按
+    // meta 标题原文重判（与识别器同一套证据词）。
+    final key = identityKey.substring(4);
+    final title = meta?.title ?? '';
+    final name = title.isNotEmpty ? title : key;
+    return PanScrapeIdentity(
+      kind: PanScrapeKind.domestic,
+      rawName: name,
+      parsed: ParsedCloudFileName(
+        seriesTitle: name,
+        normalizedKey: key,
+        searchTitle: name,
+      ),
+      selfShot: panHasSelfShotEvidence(name),
     );
   }
   if (identityKey.startsWith('film:')) {
@@ -313,6 +350,10 @@ String panWallFallbackTitle(String identityKey) {
     final name = identityKey.substring(5).split('|').first;
     if (name.isNotEmpty) return name;
   }
+  if (identityKey.startsWith('dom:')) {
+    final name = identityKey.substring(4);
+    if (name.isNotEmpty) return name;
+  }
   return '未识别条目';
 }
 
@@ -321,6 +362,138 @@ String _yearOf(PanScrapedMeta meta) {
   if (date.length < 4) return '';
   final head = date.substring(0, 4);
   return int.tryParse(head) != null ? head : '';
+}
+
+/// 国家段桶序（Emby 式分类组织，2026-12-01 媒体墙改版令）。
+const panWallCountryOrder = ['日本', '国产', '欧美', '韩国', '其他'];
+
+/// 国家推导表一：归档分类 → 国家。与 [panClassify] 的分
+/// 型语义一一对应（有码/无码/FC2/素人＝日本体系、国产成
+/// 人＝国产、欧美类＝欧美），是定稿口径不是猜测。自拍
+/// （self_shot，2026-12-01 刮削重做批新增分型）属国产
+/// 成人证据链（国产链取数、自拍证据国产口径），归国产。
+const panWallCountryByCategory = <String, String>{
+  'coded': '日本',
+  'uncensored': '日本',
+  'fc2': '日本',
+  'amateur': '日本',
+  'domestic_adult': '国产',
+  'self_shot': '国产',
+  'western': '欧美',
+};
+
+/// 国家推导表二：刮削来源站 → 国家。只收录站点本身有明
+/// 确地域属性的（日本 JAV 元数据站群、欧美 theporndb）；
+/// tmdb/douban/bangumi 这类跨国数据库不入表——从它们刮
+/// 到的元数据证明不了作品国别，不瞎归。
+const panWallCountryBySite = <String, String>{
+  'javdb': '日本',
+  'dmm': '日本',
+  'javbus': '日本',
+  'javlibrary': '日本',
+  'avsox': '日本',
+  'r18dev': '日本',
+  'thejavdb': '日本',
+  'mgstage': '日本',
+  'fc2ppvdb': '日本',
+  'fc2club': '日本',
+  'fc2hub': '日本',
+  'fc2': '日本',
+  'theporndb': '欧美',
+};
+
+final _hangulRe = RegExp(r'[\uAC00-\uD7A3]');
+final _kanaRe = RegExp(r'[\u3040-\u30FF]');
+
+/// 其他语种文字（非拉丁、非 CJK、非韩文）：西里尔/泰文/
+/// 阿拉伯/希伯来/希腊等——能判「不属日中韩英主流四国」
+/// 才进「其他」桶。
+final _otherScriptRe = RegExp(
+  r'[\u0400-\u04FF\u0E00-\u0E7F\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0370-\u03FF]',
+);
+
+/// 国家推导（纯函数）：分类 → 来源站 → 标题文字三级，
+/// 都推不出回空串（不进国家段）。标题文字只认强信号：
+/// 韩文谚文＝韩国、假名＝日本、其他语种文字＝其他；纯
+/// 汉字/纯拉丁字母分不清国别，一律不归。
+String panWallCountryOf(PanMediaWallEntry entry) {
+  final byCategory = panWallCountryByCategory[entry.categoryId];
+  if (byCategory != null) return byCategory;
+  final meta = entry.meta;
+  if (meta != null) {
+    final sites = <String>{
+      if (meta.sourceSite.isNotEmpty) meta.sourceSite,
+      ...meta.fieldSources.values,
+    };
+    for (final site in sites) {
+      final bySite = panWallCountryBySite[site];
+      if (bySite != null) return bySite;
+    }
+  }
+  final title = '${entry.title} ${meta?.originalTitle ?? ''}';
+  if (_hangulRe.hasMatch(title)) return '韩国';
+  if (_kanaRe.hasMatch(title)) return '日本';
+  if (_otherScriptRe.hasMatch(title)) return '其他';
+  return '';
+}
+
+/// 国家分组（纯函数）：按 [panWallCountryOrder] 出组，
+/// 只出有条目的组，组内沿入参序（组墙已按最近倒序）。
+List<PanMediaWallGroup> buildPanWallCountryGroups(
+  List<PanMediaWallEntry> entries,
+) {
+  final buckets = <String, List<PanMediaWallEntry>>{};
+  for (final entry in entries) {
+    final country = panWallCountryOf(entry);
+    if (country.isEmpty) continue;
+    (buckets[country] ??= []).add(entry);
+  }
+  return [
+    for (final country in panWallCountryOrder)
+      if ((buckets[country] ?? const []).isNotEmpty)
+        PanMediaWallGroup(
+          id: 'country:$country',
+          label: country,
+          entries: buckets[country]!,
+        ),
+  ];
+}
+
+/// 年代分组（纯函数）：近 5 年（[currentYear] 往前数 5
+/// 年，含当年）逐年成组，再往前按十年合并（「2010年代」
+/// 式）；年份缺失/非法不进任何组。组序由新到旧，组内
+/// 沿入参序。
+List<PanMediaWallGroup> buildPanWallYearGroups(
+  List<PanMediaWallEntry> entries, {
+  required int currentYear,
+}) {
+  final byYear = <int, List<PanMediaWallEntry>>{};
+  final byDecade = <int, List<PanMediaWallEntry>>{};
+  for (final entry in entries) {
+    final year = int.tryParse(entry.year);
+    if (year == null || year < 1900 || year > currentYear + 1) continue;
+    if (year > currentYear - 5) {
+      (byYear[year] ??= []).add(entry);
+    } else {
+      (byDecade[year ~/ 10 * 10] ??= []).add(entry);
+    }
+  }
+  final years = byYear.keys.toList()..sort((a, b) => b.compareTo(a));
+  final decades = byDecade.keys.toList()..sort((a, b) => b.compareTo(a));
+  return [
+    for (final year in years)
+      PanMediaWallGroup(
+        id: 'year:$year',
+        label: '$year',
+        entries: byYear[year]!,
+      ),
+    for (final decade in decades)
+      PanMediaWallGroup(
+        id: 'decade:$decade',
+        label: '$decade年代',
+        entries: byDecade[decade]!,
+      ),
+  ];
 }
 
 /// 组墙（纯函数）：缓存记录 → 海报墙数据。
@@ -342,6 +515,7 @@ PanMediaWallData buildPanMediaWall({
   bool preferVerticalPoster = true,
   int heroLimit = 8,
   int recentLimit = 12,
+  int? currentYear,
 }) {
   PanMediaWallEntry toEntry(
     String itemKey,
@@ -479,6 +653,11 @@ PanMediaWallData buildPanMediaWall({
     hero: hero,
     recent: recent,
     groups: groups,
+    countries: buildPanWallCountryGroups(positives),
+    years: buildPanWallYearGroups(
+      positives,
+      currentYear: currentYear ?? DateTime.now().year,
+    ),
     unidentified: negatives,
     ads: ads,
     scrapedCount: positives.length,
@@ -560,8 +739,10 @@ class PanMediaWallView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 段序照 Yumilo 三段式：hero → 继续观看 → 最近加入
-    // → 按库（分型）分组 → 未识别兜底 → 广告组。
+    // 段序：hero → 继续观看 → 最近加入 → 按库（分型）分
+    // 组 → 国家 → 年代 → 未识别兜底 → 广告组。国家/年段
+    // 是 2026-12-01 改版按 Emby 式分类组织补的两段，只出
+    // 有真条目的组（组墙纯函数已滤空）。
     return SingleChildScrollView(
       key: const ValueKey('pan-media-wall'),
       child: Column(
@@ -585,6 +766,20 @@ class PanMediaWallView extends StatelessWidget {
               seeAllCategoryId: group.id == panMediaWallOtherGroupId
                   ? null
                   : group.id,
+            ),
+          for (final group in data.countries)
+            _section(
+              context,
+              title: group.label,
+              entries: group.entries,
+              seeAllCategoryId: null,
+            ),
+          for (final group in data.years)
+            _section(
+              context,
+              title: group.label,
+              entries: group.entries,
+              seeAllCategoryId: null,
             ),
           if (data.unidentified.isNotEmpty)
             _section(
@@ -664,8 +859,10 @@ class PanMediaWallView extends StatelessWidget {
     required List<PanMediaWallEntry> entries,
     required String? seeAllCategoryId,
   }) {
-    const cardWidth = 104.0;
-    final scaler = MediaQuery.textScalerOf(context);
+    // 2026-12-01 改版：内容行统一横版 16:9 卡（向星辰115
+    // TV 海报墙看齐），卡高随文字缩放留够标题+年份两行。
+    const cardWidth = PanMediaWideCard.width;
+    final rowHeight = panWideCardRowHeight(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -699,7 +896,7 @@ class PanMediaWallView extends StatelessWidget {
           ),
         ),
         SizedBox(
-          height: homeCardExtent(context, cardWidth, scaler),
+          height: rowHeight,
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
@@ -710,28 +907,18 @@ class PanMediaWallView extends StatelessWidget {
                 padding: EdgeInsets.only(
                   right: index == entries.length - 1 ? 0 : homeGridGap,
                 ),
-                // HomeMediaCard 的 coverWidth 只喂图缓存宽度、
-                // 不约束自身宽，横滑行里必须外包定宽。
                 child: SizedBox(
                   width: cardWidth,
                   child: GestureDetector(
-                  key: ValueKey('pan-media-wall-wrap-${entry.itemKey}'),
-                  behavior: HitTestBehavior.deferToChild,
-                  onLongPress: () => onLongPressEntry(entry),
-                  child: HomeMediaCard(
-                    key: ValueKey('pan-media-wall-card-${entry.itemKey}'),
-                    item: MediaItem(
-                      id: entry.itemId,
-                      title: entry.title,
-                      cover: entry.cover,
-                      author: '',
-                      badge: entry.isFolder ? '文件夹' : '',
-                      ep: _subtitle(context, entry) ?? '',
-                      kind: 'film',
+                    key: ValueKey('pan-media-wall-wrap-${entry.itemKey}'),
+                    behavior: HitTestBehavior.deferToChild,
+                    onLongPress: () => onLongPressEntry(entry),
+                    child: PanMediaWideCard(
+                      key: ValueKey('pan-media-wall-card-${entry.itemKey}'),
+                      entry: entry,
+                      subtitle: _subtitle(context, entry),
+                      onTap: () => onTapEntry(entry),
                     ),
-                    coverWidth: cardWidth,
-                    onTap: () => onTapEntry(entry),
-                  ),
                   ),
                 ),
               );
@@ -739,6 +926,145 @@ class PanMediaWallView extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 横版卡横滑行高：图高＋间距＋标题/年份两行（随文字缩
+/// 放）。媒体墙与全局搜索网盘段共用同一口径。
+double panWideCardRowHeight(BuildContext context) =>
+    PanMediaWideCard.imageHeight +
+    8 +
+    MediaQuery.textScalerOf(context).scale(36);
+
+/// 横版卡图源（纯函数）：横版图优先——无水印原图（最大
+/// 档）→ 横版封面 → 竖海报（卡面居中裁切兜底）。
+String panWallWideImage(PanMediaWallEntry entry) {
+  final meta = entry.meta;
+  if (meta != null && meta.coverNoWatermark.isNotEmpty) {
+    return meta.coverNoWatermark;
+  }
+  if (entry.backdrop.isNotEmpty) return entry.backdrop;
+  return entry.cover;
+}
+
+/// 横版 16:9 卡（2026-12-01 媒体墙改版，向星辰115 TV 海
+/// 报墙看齐）：图区 16:9、左上评分角标（只显刮到的真评
+/// 分，没评分不显）、标题＋年份在卡下。图走 [StoryCover]
+/// 既有加载链，横图优先、无横图时竖海报居中裁切。
+class PanMediaWideCard extends StatelessWidget {
+  const PanMediaWideCard({
+    super.key,
+    required this.entry,
+    required this.onTap,
+    this.subtitle,
+  });
+
+  static const double width = 176;
+  static const double imageHeight = width * 9 / 16;
+
+  final PanMediaWallEntry entry;
+  final VoidCallback onTap;
+
+  /// 卡下第二行补充（页面拼的年份·女优·评分/来源盘）；
+  /// 缺省只显年份行（年份本身也可能为空，那就只剩标题）。
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final image = panWallWideImage(entry);
+    return GestureDetector(
+      behavior: HitTestBehavior.deferToChild,
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox(
+              width: width,
+              height: imageHeight,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  StoryCover(
+                    item: MediaItem(
+                      id: entry.itemId,
+                      title: entry.title,
+                      cover: image,
+                      author: '',
+                      badge: '',
+                      ep: '',
+                      kind: 'film',
+                    ),
+                    cacheWidth: 512,
+                  ),
+                  if (entry.rating.isNotEmpty)
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: Container(
+                        key: ValueKey('pan-media-wide-rating-${entry.itemKey}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade700,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '★ ${entry.rating}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (entry.isFolder)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: Container(
+                        key: ValueKey('pan-media-wide-folder-${entry.itemKey}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Text(
+                          '文件夹',
+                          style: TextStyle(color: Colors.white, fontSize: 11),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            entry.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+          ),
+          Text(
+            subtitle ?? (entry.year.isNotEmpty ? entry.year : ''),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
