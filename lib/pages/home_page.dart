@@ -131,6 +131,14 @@ bool homeZoneTabVisible(List<SourceEntry> entries, String label) {
   return false;
 }
 
+/// 首页品牌行头像点按切站的归属（2026-12-01 用户定版「哪个区域
+/// 就显示哪个区域的源」，纯函数）：只有影视、短剧两区在首页有
+/// 选站状态，头像分别切本区站表；小说/听书/漫画/漫剧/推荐/网盘
+/// 各区首页没有本区选站表（源走各自的阅读/听书换源链、按类型
+/// 过滤），头像不挂点按——不再把短剧站表弹给别的区。
+bool homeAvatarHasSiteSwitch(String? label) =>
+    label == '影视' || label == '短剧';
+
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({
     super.key,
@@ -308,6 +316,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     final entries = videoZoneSiteEntries(
       SourceRegistry.instance.custom,
     );
+    if (!hasSwitchableSiteGridEntry(entries, _filmSiteId)) {
+      // 没有别的影视站可切就不弹列表（2026-12-01 定版）；当前站
+      // 若已被删/藏，照旧回落到首站，别留野 id。
+      await _fallBackFilmSiteIfHidden();
+      return;
+    }
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
       landing = entries.where((entry) => entry.id == id).firstOrNull;
@@ -813,7 +827,9 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 品牌行。横滑切分类时它不跟着走：它属于「页面」，不属于「内容」。
   /// 短剧分类下品牌行副标题是短剧站点名，影视分类下是影视站点名
-  /// （走影视区站表，点头像切影视站）；其余分类头像点按切短剧站。
+  /// （走影视区站表，点头像切本区站）；其余分类头像不挂点按
+  /// （2026-12-01 定版：哪个区域就显示哪个区域的源，其余区首页
+  /// 没有本区选站表，不许再弹短剧站表，见 [homeAvatarHasSiteSwitch]）。
   SliverToBoxAdapter _heroSliver(int tabIndex) {
     final label = tabIndex >= 0 && tabIndex < homeCategories.length
         ? homeCategories[tabIndex].label
@@ -830,7 +846,11 @@ class _HomePageState extends ConsumerState<HomePage> {
               : label == '影视'
               ? _filmSiteName
               : label,
-          onSiteTap: label == '影视' ? _openFilmSiteList : _openSiteList,
+          onSiteTap: !homeAvatarHasSiteSwitch(label)
+              ? null
+              : label == '影视'
+              ? _openFilmSiteList
+              : _openSiteList,
         ),
       ),
     );
@@ -872,6 +892,12 @@ class _HomePageState extends ConsumerState<HomePage> {
           group: SiteGridGroup.shortDrama,
         ),
     ];
+    if (!hasSwitchableSiteGridEntry(entries, _dramaSiteId)) {
+      // 没有别的短剧站可切就不弹列表（2026-12-01 定版）；当前站
+      // 若已被删/藏，照旧回落到首站，别留野 id。
+      await _fallBackDramaSiteIfHidden();
+      return;
+    }
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
       landing = entries.where((entry) => entry.id == id).firstOrNull;
@@ -892,23 +918,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     if (!mounted) return;
     if (picked == null) {
-      // 弹窗里删/藏了当前站：当前站不在可见表里就回落到首站，别留野 id。
-      final fresh = _shortDramaPickerSites();
-      final resolved = resolveCurrentSiteId(
-        _dramaSiteId,
-        [for (final site in fresh) site.id],
-      );
-      if (resolved != null && resolved != _dramaSiteId) {
-        await DramaSitePreferences.save(resolved);
-        if (mounted) {
-          setState(() {
-            _dramaSiteId = resolved;
-            _dramaCategoryId = dramaSiteById(resolved).categories.first.id;
-            _engineCategories = null;
-            _engineCategoriesSiteId = '';
-          });
-        }
-      }
+      await _fallBackDramaSiteIfHidden();
       return;
     }
     await DramaSitePreferences.save(picked);
@@ -919,6 +929,27 @@ class _HomePageState extends ConsumerState<HomePage> {
         _engineCategories = null;
         _engineCategoriesSiteId = '';
       });
+    }
+  }
+
+  /// 弹窗里删/藏了当前短剧站（或没弹弹窗时当前站已不在表里）：
+  /// 当前站不在可见表里就回落到首站，别留野 id。
+  Future<void> _fallBackDramaSiteIfHidden() async {
+    final fresh = _shortDramaPickerSites();
+    final resolved = resolveCurrentSiteId(
+      _dramaSiteId,
+      [for (final site in fresh) site.id],
+    );
+    if (resolved != null && resolved != _dramaSiteId) {
+      await DramaSitePreferences.save(resolved);
+      if (mounted) {
+        setState(() {
+          _dramaSiteId = resolved;
+          _dramaCategoryId = dramaSiteById(resolved).categories.first.id;
+          _engineCategories = null;
+          _engineCategoriesSiteId = '';
+        });
+      }
     }
   }
 

@@ -263,6 +263,9 @@ Future<void> showEngineSourceSwitch(
           .where((entry) => entry.id != currentSiteId)
           .where((entry) => gateOpen || !MidnightGate.isAdultName(entry.name))
           .toList();
+  // 本区没有其他可换的源就不弹（2026-12-01 用户定版）：不弹
+  // 只剩「没有其他可换源的导入站」占位字的空弹窗，点按无反应。
+  if (candidates.isEmpty) return;
   final hits = await showDialog<List<_SwitchHit>>(
     context: context,
     builder: (dialogContext) => AlertDialog(
@@ -288,57 +291,53 @@ Future<void> showEngineSourceSwitch(
             ),
             const Divider(height: 1),
             Flexible(
-              child: candidates.isEmpty
-                  ? const Padding(
-                      padding: EdgeInsets.only(top: 16),
-                      child: Text('没有其他可换源的导入站'),
-                    )
-                  : FutureBuilder<List<_SwitchHit>>(
-                      future: Future.wait(
-                        candidates.map((entry) async {
-                          try {
-                            final client = await SourceRegistry.instance
-                                .clientFor(entry.id);
-                            if (client == null) return null;
-                            final results = await client
-                                .search(title)
-                                .timeout(const Duration(seconds: 15));
-                            if (results.isEmpty) return null;
-                            return _SwitchHit(
-                              siteId: entry.id,
-                              siteName: entry.name,
-                              item: results.first,
-                            );
-                          } catch (_) {
-                            return null;
-                          }
-                        }),
-                      ).then((rows) => rows.whereType<_SwitchHit>().toList()),
-                      builder: (context, snapshot) {
-                        if (!snapshot.hasData) {
-                          return const SizedBox(
-                            height: 120,
-                            child: Center(child: CircularProgressIndicator()),
-                          );
-                        }
-                        final rows = snapshot.data!;
-                        if (rows.isEmpty) {
-                          return const Text('其他站没有搜到同名内容');
-                        }
-                        return ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: rows.length,
-                          itemBuilder: (_, i) {
-                            final hit = rows[i];
-                            return ListTile(
-                              title: Text(hit.item.title),
-                              subtitle: Text(hit.siteName),
-                              onTap: () => Navigator.pop(dialogContext, [hit]),
-                            );
-                          },
-                        );
-                      },
-                    ),
+              child: FutureBuilder<List<_SwitchHit>>(
+                future: Future.wait(
+                  candidates.map((entry) async {
+                    try {
+                      final client = await SourceRegistry.instance.clientFor(
+                        entry.id,
+                      );
+                      if (client == null) return null;
+                      final results = await client
+                          .search(title)
+                          .timeout(const Duration(seconds: 15));
+                      if (results.isEmpty) return null;
+                      return _SwitchHit(
+                        siteId: entry.id,
+                        siteName: entry.name,
+                        item: results.first,
+                      );
+                    } catch (_) {
+                      return null;
+                    }
+                  }),
+                ).then((rows) => rows.whereType<_SwitchHit>().toList()),
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData) {
+                    return const SizedBox(
+                      height: 120,
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  final rows = snapshot.data!;
+                  if (rows.isEmpty) {
+                    return const Text('其他站没有搜到同名内容');
+                  }
+                  return ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: rows.length,
+                    itemBuilder: (_, i) {
+                      final hit = rows[i];
+                      return ListTile(
+                        title: Text(hit.item.title),
+                        subtitle: Text(hit.siteName),
+                        onTap: () => Navigator.pop(dialogContext, [hit]),
+                      );
+                    },
+                  );
+                },
+              ),
             ),
           ],
         ),

@@ -78,6 +78,17 @@ String? resolveCurrentSiteId(String? currentId, List<String> visibleIds) {
   return visibleIds.isEmpty ? null : visibleIds.first;
 }
 
+/// 切站弹窗该不该弹（纯函数，可单测）：2026-12-01 用户定版
+/// 「没有源的区，点头像切换源不弹列表」。本区站表里除当前站外
+/// 还有别的站，才算「有可切换的源」；站表为空、或只有当前站
+/// 一个时不弹（点按无反应），不弹空列表、不弹占位页。
+/// 三处切站入口（首页影视/短剧头像、影视页药丸）共用这一口径，
+/// 判定收在组表一处，UI 层不散改。
+bool hasSwitchableSiteGridEntry(
+  List<SiteGridEntry> entries,
+  String? currentId,
+) => entries.any((entry) => entry.id != currentId);
+
 /// 长按删/藏的执行入口（三个调用点共用）：导入站走修仙版自己的
 /// [SourceRegistry.removeCustom] 真删除（删登记；Python 导入站同时
 /// 删除本地文件副本；jar 站只释放、不删文件）；内置站只隐藏不删除，

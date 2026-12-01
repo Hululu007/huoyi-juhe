@@ -470,9 +470,14 @@ class _VideoPageState extends State<VideoPage> {
     final entries = videoZoneSiteEntries(
       withCloudDriveSites(SourceRegistry.instance.custom),
     );
-    // 站全空时也开弹窗（2026-11-29 批）：弹窗右上角有导入入
-    // 口，全 0 状态下用户正需要它去导入/等自愈后的站回来；
-    // 旧实现 entries 为空直接 return，弹窗根本打不开。
+    if (!hasSwitchableSiteGridEntry(entries, _videoZoneId)) {
+      // 没有别的影视站可切就不弹列表（2026-12-01 用户定版，
+      // 取代 2026-11-29「站全空时也开弹窗」的旧口径；导入入口
+      // 在站源管理页仍可达）。当前站若已被删/藏，照旧回落到
+      // 首站，别留野 id。
+      await _fallBackVideoZoneSiteIfHidden();
+      return;
+    }
     if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
