@@ -58,6 +58,7 @@ const adultSiteRegistryOrder = <String>[
   'm3u_zhifu', 'm3u_qunjiao', 'm3u_mingxing', 'm3u_zipai', 'm3u_avxiongdi', 'm3u_guochanse', 'm3u_riben2', '1000novel',
   '69story', 'buliang', 'canovel', 'cheniyo', 'cjg', 'h528', 'hwg4', 'jywx2',
   'lbwen', 'ssxxs', 'yinse', '55comics', 'csmanhua', 'ho5ho', 'modu18', 'hsvoice31',
+  'asmrmoon', 'asmrhoney',
 ];
 
 /// 登记名单成员集（查成员资格用）。

@@ -110,7 +110,7 @@ void main() {
     // 核心阅读站 31 个全收，阅读标记正确。
     final reading = targets.where((t) => t.readingCore).toList();
     expect(reading.length, coreReadingSiteIds.length);
-    expect(reading.length, 31);
+    expect(reading.length, 38);
     expect(reading.map((t) => t.id).toSet(), containsAll(coreReadingSiteIds));
   });
 
@@ -138,7 +138,7 @@ void main() {
     expect(bareDisabled.map((t) => t.id), isNot(contains('aisxpc')));
   });
 
-  test('类型过滤：小说只出小说、漫画 11 个、听书 6 个含书音FM', () {
+  test('类型过滤：小说只出小说、漫画 11 个、听书 13 个含书音FM', () {
     final novels = globalSearchTargets(
       dramaSiteRows: const [DramaSite('row1', '站表站')],
       customEntries: const [],
@@ -171,6 +171,13 @@ void main() {
       'ximalaya',
       'hongguo',
       'shuyinfm',
+      'bilibili',
+      'yuntu',
+      'bookan',
+      'lrts',
+      'tingshuwang',
+      'asmrmoon',
+      'asmrhoney',
     });
   });
 
@@ -328,7 +335,7 @@ void main() {
     expect(results, isEmpty);
   });
 
-  test('searchAllSites 真登记表 + 假客户端：听书页签搜出 6 个听书站', () async {
+  test('searchAllSites 真登记表 + 假客户端：听书页签搜出 13 个听书站', () async {
     SharedPreferences.setMockInitialValues({});
     final seen = <String>[];
     final results = await searchAllSites(
@@ -339,7 +346,7 @@ void main() {
         return _FakeClient(items: [_item('1', '神瞳·${target.name}')]);
       },
     );
-    // 6 个听书站（含书音FM）全被搜到，且都走了阅读客户端标记。
+    // 13 个听书站（含书音FM）全被搜到，且都走了阅读客户端标记。
     expect(seen.toSet(), {
       'tingyou',
       'hsvoice31',
@@ -347,8 +354,15 @@ void main() {
       'ximalaya',
       'hongguo',
       'shuyinfm',
+      'bilibili',
+      'yuntu',
+      'bookan',
+      'lrts',
+      'tingshuwang',
+      'asmrmoon',
+      'asmrhoney',
     });
-    expect(results.length, 6);
+    expect(results.length, 13);
     expect(results.every((r) => r.readingCore), isTrue);
     expect(results.every((r) => r.contentType == ContentType.audio), isTrue);
   });

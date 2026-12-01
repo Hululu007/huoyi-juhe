@@ -75,7 +75,7 @@ void main() {
       expect(ids, isNot(contains('leg-off')));
     });
 
-    test('听书区：登记行听书/综合＋核心听书站全量（成人 2 站在内）', () {
+    test('听书区：登记行听书/综合＋核心听书站全量（成人 4 站在内）', () {
       final result = zoneSwitchCandidates(
         registry,
         types: {ContentType.audio, ContentType.mixed},
@@ -86,10 +86,10 @@ void main() {
         for (final id in coreReadingSiteIds)
           if (coreReadingKinds[id] == 'audio') id,
       ];
-      expect(coreAudio, hasLength(6));
+      expect(coreAudio, hasLength(13));
       expect(ids, containsAll(coreAudio));
-      // 内置成人听书源：黄色有声小说、H有声小说都在名单里。
-      expect(ids, containsAll(['hsvoice31', 'hysxs']));
+      // 内置成人听书源：黄色有声小说、H有声小说、ASMR 两站都在名单里。
+      expect(ids, containsAll(['hsvoice31', 'hysxs', 'asmrmoon', 'asmrhoney']));
       expect(ids, isNot(contains('leg-novel')));
       expect(ids, isNot(contains('1000novel')));
       expect(ids, isNot(contains('modu18')));
