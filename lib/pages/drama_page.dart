@@ -18,6 +18,7 @@ import '../services/backend_transport.dart';
 import '../services/drama_channel_preferences.dart';
 import '../services/drama_feed_adult_mix.dart';
 import '../services/drama_mute_preferences.dart';
+import '../services/player_panel_preferences.dart';
 import '../services/drama_site_play.dart';
 import '../services/episode_source_cache.dart';
 import '../services/inline_video_playback.dart';
@@ -448,6 +449,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 只作用于在屏卡：渐变遮罩、信息层、进度条与静音药丸整批隐藏。
   bool _feedClearScreen = false;
 
+  /// feed 画面撑满：与全页播放器共用同一份落盘开关
+  /// （[PlayerPanelPreferences]，SP `is_fill_screen`）。缺省 false＝
+  /// 完整显示（2026-11-30 18:52 定版：整幅入框、黑边，铺满只作手动
+  /// 档）；用户在任一播放面切过铺满，进页读到存值即跟随；feed 面板
+  /// 里也能切、切了走 [_setFeedFillScreen] 落盘。此前 feed 恒铺满裁
+  /// 切、无视这份开关，竖屏剧被裁残（用户 2026-12-01 录屏实报），
+  /// 本批接齐。
+  bool _feedFillScreen = false;
+
   /// 面板「字体大小」行级联打开的字号弹层（官方 `jm3.t0.m`：先关面板
   /// 再开弹层，`_modalOpen` 计账在弹层方法内部）。
   bool _pendingFeedFontScale = false;
@@ -572,6 +582,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     unawaited(_loadFeedDanmakuPreference());
     unawaited(_loadFeedDanmakuSettings());
     unawaited(ShortSeriesFontScale.load());
+    // 画面撑满与全页播放器同键落盘：进页读一次存值（缺省完整显示）。
+    unawaited(_loadFeedFillScreen());
     _inline.activeVid.addListener(_onFeedVidChanged);
     _inline.seeked.addListener(_onFeedSeeked);
     // 进度心跳每秒喂一次调度器（与播放页一致：不逐帧，预取/补数都靠它）。
@@ -1137,6 +1149,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
               clearScreen: _feedClearScreen,
               onToggleClearScreen: () =>
                   setState(() => _feedClearScreen = !_feedClearScreen),
+              // 画面撑满行：与全页播放器同一份落盘开关（浅色面板此前
+              // 没接这行，本批补上，图标资产 more_fill 现成）。
+              fillScreen: _feedFillScreen,
+              onToggleFillScreen: () =>
+                  _setFeedFillScreen(!_feedFillScreen),
               danmakuEnabled: _feedDanmakuEnabled,
               onToggleDanmaku: () => unawaited(_toggleFeedDanmaku()),
               // 官方 `jm3.e`：弹幕设置入口在弹幕开关之后（与全页同门）。
@@ -1163,8 +1180,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
             onOpenQuality: _inline.variants.length > 1
                 ? () => _pendingFeedQuality = true
                 : null,
-            // feed 没有画面撑满，行随回调缺省隐藏。
-            fillScreen: false,
+            // 画面撑满行：当前值 + 回调都给全页播放器同一份落盘
+            // 开关（此前 feed 恒铺满且把这行藏掉，本批接齐）。
+            fillScreen: _feedFillScreen,
+            onFillScreenChanged: _setFeedFillScreen,
             defaultMute: _inline.muted.value,
             onDefaultMuteChanged: (_) => unawaited(_inline.toggleMute()),
             danmakuEnabled: _feedDanmakuEnabled,
@@ -1437,6 +1456,27 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final settings = await DanmakuSettings.load();
     if (!mounted) return;
     setState(() => _feedDanmakuSettings = settings);
+  }
+
+  /// 画面撑满读全局落盘（与全页播放器 _loadPanelPreferences 同源）：
+  /// 存过按存值、没存过恒 false（完整显示）。读不到不挡起播，保持
+  /// 当前内存值。
+  Future<void> _loadFeedFillScreen() async {
+    try {
+      final enabled = await PlayerPanelPreferences.loadFillScreen();
+      if (!mounted || enabled == _feedFillScreen) return;
+      setState(() => _feedFillScreen = enabled);
+    } catch (_) {
+      // 偏好读不到：保持默认完整显示。
+    }
+  }
+
+  /// feed 面板切画面撑满：即时换几何 + 落盘（与 MDK 页同款两支：
+  /// 这里只有 SP 一支，档位模式那支在全页播放器侧对账）。
+  void _setFeedFillScreen(bool enabled) {
+    if (enabled == _feedFillScreen) return;
+    setState(() => _feedFillScreen = enabled);
+    unawaited(PlayerPanelPreferences.saveFillScreen(enabled));
   }
 
   /// 切集/重开开关：时间轴整池重灌，调度器按当前播放位置发首批（官方
@@ -2023,7 +2063,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
             opening: _openingId == item.id,
             playback: inlineActive ? _inline : null,
             video: inlineActive
-                ? _InlineVideoLayer(item: item, playback: _inline)
+                ? _InlineVideoLayer(
+                    item: item,
+                    playback: _inline,
+                    fillScreen: _feedFillScreen,
+                  )
                 : null,
             // 弹幕与视频同裁剪（12dp 圆角内），清屏态整层不出现（与播放
             // 页 chrome 的 `!_clearScreen` 同门）。混入卡没有番茄弹幕。
@@ -2173,7 +2217,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      _InlineVideoLayer(item: item, playback: _inline),
+                      _InlineVideoLayer(
+                        item: item,
+                        playback: _inline,
+                        fillScreen: _feedFillScreen,
+                      ),
                       _FeedDanmakuOverlay(
                         item: item,
                         playback: _inline,
@@ -4057,7 +4105,16 @@ class _InlineVideoLayer extends StatelessWidget {
   final MediaItem item;
   final InlineVideoPlayback playback;
 
-  const _InlineVideoLayer({required this.item, required this.playback});
+  /// 画面撑满（全局落盘开关的当前值，宿主进页时读、面板里可切）：
+  /// false＝完整显示（整幅入框、黑边），true＝铺满裁切。与全页播放
+  /// 器同一口径（[PlayerVideoLayout.fitFor]），不再分形态写死。
+  final bool fillScreen;
+
+  const _InlineVideoLayer({
+    required this.item,
+    required this.playback,
+    required this.fillScreen,
+  });
 
   /// The cover laid over this card while nothing is playing (or before the
   /// first frame arrives).
@@ -4115,13 +4172,22 @@ class _InlineVideoLayer extends StatelessWidget {
               videoSize: playback.videoSize.value,
               panelFraction: 0,
               fullScreen: true,
-              // Official display mode for a feed card: fill the frame unless
-              // the source is wide enough to be pinned to its width. The
-              // overflow is clipped by the ClipRRect above this layer.
-              // 手机卡恒铺满：横屏片源也不降级成按宽适配（否则在高卡片里
-              // 只剩中间一条、上下大黑边）；桌面 wide 形态仍走 contain。
-              fit: wide ? VideoFit.contain : VideoFit.fillFrame,
-              forceFill: !wide,
+              // 画面填充与全页播放器同口径（2026-11-30 18:52 用户
+              // 定版、2026-12-01 本批接齐 feed）：默认完整显示、整幅
+              // 入框留黑边；铺满只看全局落盘开关（用户在任一播放面
+              // 手动切了才生效、切了落盘），开关开时与主舞台一样跳过
+              // 横版降级恒铺满。此前手机卡写死恒铺满＋forceFill、
+              // 无视开关，竖屏短剧被放大裁切（人脸切半、上下丢
+              // 边，用户录屏实报），就此废止。桌面 wide 形态维持
+              // contain（窗口宽于画面时铺满无实义、且桌面卡几何是
+              // 另一套已定版形态）。
+              fit: wide
+                  ? VideoFit.contain
+                  : PlayerVideoLayout.fitFor(
+                      fillScreen: fillScreen,
+                      fullScreen: true,
+                    ),
+              forceFill: !wide && fillScreen,
             );
             return Stack(
               fit: StackFit.expand,

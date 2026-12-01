@@ -25,6 +25,8 @@ class PlayletMorePanelLight extends StatelessWidget {
     super.key,
     this.clearScreen = false,
     this.onToggleClearScreen,
+    this.fillScreen = false,
+    this.onToggleFillScreen,
     this.danmakuEnabled = false,
     this.onToggleDanmaku,
     this.onOpenDanmakuSettings,
@@ -40,6 +42,14 @@ class PlayletMorePanelLight extends StatelessWidget {
 
   final bool clearScreen;
   final VoidCallback? onToggleClearScreen;
+
+  /// 「画面撑满」开关行（官方 `jm3` 撑满行，图标 `more_fill`）：宿主
+  /// 不传回调时整行不出现（与深色分支同门）。此前浅色分支没接这行，
+  /// feed 浅色频道（看剧/漫剧/最近/收藏）无处切画面模式、且 feed 恒
+  /// 铺满；2026-12-01 随 feed 画面口径接齐一并补上。值的落盘归宿主
+  /// （全局 SP `is_fill_screen`，与全页播放器同一份）。
+  final bool fillScreen;
+  final VoidCallback? onToggleFillScreen;
 
   final bool danmakuEnabled;
   final VoidCallback? onToggleDanmaku;
@@ -197,6 +207,17 @@ class PlayletMorePanelLight extends StatelessWidget {
                           Navigator.pop(context);
                           onOpenListenMode!();
                         },
+                      ),
+                    // 画面撑满行在弹幕之前（与深色分支行序一致）。
+                    if (onToggleFillScreen != null)
+                      _SwitchRow(
+                        rowKey: 'player-more-light-fill',
+                        icon: 'more_fill',
+                        label: '画面撑满',
+                        toggled: fillScreen,
+                        onToggle: onToggleFillScreen!,
+                        foreground: _foreground(context),
+                        labelStyle: _labelStyle(context),
                       ),
                     if (onToggleDanmaku != null)
                       _SwitchRow(

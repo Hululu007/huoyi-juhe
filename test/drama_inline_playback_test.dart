@@ -394,7 +394,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('竖屏短剧铺满卡片（官方 mode 4 = cover），只裁边缘', (tester) async {
+  testWidgets('竖屏短剧默认完整显示入框，不再铺满裁切', (tester) async {
     final session = _Session(width: 1080, height: 1920);
     await _mount(tester, session);
 
@@ -402,15 +402,20 @@ void main() {
     final rect = tester.getRect(
       find.byKey(const ValueKey('drama_inline_texture_video_16-0')),
     );
-    // 官方 `cq3/o.java:181` 起手就是 mode 4（fill），9:16 源的宽高比 0.5625
-    // 低于 `landscapeRatio` 1.666，所以不降级、按 cover 铺满整个卡片：
-    // 比例仍是 9:16，两条轴都够到卡片，溢出的部分由 Stack 裁掉。
+    // 官方 `cq3/o.java:181` 起手是 mode 4（fill）恒铺满——本地口径经
+    // 2026-11-30 18:52 用户定版、2026-12-01 接齐 feed 后作废：默认
+    // 完整显示（`PlayerVideoLayout.fitFor` 撑满关 → contain），9:16
+    // 源按卡宽入框、整幅都在卡内、上下留黑；铺满只在用户手动切并
+    // 落盘后出现（见本文件末尾「feed 画面口径跟随全局撑满开关」组）。
     expect(rect.width / rect.height, closeTo(9 / 16, 0.02));
-    expect(rect.left, lessThanOrEqualTo(feed.left + 0.5));
-    expect(rect.right, greaterThanOrEqualTo(feed.right - 0.5));
-    expect(rect.top, lessThanOrEqualTo(feed.top + 0.5));
-    expect(rect.bottom, greaterThanOrEqualTo(feed.bottom - 0.5));
-    // 居中铺满，所以裁切是对称的。
+    expect(rect.left, greaterThanOrEqualTo(feed.left - 0.5));
+    expect(rect.right, lessThanOrEqualTo(feed.right + 0.5));
+    expect(rect.top, greaterThanOrEqualTo(feed.top - 0.5));
+    expect(rect.bottom, lessThanOrEqualTo(feed.bottom + 0.5));
+    // 按宽入框：宽顶到卡宽、高小于卡高。
+    expect(rect.width, closeTo(feed.width, 0.5));
+    expect(rect.height, lessThan(feed.height));
+    // 居中入框，黑边上下对称。
     expect(rect.center.dx, closeTo(feed.center.dx, 0.5));
     expect(rect.center.dy, closeTo(feed.center.dy, 0.5));
     // 竖屏源：官方 `vk3.a.a` 不显示圆形全屏钮（入口只有药丸）。
@@ -1270,5 +1275,52 @@ void main() {
     expect(session.players, hasLength(5));
     expect(mixPlayer.disposed, isFalse);
     expect(tester.takeException(), isNull);
+  });
+
+  // 画面口径（2026-12-01 接齐）：feed 不再写死恒铺满，跟随全局落盘
+  // 开关（SP is_fill_screen）——默认完整显示、整幅入框；用户手动切
+  // 铺满后 feed 同样铺满。此前手机卡恒 fillFrame＋forceFill，竖屏剧
+  // 被放大裁切（人脸切半、上下丢边，用户录屏实报）。
+  group('feed 画面口径跟随全局撑满开关', () {
+    Size textureSize(WidgetTester tester) => tester.getSize(
+      find.byKey(const ValueKey('drama_inline_texture_video_16-0')),
+    );
+
+    testWidgets('默认（未存开关）：9:16 竖屏剧完整入框、不裁边', (tester) async {
+      final session = _Session(width: 720, height: 1280);
+      await _mount(tester, session);
+      final size = textureSize(tester);
+      // 卡宽 360：完整显示按宽入框 → 360×640，整幅都在卡内。
+      expect(size.width, closeTo(360, 1));
+      expect(size.height, closeTo(640, 1));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('默认（未存开关）：16:9 横屏剧按宽入框、不再被拉高铺满', (
+      tester,
+    ) async {
+      final session = _Session(width: 1920, height: 1080);
+      await _mount(tester, session);
+      final size = textureSize(tester);
+      // 旧恒铺满会把画面拉到卡高（≥690）；完整显示是 360×202.5。
+      expect(size.width, closeTo(360, 1));
+      expect(size.height, closeTo(202.5, 1));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('手动切铺满（SP 存 true）：feed 跟随铺满、溢出裁切', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'is_fill_screen': true});
+      final session = _Session(width: 720, height: 1280);
+      await _mount(tester, session);
+      final size = textureSize(tester);
+      // 铺满按高放大：高度顶到卡高、宽度溢出卡宽被裁（手动档的应
+      // 有行为，与全页播放器铺满一致）。
+      expect(size.height, greaterThan(640));
+      expect(size.width, greaterThan(361));
+      expect(size.width / size.height, closeTo(720 / 1280, 0.01));
+      expect(tester.takeException(), isNull);
+    });
   });
 }

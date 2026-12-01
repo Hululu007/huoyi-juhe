@@ -236,12 +236,47 @@ void main() {
   });
 
   testWidgets('the fill-screen row is not part of this panel', (tester) async {
-    // 官方横屏截图的面板里没有这一行；浅色竖屏面板同样不放（保持一致）。
+    // 宿主不传回调时不放这一行（官方横屏截图的面板里没有、全页播放器
+    // 的浅色面板也不传）：行随回调缺省隐藏，与深色分支同门。
     await tester.pumpWidget(
       const MaterialApp(home: Scaffold(body: PlayletMorePanelLight())),
     );
     await tester.pumpAndSettle();
     expect(find.text('画面撑满'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the fill-screen row appears and toggles when wired', (
+    tester,
+  ) async {
+    // feed 浅色频道（看剧/漫剧等）2026-12-01 接齐：宿主传当前值＋
+    // 回调，行出现且点击即翻转回调（落盘归宿主）。
+    var toggles = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PlayletMorePanelLight(
+            fillScreen: false,
+            onToggleFillScreen: () => toggles++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('player-more-light-fill-row'));
+    expect(row, findsOneWidget);
+    expect(find.text('画面撑满'), findsOneWidget);
+    expect(
+      tester.getSemantics(row).flagsCollection.isToggled == ui.Tristate.isTrue,
+      isFalse,
+    );
+    await tester.tap(find.text('画面撑满'));
+    await tester.pump();
+    expect(toggles, 1);
+    expect(
+      tester.getSemantics(row).flagsCollection.isToggled == ui.Tristate.isTrue,
+      isTrue,
+    );
     expect(tester.takeException(), isNull);
   });
 }
