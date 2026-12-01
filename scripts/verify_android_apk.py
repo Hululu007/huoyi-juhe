@@ -32,6 +32,13 @@ REQUIRED_LIBRARIES_BY_ABI = {
     "arm64-v8a": {
         "lib/arm64-v8a/libfqapi_core.so",
         "lib/arm64-v8a/libshortplay_crypto.so",
+        # The bytevc2 transcoder is compiled into jniLibs by its own CI
+        # step before packaging; requiring it here keeps a silent loss
+        # (failed copy, renamed output) from shipping a package whose
+        # bytevc2 verification tooling finds nothing on device. Only the
+        # arm64 set carries it: the transcoder is built for arm64 only
+        # and this product ships arm64 only.
+        "lib/arm64-v8a/libbvc2transcode.so",
         "lib/arm64-v8a/libflutter.so",
         "lib/arm64-v8a/libapp.so",
     },
