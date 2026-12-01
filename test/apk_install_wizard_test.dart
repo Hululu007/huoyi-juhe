@@ -111,6 +111,65 @@ void main() {
     expect(wizardResults!.single.name, '向导包');
   });
 
+  testWidgets('向导弹窗底材中性：无白膜无默认阴影，窗体画满弹窗区域', (
+    tester,
+  ) async {
+    late BuildContext captured;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              captured = context;
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      ),
+    );
+    showApkInstallWizard(captured, [wizardFile]).ignore();
+    await tester.pump();
+    await tester.pump();
+
+    // Dialog 本身：透明底、零高度、无表面着色、形状与窗体同圆角。
+    // 缺任何一项，M3 底材就会在窗体四周漏出一圈白边（用户实报）。
+    final dialog = tester.widget<Dialog>(
+      find.byKey(const ValueKey('apk-install-wizard')),
+    );
+    expect(dialog.backgroundColor, Colors.transparent);
+    expect(dialog.elevation, 0);
+    expect(dialog.surfaceTintColor, Colors.transparent);
+    expect(
+      dialog.shape,
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    );
+
+    // Dialog 内部底材 Material 同步中性：颜色全透明、高度为零。
+    final materialFinder = find
+        .descendant(
+          of: find.byKey(const ValueKey('apk-install-wizard')),
+          matching: find.byType(Material),
+        )
+        .first;
+    final material = tester.widget<Material>(materialFinder);
+    expect(material.color, Colors.transparent);
+    expect(material.elevation, 0);
+
+    // 窗体画满：窗体本体尺寸与底材尺寸逐像素一致，中间不留缝。
+    final bodyFinder = find
+        .descendant(
+          of: find.byKey(const ValueKey('apk-install-wizard')),
+          matching: find.byType(Container),
+        )
+        .first;
+    expect(tester.getSize(bodyFinder), tester.getSize(materialFinder));
+
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('apk-wizard-done')));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('投放夹点装汇总：源文件已移除如实写明', (tester) async {
     debugApkWizardBatchRunner =
         (files, {onProgress, cancelToken}) async {

@@ -194,6 +194,19 @@ class _ApkInstallWizardDialogState extends State<_ApkInstallWizardDialog> {
       child: Dialog(
         key: const ValueKey('apk-install-wizard'),
         backgroundColor: Colors.transparent,
+        // 弹窗底材必须彻底中性，否则窗体四周露白边：M3 的 Dialog
+        // 默认 elevation 24 会给底材叠一层 surfaceTint 半透明白膜
+        // （只设 backgroundColor 透明挡不住），且默认形状是 28 半
+        // 径圆角、与窗体 8 半径错位，白膜从四角与边缘漏出，还附带
+        // 一层与窗体自绘 XP 阴影错位的默认阴影。elevation 归零 +
+        // 着色关掉 + 形状对齐窗体圆角，收边完全由窗体自己的边框
+        // 与 boxShadow 负责。
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+        ),
         insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
         child: Container(
           width: 360,
