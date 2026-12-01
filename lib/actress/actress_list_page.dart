@@ -26,6 +26,7 @@ import 'actress_sql_import_section.dart';
 import 'actress_db_import.dart';
 import 'actress_db_kind.dart';
 import 'actress_db_manage_page.dart';
+import 'all_files_access_reminder.dart';
 import 'missav_categories.dart';
 import 'actress_adapter_models.dart';
 import 'whos_fallback.dart';
@@ -471,6 +472,15 @@ class _ActressListPageState extends State<ActressListPage> {
     // 不再由绑定定，见 actress_working_db.dart）。
     final bind = await ActressMytvBind.instance.ensureBound();
     if (!mounted || generation != _generation) return;
+    // 2026-12-01 权限提醒定版：绑定报缺全部文件访问权限
+    // （MYTV/db 直读撞权限、又没文件夹授权兜底）时主动弹窗
+    // 提醒去开，进程内只弹一次（见 AllFilesAccessReminder），
+    // 不挡下面读库流程。
+    if (bind.needsPermission) {
+      unawaited(
+        AllFilesAccessReminder.maybeShow(context, needsPermission: true),
+      );
+    }
     if (_ownsFallback) {
       _fallback.bindLocalDirs(
         jsonDir: bind.jsonDir,

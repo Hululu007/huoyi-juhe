@@ -370,6 +370,18 @@ class ActressMytvBind {
     }
   }
 
+  /// 是否已授予“所有文件访问权限”（界面据此把开启入口置灰
+  /// 显已开启）。iOS 无此概念，恒回 false 且不调通道；查询
+  /// 失败按未授予处理，不抛错。
+  Future<bool> hasAllFilesAccess() async {
+    if (_isIOS()) return false;
+    try {
+      return await _hasAllFilesAccess();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// SAF 文件夹授权：弹系统目录选择器请用户选 MYTV 目录，选好
   /// 存档授权 URI。回 true = 已授权（调用方随后重新绑定，绑定
   /// 解析会走镜像路）；false = 没选/打不开。授权本身不触发镜像

@@ -45,6 +45,14 @@ import 'unified_import_page.dart';
 /// 红线：本页不写外置库；导入失败不毁任何现有可用库（服务层
 /// 保证）；读库层靠路径+文件戳机制失效旧连接（见
 /// actress_db_source.dart 类注释）。
+
+/// 仅供测试：flutter test 跑在宿主（非安卓）上时
+/// [Platform.isAndroid] 恒 false，外置卡的安卓授权钮整组不
+/// 渲染；测试置 true 验按钮组、置 false 验不显示，null 回落
+/// 真平台（与 player_kernel 的 debugPlatformIsAndroidOverride
+/// 同口径）。生产代码不许写它。
+bool? debugDbManageIsAndroidOverride;
+
 class ActressDbManagePage extends StatefulWidget {
   const ActressDbManagePage({
     super.key,
@@ -57,6 +65,8 @@ class ActressDbManagePage extends StatefulWidget {
     this.store,
     this.mountStore,
     this.mountFilePicker,
+    this.allFilesAccessChecker,
+    this.allFilesAccessRequester,
   });
 
   /// 来源层（测试注入假件；默认单例）。
@@ -92,12 +102,27 @@ class ActressDbManagePage extends StatefulWidget {
   /// 路径，见 _pickMountFileViaSaf）。
   final Future<String?> Function()? mountFilePicker;
 
+  /// 「所有文件访问权限」是否已授予的查询（测试注入；默认走
+  /// [ActressMytvBind.hasAllFilesAccess]）。已授予时开启钮置
+  /// 灰显已开启。
+  final Future<bool> Function()? allFilesAccessChecker;
+
+  /// 「开启所有文件访问权限」钮的动作（测试注入；默认走
+  /// [ActressMytvBind.requestPermission] 跳系统设置页，回
+  /// true = 设置页打开了）。
+  final Future<bool> Function()? allFilesAccessRequester;
+
   @override
   State<ActressDbManagePage> createState() => _ActressDbManagePageState();
 }
 
-class _ActressDbManagePageState extends State<ActressDbManagePage> {
+class _ActressDbManagePageState extends State<ActressDbManagePage>
+    with WidgetsBindingObserver {
   ActressDbSource get _source => widget.source ?? ActressDbSource.instance;
+
+  /// 本页的安卓门：测试可经 [debugDbManageIsAndroidOverride]
+  /// 覆盖，生产恒走真平台。
+  bool get _isAndroid => debugDbManageIsAndroidOverride ?? Platform.isAndroid;
 
   late final ActressDbImportService _importService =
       widget.importService ?? ActressDbImportService(source: _source);
@@ -117,6 +142,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   String? _localError;
   String? _localUnifiedError;
   var _externalImporting = false;
+
+  /// 「所有文件访问权限」已授予态（刷新时查，见 _refresh）：
+  /// 已授予时开启钮置灰显已开启。
+  var _allFilesAccessGranted = false;
+
+  /// 已跳去系统设置页开权限、等用户返回：回到前台时重新解析
+  /// 绑定 + 刷新本页（见 didChangeAppLifecycleState）。
+  var _awaitingAllFilesReturn = false;
 
   /// 挂载库登记（整搬批切片 4 graft）：与女优库严格分开
   /// （裁决：挂载独立）——只取分类/标题/封面/播放链接四样，
@@ -149,6 +182,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _source.revision.addListener(_onRevision);
     _jobService.state.addListener(_onJobState);
     _lastJobPhase = _job.phase;
@@ -159,10 +193,54 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _source.revision.removeListener(_onRevision);
     // 只退订导入服务：任务在服务里继续跑，页面销毁不取消。
     _jobService.state.removeListener(_onJobState);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从系统设置页开完权限返回：重新解析绑定 + 刷新本页，
+    // 权限态与库状态当场更新，用户不用手动重进本页。
+    if (state == AppLifecycleState.resumed &&
+        _isAndroid &&
+        _awaitingAllFilesReturn) {
+      _awaitingAllFilesReturn = false;
+      unawaited(_rebindAfterSettingsReturn());
+    }
+  }
+
+  Future<void> _rebindAfterSettingsReturn() async {
+    await ActressMytvBind.instance.ensureBound(refresh: true);
+    if (!mounted) return;
+    await _notifyLibraryChanged();
+    await _refresh();
+  }
+
+  /// 已授予查询（注入接缝优先，默认走绑定单例）；失败按未
+  /// 授予处理，不抛错挡页面。
+  Future<bool> _checkAllFilesAccess() async {
+    try {
+      return await (widget.allFilesAccessChecker ??
+              ActressMytvBind.instance.hasAllFilesAccess)
+          .call();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 开启动作（注入接缝优先，默认走绑定单例跳系统设置页）；
+  /// 失败按打不开处理，界面给手动路径文案。
+  Future<bool> _requestAllFilesAccess() async {
+    try {
+      return await (widget.allFilesAccessRequester ??
+              ActressMytvBind.instance.requestPermission)
+          .call();
+    } catch (_) {
+      return false;
+    }
   }
 
   void _onJobState() {
@@ -190,6 +268,11 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       _status = status;
       _loading = false;
     });
+    if (_isAndroid) {
+      final granted = await _checkAllFilesAccess();
+      if (!mounted) return;
+      setState(() => _allFilesAccessGranted = granted);
+    }
     for (final slot in ActressDbSlot.values) {
       final count = await _source.countWorks(status.infoOf(slot));
       if (!mounted) return;
@@ -1084,7 +1167,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                     style: TextStyle(color: Neon.pink),
                   ),
                 ),
-              if (slot == ActressDbSlot.external && Platform.isAndroid) ...[
+              if (slot == ActressDbSlot.external && _isAndroid) ...[
                 OutlinedButton(
                   key: const ValueKey('dual-grant-folder'),
                   onPressed: () async {
@@ -1124,6 +1207,37 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                     await _refresh();
                   },
                   child: const Text('授权单个数据库文件'),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('dual-grant-all-files'),
+                  onPressed: _allFilesAccessGranted
+                      ? null
+                      : () async {
+                          final opened = await _requestAllFilesAccess();
+                          if (!mounted) return;
+                          setState(() {
+                            _localMessage = opened
+                                ? '已打开系统设置：给凡人影视开启「所有文件访问权限」后返回本页，会自动重新读取'
+                                : '系统设置页打不开：请手动到 系统设置 → 应用 → 凡人影视 → 权限 里打开「所有文件访问权限」，再返回本页';
+                            _localError = null;
+                          });
+                          if (opened) {
+                            // 设置页在前台，用户开完返回时由
+                            // didChangeAppLifecycleState 再刷一轮
+                            // 绑定；这里先按现行绑定刷一次本页。
+                            _awaitingAllFilesReturn = true;
+                            await ActressMytvBind.instance.ensureBound(
+                              refresh: true,
+                            );
+                            await _notifyLibraryChanged();
+                          }
+                          await _refresh();
+                        },
+                  child: Text(
+                    _allFilesAccessGranted
+                        ? '所有文件访问权限已开启'
+                        : '开启所有文件访问权限',
+                  ),
                 ),
               ],
             ],
