@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -17,6 +16,7 @@ import 'actress_generic_db.dart';
 import 'actress_json_fallback.dart';
 import 'actress_models.dart';
 import 'actress_mytv_bind.dart';
+import 'actress_storage_access.dart';
 import 'actress_working_db.dart';
 import 'actress_neon.dart';
 import 'actress_nvku_cache.dart';
@@ -655,18 +655,16 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 不再要求先绑定 MYTV：导入直接落到内部工作库。
   Future<void> _startSqlImport() async {
     if (_sqlImportRunning) return;
-    // 【整搬批切片 4 改接】选文件换凡人路：pubspec 没有
-    // file_picker，凡人全 App 用 file_selector（站源管理页
-    // 统一导入同款）。不按扩展名先筛（安卓上会变成 MIME
-    // 过滤、.sql 没有公认 MIME 会被藏掉），放行全部文件，
-    // 选完在下面按扩展名验、选错有明确提示。选择器给的路
-    // 径在容器里不一定是真文件路径，先流式拷进收件文件再
-    // 走识别/导入（同站源管理页口径）。
-    XFile? picked;
+    // 选文件走 SAF 原生流式拷贝（2026-12-01 导入闪退修复
+    // 批）：原 file_selector 的 openFile 在安卓上把所选文件
+    // 整本读进进程内存，GB 级文件点选即爆。不按扩展名先筛
+    //（选择器放行全部文件），选完在下面按扩展名验、选错有
+    // 明确提示。拷进收件文件再走识别/导入（同数据库管理页
+    // 口径）；拷完这份临时授权即释放。
+    final access = ActressStorageAccess.instance;
+    Map<String, Object?>? pickedMap;
     try {
-      picked = await openFile(
-        acceptedTypeGroups: const [XTypeGroup(label: '全部文件')],
-      );
+      pickedMap = await access.pickFile();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -676,15 +674,15 @@ class _ActressListPageState extends State<ActressListPage> {
       );
       return;
     }
-    if (picked == null) return; // 用户取消选择。
+    final pickedUri = pickedMap?['uri']?.toString() ?? '';
+    final pickedName = pickedMap?['name']?.toString() ?? '';
+    if (pickedUri.isEmpty || pickedName.isEmpty) return; // 用户取消选择。
     final String pickedPath;
     try {
-      final inbox = await ActressDbImportService().inboxFileFor(picked.name);
-      final sink = inbox.openWrite();
-      try {
-        await sink.addStream(picked.openRead());
-      } finally {
-        await sink.close();
+      final inbox = await ActressDbImportService().inboxFileFor(pickedName);
+      await access.copyDocument(pickedUri, inbox.path);
+      if (!await inbox.exists() || await inbox.length() == 0) {
+        throw StateError('拷贝后文件不存在或为空');
       }
       pickedPath = inbox.path;
     } catch (e) {
@@ -693,6 +691,14 @@ class _ActressListPageState extends State<ActressListPage> {
         const SnackBar(content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次')),
       );
       return;
+    } finally {
+      try {
+        final grants = await ActressDbGrantStore.load();
+        await access.prunePersistedGrants([
+          if (grants.treeUri != null) grants.treeUri!,
+          if (grants.fileUri != null) grants.fileUri!,
+        ]);
+      } catch (_) {}
     }
     final lower = pickedPath.toLowerCase();
     if (!lower.endsWith('.sql') &&

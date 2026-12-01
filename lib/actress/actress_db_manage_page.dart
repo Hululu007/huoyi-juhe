@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
@@ -21,6 +20,7 @@ import 'mounted_library.dart';
 import 'mounted_library_page.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
+import 'actress_storage_access.dart';
 import 'unified_import_page.dart';
 
 /// 统一数据库管理页（2026-11-27 双库批，全树唯一一份）：两个
@@ -88,8 +88,8 @@ class ActressDbManagePage extends StatefulWidget {
   /// 挂载登记存储（测试注入假件；默认真存储）。
   final MountedLibraryStore? mountStore;
 
-  /// 挂载选文件（测试注入；默认 file_selector 系统选择器，
-  /// 回本地路径）。
+  /// 挂载选文件（测试注入；默认走 SAF 原生流式拷贝回本地
+  /// 路径，见 _pickMountFileViaSaf）。
   final Future<String?> Function()? mountFilePicker;
 
   @override
@@ -218,28 +218,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     if (picker != null) {
       picked = await picker();
     } else {
-      final file = await openFile(
-        acceptedTypeGroups: const [XTypeGroup(label: '全部文件')],
-      );
-      if (file != null) {
-        // 选择器路径在容器里不一定耐久：流式拷进应用私有
-        // 目录的挂载区再登记，登记路径长期有效。
-        try {
-          final support = await getApplicationSupportDirectory();
-          final dir = Directory(path.join(support.path, 'mounted_dbs'));
-          await dir.create(recursive: true);
-          final dest = File(path.join(dir.path, file.name));
-          final sink = dest.openWrite();
-          try {
-            await sink.addStream(file.openRead());
-          } finally {
-            await sink.close();
-          }
-          picked = dest.path;
-        } catch (_) {
-          picked = file.path;
-        }
-      }
+      picked = await _pickMountFileViaSaf();
     }
     if (picked == null || !mounted) return;
     if (!picked.toLowerCase().endsWith('.db')) {
@@ -255,6 +234,46 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       if (mounted) setState(() => _mountBusy = false);
     }
     await _refreshMounts();
+  }
+
+  /// 挂载选文件（2026-12-01 导入闪退修复批）：走 SAF 原生流
+  /// 式拷贝进挂载区，不再用 file_selector——它的安卓实现把
+  /// 所选文件整本读进进程内存（openFile 的 byte[] 全量读），
+  /// GB 级 .db 点选即爆，进程当场死亡。拷完这份单文件授权
+  /// 就没用了，随手释放（防持久授权配额攒满）。
+  Future<String?> _pickMountFileViaSaf() async {
+    final access = ActressStorageAccess.instance;
+    final pickedMap = await access.pickFile();
+    final uri = pickedMap?['uri']?.toString() ?? '';
+    final name = pickedMap?['name']?.toString() ?? '';
+    if (uri.isEmpty || name.isEmpty) return null;
+    if (!name.toLowerCase().endsWith('.db')) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')),
+        );
+      }
+      return null;
+    }
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dir = Directory(path.join(support.path, 'mounted_dbs'));
+      await dir.create(recursive: true);
+      final dest = File(path.join(dir.path, name));
+      await access.copyDocument(uri, dest.path);
+      if (!await dest.exists() || await dest.length() == 0) return null;
+      return dest.path;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        final grants = await ActressDbGrantStore.load();
+        await access.prunePersistedGrants([
+          if (grants.treeUri != null) grants.treeUri!,
+          if (grants.fileUri != null) grants.fileUri!,
+        ]);
+      } catch (_) {}
+    }
   }
 
   Future<void> _unmountEntry(MountedLibraryEntry entry) async {
@@ -479,7 +498,18 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   /// 提示）。原先散在三个区的六个导入按钮已全撤。
   Future<void> _startUnifiedImport() async {
     if (_anyImporting) return;
-    final files = await _importService.listMytvDbImportFiles();
+    final List<({String name, String path, int sizeBytes})> files;
+    try {
+      files = await _importService.listMytvDbImportFiles();
+    } catch (e) {
+      // 列目录本身失败（授权失效/绑定异常）也要给中文提示，
+      // 不许静默没反应（2026-12-01 导入闪退修复批）。
+      if (!mounted) return;
+      setState(() {
+        _localUnifiedError = '读取 MYTV/db 失败：${importFailureZh(e)}';
+      });
+      return;
+    }
     if (!mounted) return;
     final result = await Navigator.of(context).push<Object?>(
       MaterialPageRoute<Object?>(
@@ -499,36 +529,71 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     );
   }
 
-  /// 统一口里的次要方式：系统选择器选其他位置的文件（只适合
-  /// 小文件；大文件走 MYTV/db 直读）。选中先拷进收件文件再认
-  /// 库分发，导完删收件副本。
+  /// 统一口里的次要方式：系统选择器选其他位置的文件。走
+  /// SAF 拿授权后原生流式镜像到私有目录再认库分发，导完删
+  /// 镜像副本（2026-12-01 导入闪退修复批：原 file_selector
+  /// 路安卓实现把所选文件整本读进内存，GB 级点选即爆——
+  /// 用户在平板上第二次授权后 App 死亡就是这一口）。镜像
+  /// 用 picked/ 前缀与目录授权的主库镜像分开，且不许清掉
+  /// 目录授权的其它镜像（cleanStaleMirrors=false）；这份临
+  /// 时单文件授权拷完即释放。
   Future<void> _pickOtherFileForUnifiedImport() async {
     if (_anyImporting) return;
-    final picked = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: '数据库文件', extensions: ['db', 'sql', 'gz']),
-      ],
-    );
-    if (picked == null || !mounted) return;
-    File inbox;
+    final access = ActressStorageAccess.instance;
+    final picked = await access.pickFile();
+    final uri = picked?['uri']?.toString() ?? '';
+    final name = picked?['name']?.toString() ?? '';
+    if (uri.isEmpty || name.isEmpty || !mounted) return;
+    final lower = name.toLowerCase();
+    if (!(lower.endsWith('.db') ||
+        lower.endsWith('.sql') ||
+        lower.endsWith('.gz'))) {
+      setState(() {
+        _localUnifiedError = '导入失败：只认 .db / .sql / .sql.gz 数据库文件';
+      });
+      return;
+    }
+    final String mirroredPath;
     try {
-      inbox = await _importService.inboxFileFor(picked.name);
-      final sink = inbox.openWrite();
-      try {
-        await sink.addStream(picked.openRead());
-      } finally {
-        await sink.close();
+      final docs = await getApplicationDocumentsDirectory();
+      final mirror = await ActressDbMirror(access: access).sync(
+        documentsDir: docs,
+        fileDoc: ActressDbDocument(
+          uri: uri,
+          name: name,
+          relPath: 'picked/$name',
+          size: -1,
+          lastModifiedMs: 0,
+        ),
+        cleanStaleMirrors: false,
+      );
+      if (!mirror.ok) {
+        if (!mounted) return;
+        setState(() {
+          _localUnifiedError =
+              '导入失败：${mirror.error ?? '读取所选文件失败，请重试'}';
+        });
+        return;
       }
+      mirroredPath = mirror.mainDbPath;
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _localUnifiedError = '导入失败：${importFailureZh(e)}';
       });
       return;
+    } finally {
+      try {
+        final grants = await ActressDbGrantStore.load();
+        await access.prunePersistedGrants([
+          if (grants.treeUri != null) grants.treeUri!,
+          if (grants.fileUri != null) grants.fileUri!,
+        ]);
+      } catch (_) {}
     }
     await _runUnifiedImport(
-      path: inbox.path,
-      sourceName: picked.name,
+      path: mirroredPath,
+      sourceName: name,
       deleteAfter: true,
     );
   }
@@ -551,6 +616,9 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       source: _source,
       importService: _importService,
       onLibraryChanged: _notifyLibraryChanged,
+      // 管理页发起的导入认库放单独 isolate：GB 级 .sql 流式
+      // 扫全程在主 isolate 里会把界面卡死（2026-12-01 批）。
+      runSniffInIsolate: true,
     );
     await _jobService.start(
       sourceName: sourceName,

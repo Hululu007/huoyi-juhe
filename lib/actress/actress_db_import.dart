@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../services/import_failure_record.dart';
 import '../services/public_folder.dart';
+import '../services/stream_copy.dart';
 import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_source.dart';
 import 'actress_generic_db.dart';
@@ -356,6 +357,8 @@ class ActressDbImportService {
         importedPath: importedPath,
         closeDatabase: closeDatabase,
         sourceName: sourceName,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
       );
     }
     return _importDb(
@@ -363,6 +366,8 @@ class ActressDbImportService {
       importedPath: importedPath,
       closeDatabase: closeDatabase,
       sourceName: sourceName,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
     );
   }
 
@@ -377,6 +382,8 @@ class ActressDbImportService {
     required String importedPath,
     required Future<void> Function() closeDatabase,
     String? sourceName,
+    void Function(ActressSqlImportProgress)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final stagingPath = '$importedPath.dbgunzip';
     final staging = File(stagingPath);
@@ -413,6 +420,8 @@ class ActressDbImportService {
         importedPath: importedPath,
         closeDatabase: closeDatabase,
         sourceName: sourceName,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
       );
     } finally {
       try {
@@ -555,6 +564,8 @@ class ActressDbImportService {
     required String importedPath,
     required Future<void> Function() closeDatabase,
     String? sourceName,
+    void Function(ActressSqlImportProgress)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final validation = await _dbValidator(pickedPath);
     if (!validation.ok) {
@@ -570,13 +581,40 @@ class ActressDbImportService {
     try {
       await live.parent.create(recursive: true);
       if (staging.existsSync()) await staging.delete();
-      await File(pickedPath).copy(stagingPath);
+      // 流式分块拷贝（2026-12-01 导入闪退修复批）：GB 级库
+      // 也只按块过、整文件不入内存，块间查取消；旧的
+      // File.copy 虽也是流式，但没取消口、没进度，慢机型上
+      // 几个 GB 拷起来像死机、取消按了也没反应。
+      final sourceBytes = File(pickedPath).lengthSync();
+      await copyFileStreaming(
+        pickedPath,
+        stagingPath,
+        isCancelled: isCancelled,
+        onProgress: (copied) {
+          onProgress?.call(
+            ActressSqlImportProgress(
+              phase: '正在复制数据库',
+              statements: 0,
+              bytesRead: copied,
+              totalBytes: sourceBytes,
+            ),
+          );
+        },
+      );
       if (!staging.existsSync() || staging.lengthSync() == 0) {
         return const ActressDbImportOutcome(
           ok: false,
           error: '复制数据库失败，请确认存储空间充足后重试',
         );
       }
+    } on StreamCopyCancelled {
+      try {
+        if (staging.existsSync()) await staging.delete();
+      } catch (_) {}
+      return const ActressDbImportOutcome(
+        ok: false,
+        error: '导入已取消',
+      );
     } catch (e) {
       try {
         if (staging.existsSync()) await staging.delete();

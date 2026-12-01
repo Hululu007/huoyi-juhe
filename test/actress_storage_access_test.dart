@@ -1,9 +1,11 @@
 // 演员库安卓兼容批（2026-11-26）补测：SAF 存储授权层。
-// 1. 镜像同步：首次全拷、二次零拷（戳记命中）、变更只拷一本、
-//    授权里去掉的库镜像被清、主库认 db/女优库.db。
-// 2. 没有主库（目录里没 女优库.db）：报清原因、副库镜像仍在。
+// 1. 镜像同步：首次只急拷主库（2026-12-01 导入闪退修复批
+//    改口径，副库登记 deferredDocs 按需拷）、二次零拷（戳记
+//    命中）、变更只拷一本、授权里去掉的库镜像被清、主库认
+//    db/女优库.db。
+// 2. 没有主库（目录里没 女优库.db）：报清原因、副库登记待拷。
 // 3. 单文件授权：选的那本就是主库，不论文件名。
-// 4. 主库拷贝失败：整单失败报清；副库失败只跳过。
+// 4. 主库拷贝失败：整单失败报清；副库按需拷失败回 null。
 // 5. 授权存档：SharedPreferences 往返与清除。
 import 'dart:io';
 
@@ -65,7 +67,7 @@ void main() {
   });
 
   group('镜像同步', () {
-    test('首次全拷、主库认 db/女优库.db、二次零拷、变更只拷一本', () async {
+    test('首次只急拷主库、二次零拷、变更只拷一本', () async {
       final main = _doc('db/女优库.db', uri: 'u-main', size: 4);
       final side = _doc('db/副库.db', uri: 'u-side', size: 3);
       final fake = _FakeStorage([main, side], {
@@ -79,7 +81,7 @@ void main() {
         treeUri: 'content://tree/MYTV',
       );
       expect(first.ok, isTrue);
-      expect(first.copiedCount, 2);
+      expect(first.copiedCount, 1);
       expect(
         first.mainDbPath,
         path.join(
@@ -88,7 +90,8 @@ void main() {
           'db__女优库.db',
         ),
       );
-      expect(first.dbPaths.length, 2);
+      expect(first.dbPaths.length, 1);
+      expect(first.deferredDocs.map((d) => d.uri), ['u-side']);
       expect(File(first.mainDbPath).readAsBytesSync(), [1, 2, 3, 4]);
 
       // 二次同步：戳记命中，一本不拷。
@@ -128,9 +131,15 @@ void main() {
         documentsDir: docsDir,
         treeUri: 'content://tree/MYTV',
       );
+      // 副库同步时只登记待拷，先按需拷出来，镜像才真实存在。
+      final sidePath = await mirror.mirrorDocument(
+        documentsDir: docsDir,
+        doc: side,
+      );
       final sideMirror = File(
         path.join(first.mirrorDir.path, 'db__副库.db'),
       );
+      expect(sidePath, sideMirror.path);
       expect(sideMirror.existsSync(), isTrue);
 
       fake.docs = [main];
@@ -143,7 +152,7 @@ void main() {
       expect(second.dbPaths.length, 1);
     });
 
-    test('目录里没有 女优库.db：报清原因、副库镜像仍在', () async {
+    test('目录里没有 女优库.db：报清原因、副库登记待拷', () async {
       final side = _doc('db/副库.db', uri: 'u-side', size: 2);
       final fake = _FakeStorage([side], {
         'u-side': [3, 4],
@@ -156,7 +165,8 @@ void main() {
       expect(result.ok, isFalse);
       expect(result.mainDbPath, isEmpty);
       expect(result.error, contains('没有 女优库.db'));
-      expect(result.dbPaths.length, 1);
+      expect(result.dbPaths, isEmpty);
+      expect(result.deferredDocs.map((d) => d.uri), ['u-side']);
     });
 
     test('单文件授权：选的那本就是主库，不论文件名', () async {
@@ -174,7 +184,7 @@ void main() {
       expect(File(result.mainDbPath).readAsBytesSync(), [9, 9, 9]);
     });
 
-    test('主库拷贝失败整单失败；副库失败只跳过', () async {
+    test('主库拷贝失败整单失败；副库按需拷失败回 null', () async {
       final main = _doc('db/女优库.db', uri: 'u-main', size: 2);
       final side = _doc('db/副库.db', uri: 'u-side', size: 2);
       final fake = _FakeStorage([main, side], {
@@ -191,6 +201,7 @@ void main() {
       expect(failed.ok, isFalse);
       expect(failed.error, contains('主库镜像失败'));
 
+      // 副库同步时不拷，拷贝失败只在按需拷时暴露为 null。
       fake.failCopyUri = 'u-side';
       final partial = await mirror.sync(
         documentsDir: docsDir,
@@ -198,7 +209,11 @@ void main() {
       );
       expect(partial.mainDbPath, isNotEmpty);
       expect(partial.dbPaths.length, 1);
-      expect(partial.error, contains('有库镜像失败'));
+      expect(partial.error, isNull);
+      expect(
+        await mirror.mirrorDocument(documentsDir: docsDir, doc: side),
+        isNull,
+      );
     });
 
     test('空目录：报没有 .db 文件', () async {

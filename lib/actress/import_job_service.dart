@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -621,6 +622,10 @@ class ImportJobService {
       if (importedPath.isNotEmpty) {
         out.add('$importedPath.importing');
         out.add('$importedPath.importing-db');
+        // .sql.gz 导入的解压产物（<库名>.dbgunzip）：进程被杀
+        // 在解压中途时它也是残件，一并清（2026-12-01 导入闪
+        // 退修复批）。
+        out.add('$importedPath.dbgunzip');
         out.add(magnetStagingPathFor(importedPath));
       }
     } catch (_) {}
@@ -637,6 +642,7 @@ class UnifiedImportDispatch {
     required this.source,
     required this.importService,
     this.onLibraryChanged,
+    this.runSniffInIsolate = false,
   });
 
   final ActressDbSource source;
@@ -644,6 +650,35 @@ class UnifiedImportDispatch {
 
   /// 库换动后通知读库层重读（缺省关主库连接强制重读）。
   final Future<void> Function()? onLibraryChanged;
+
+  /// 认库放进单独 isolate 跑（2026-12-01 导入闪退修复批）：
+  /// .sql 认库要流式扫全程找尾部的库标记，GB 级文件在慢存
+  /// 储上能扫几分钟，放在主 isolate 里界面就跟着卡死、系统
+  /// 容易把进程判无响应收掉。管理页发起的导入传 true；单测
+  /// 与内存假文件保持 false（isolate 里读不到测试的假时钟
+  /// 等注入，且小文件没必要）。
+  final bool runSniffInIsolate;
+
+  /// 认库超时（isolate 路）：超时按失败收尾给中文提示，现有
+  /// 数据库一字不动。
+  static const sniffTimeout = Duration(minutes: 5);
+
+  Future<UnifiedImportKind> _sniff(
+    String path,
+    bool Function() isCancelled,
+  ) async {
+    if (!runSniffInIsolate) {
+      return UnifiedImportSniffer.sniff(path, isCancelled: isCancelled);
+    }
+    // 取消标志跨不过 isolate 边界：isolate 内不查取消，靠外
+    // 层超时与任务取消在结果回来后丢弃（导入尾段都还没起
+    // 跑，丢弃即全量取消，语义等价）。
+    final kind = await Isolate.run(
+      () => UnifiedImportSniffer.sniff(path),
+    ).timeout(sniffTimeout);
+    if (isCancelled()) throw const UnifiedImportSniffCancelled();
+    return kind;
+  }
 
   Future<void> _notifyLibraryChanged() async {
     final hook = onLibraryChanged;
@@ -672,7 +707,21 @@ class UnifiedImportDispatch {
         fraction: 0,
       ),
     );
-    final kind = await UnifiedImportSniffer.sniff(path);
+    final UnifiedImportKind kind;
+    try {
+      kind = await _sniff(path, isCancelled);
+    } on UnifiedImportSniffCancelled {
+      await _deleteSourceIfAsked(path, deleteAfter);
+      return const ImportJobOutcome(ok: false, error: '导入已取消');
+    } on TimeoutException {
+      await _deleteSourceIfAsked(path, deleteAfter);
+      return const ImportJobOutcome(
+        ok: false,
+        error:
+            '认库超时：文件太大或读取太慢，本次没有导入。'
+            '现有数据库没变，可以稍后重试。',
+      );
+    }
     try {
       switch (kind) {
         case UnifiedImportKind.bundle:
@@ -722,6 +771,14 @@ class UnifiedImportDispatch {
         } catch (_) {}
       }
     }
+  }
+
+  Future<void> _deleteSourceIfAsked(String path, bool deleteAfter) async {
+    if (!deleteAfter) return;
+    try {
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
   }
 
   ImportJobOutcome _mirror(

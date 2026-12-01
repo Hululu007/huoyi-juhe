@@ -17,7 +17,9 @@ import io.flutter.plugin.common.PluginRegistry
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 演员库存储授权通道（fqapp/actress_storage）：系统文件/目录选择器
@@ -31,9 +33,16 @@ import java.util.concurrent.Executors
  * - pickFile：ACTION_OPEN_DOCUMENT 选单个 .db 文件，同上。
  * - listDbFiles：递归列目录树下的 .db（深度/数量有上限）。
  * - copyDocument：后台线程流式拷贝，临时文件 + 改名落定，半截
- *   文件不算数；大库（约 850MB）不堵平台线程。
+ *   文件不算数；大库（约 850MB）不堵平台线程。同一个目标路径
+ *   同时只准一份在途拷贝（两份同写一个 .part 必然写坏）；
+ *   cancelCopy 按目标路径喊停在途拷贝（Dart 侧超时管不了原生
+ *   线程，不喊停它会一直占着单线程拷贝队列）。
  * - hasGrant：查持久授权还在不在（用户在系统里撤销/换机恢复丢
  *   授权时 Dart 要能发现并重新引导）。
+ * - releasePersistedGrantsExcept：释放清单之外的持久授权。
+ *   安卓持久 URI 授权有配额上限（128 起），每次选目录/选文
+ *   件都新拿一份、从不释放，攒满后新授权静默拿不到；Dart
+ *   侧每次新授权落档后调它，只留当前目录＋单文件两份。
  *
  * 全部意图启动都 try/catch：鸿蒙卓易通容器里选择器/设置页可能
  * 没有承接方，失败回明确错误给 Dart 显示提示，绝不抛进通道。
@@ -56,6 +65,10 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
     private var pendingRequestCode: Int = 0
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /// 在途拷贝登记（目标路径 → 取消标志）：同目标去重与按
+    /// 路径喊停都查这张表，拷贝收尾（成功/失败/取消）摘除。
+    private val activeCopies = ConcurrentHashMap<String, AtomicBoolean>()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
@@ -120,6 +133,20 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
                 }
                 copyDocument(uri, destPath, result)
             }
+            "cancelCopy" -> {
+                val destPath = call.argument<String>("destPath")
+                if (!destPath.isNullOrEmpty()) {
+                    activeCopies[destPath]?.set(true)
+                }
+                result.success(null)
+            }
+            "releasePersistedGrantsExcept" -> {
+                val keep = call.argument<List<*>>("keep")
+                    ?.mapNotNull { it?.toString() }
+                    ?.toSet()
+                    ?: emptySet()
+                result.success(releasePersistedGrantsExcept(keep))
+            }
             "hasGrant" -> {
                 val uri = call.argument<String>("uri")
                 if (uri.isNullOrEmpty()) {
@@ -138,6 +165,35 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
             }
             else -> result.notImplemented()
         }
+    }
+
+    /// 释放不在 [keep] 里的全部持久授权，回实际释放数。逐份
+    /// 释放各自吞异常：一份释放失败不挡其余的（配额回收是尽
+    /// 力而为，Dart 侧每次新授权落档后都会再调）。
+    private fun releasePersistedGrantsExcept(keep: Set<String>): Int {
+        val ctx = context ?: return 0
+        var released = 0
+        val resolver = ctx.contentResolver
+        for (permission in resolver.persistedUriPermissions) {
+            if (keep.contains(permission.uri.toString())) continue
+            try {
+                var flags = 0
+                if (permission.isReadPermission) {
+                    flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                }
+                if (permission.isWritePermission) {
+                    flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                }
+                if (flags == 0) {
+                    flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                }
+                resolver.releasePersistableUriPermission(permission.uri, flags)
+                released++
+            } catch (_: Exception) {
+                // 这一份释放不掉就算了，别拖累其余的。
+            }
+        }
+        return released
     }
 
     private fun launchPicker(tree: Boolean, result: MethodChannel.Result) {
@@ -364,6 +420,14 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
             result.error("no_context", "通道未附着到引擎", null)
             return
         }
+        // 同目标在途去重：两份拷贝同写一个 .part 必然写坏
+        //（镜像同步被并发触发时真会撞上）。后来者直接回错，
+        // 调用方按普通拷贝失败处理即可。
+        val cancelFlag = AtomicBoolean(false)
+        if (activeCopies.putIfAbsent(destPath, cancelFlag) != null) {
+            result.error("busy", "这个文件正在拷贝中", null)
+            return
+        }
         ioExecutor.execute {
             val dest = File(destPath)
             val tmp = File("$destPath.part")
@@ -376,6 +440,9 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
                     FileOutputStream(tmp).use { out ->
                         val buffer = ByteArray(256 * 1024)
                         while (true) {
+                            if (cancelFlag.get()) {
+                                throw IOException("拷贝已取消")
+                            }
                             val n = ins.read(buffer)
                             if (n < 0) break
                             out.write(buffer, 0, n)
@@ -383,6 +450,9 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
                         }
                         out.fd.sync()
                     }
+                }
+                if (cancelFlag.get()) {
+                    throw IOException("拷贝已取消")
                 }
                 if (dest.exists() && !dest.delete()) {
                     throw IOException("旧镜像删不掉：${dest.path}")
@@ -397,6 +467,8 @@ class ActressStoragePlugin : FlutterPlugin, ActivityAware,
                 mainHandler.post {
                     result.error("copy_failed", "拷贝失败：${e.message}", null)
                 }
+            } finally {
+                activeCopies.remove(destPath, cancelFlag)
             }
         }
     }

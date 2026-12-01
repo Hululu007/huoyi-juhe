@@ -36,6 +36,13 @@ extension UnifiedImportKindLabel on UnifiedImportKind {
   };
 }
 
+/// 嗅探被取消（用户点了取消）：分发器据此按「已取消」收尾，
+/// 不当成失败报错。扫描是流式的、块间查一次取消口径——文件
+/// 再大，取消也能在一个块内生效，不会把整份扫完才停。
+class UnifiedImportSniffCancelled implements Exception {
+  const UnifiedImportSniffCancelled();
+}
+
 /// 流式认库嗅探器：按块扫文件（.sql.gz 先流式解压），每块按
 /// latin1 解码做 ASCII 模式匹配（字节与字符一一对应、模式全
 /// 是 ASCII，不会误码），内存里只留一小段尾巴做跨块匹配，
@@ -96,7 +103,10 @@ class UnifiedImportSniffer {
   /// 误判）。本方法只负责「认格式」，不改变 [sniff] 的分发
   /// 判定（分发仍走 actressDb/actressSql 两路，格式分流在
   /// 导入器与读库层按 schema_meta 做）。
-  static Future<String?> sniffLibraryFormat(String path) async {
+  static Future<String?> sniffLibraryFormat(
+    String path, {
+    bool Function()? isCancelled,
+  }) async {
     final file = File(path);
     if (!await file.exists() || await file.length() == 0) return null;
     try {
@@ -110,6 +120,9 @@ class UnifiedImportSniffer {
       var tail = '';
       var fullSeen = false;
       await for (final chunk in stream) {
+        if (isCancelled?.call() == true) {
+          throw const UnifiedImportSniffCancelled();
+        }
         final data = tail + latin1.decode(chunk);
         if (data.contains(slimPattern)) return slimPattern;
         if (!fullSeen && data.contains(fullPattern)) fullSeen = true;
@@ -118,12 +131,17 @@ class UnifiedImportSniffer {
             : data.substring(data.length - tailKeep);
       }
       return fullSeen ? fullPattern : null;
+    } on UnifiedImportSniffCancelled {
+      rethrow;
     } catch (_) {
       return null;
     }
   }
 
-  static Future<UnifiedImportKind> sniff(String path) async {
+  static Future<UnifiedImportKind> sniff(
+    String path, {
+    bool Function()? isCancelled,
+  }) async {
     final file = File(path);
     if (!await file.exists() || await file.length() == 0) {
       return UnifiedImportKind.unknown;
@@ -170,7 +188,13 @@ class UnifiedImportSniffer {
     }
     // 2–5. 流式扫描（.gz 流式解压，解压失败按认不出）。
     try {
-      return await _scanStream(file, isGz: path.toLowerCase().endsWith('.gz'));
+      return await _scanStream(
+        file,
+        isGz: path.toLowerCase().endsWith('.gz'),
+        isCancelled: isCancelled,
+      );
+    } on UnifiedImportSniffCancelled {
+      rethrow;
     } catch (_) {
       return UnifiedImportKind.unknown;
     }
@@ -179,6 +203,7 @@ class UnifiedImportSniffer {
   static Future<UnifiedImportKind> _scanStream(
     File file, {
     required bool isGz,
+    bool Function()? isCancelled,
   }) async {
     Stream<List<int>> stream = file.openRead();
     if (isGz) stream = stream.transform(gzip.decoder);
@@ -208,6 +233,9 @@ class UnifiedImportSniffer {
     var sampleWindowOpen = false;
 
     await for (final chunk in stream) {
+      if (isCancelled?.call() == true) {
+        throw const UnifiedImportSniffCancelled();
+      }
       scannedBytes += chunk.length;
       final data = tail + latin1.decode(chunk);
       if (scannedBytes <= headWindowBytes &&

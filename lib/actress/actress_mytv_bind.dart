@@ -238,6 +238,12 @@ class ActressMytvBind {
   MytvBindResult? _cached;
   Future<MytvBindResult>? _pending;
 
+  /// 「刚重新授权过」一次性标记：下一次镜像同步强制重拷主
+  /// 库（提供方给不出元数据时戳记比不出变化，重新授权是
+  /// 用户明说「文件换了」的信号，见 ActressDbMirror 类注
+  /// 释）。同步消费一次即清。
+  bool _forceMirrorRecopyOnce = false;
+
   /// 上次解析结果（首次解析前为空）。
   MytvBindResult? get current => _cached;
 
@@ -374,6 +380,8 @@ class ActressMytvBind {
     final uri = picked?['uri']?.toString() ?? '';
     if (uri.isEmpty) return false;
     await ActressDbGrantStore.saveTree(uri);
+    _forceMirrorRecopyOnce = true;
+    await _prunePersistedGrants();
     return true;
   }
 
@@ -388,7 +396,24 @@ class ActressMytvBind {
       uri,
       picked?['name']?.toString() ?? '',
     );
+    _forceMirrorRecopyOnce = true;
+    await _prunePersistedGrants();
     return true;
+  }
+
+  /// 持久授权配额回收（2026-12-01 导入闪退修复批）：原生侧
+  /// 每次授权都新拿一份持久授权、从不释放，攒满安卓上限后
+  /// 新授权静默失效。这里在每次新授权落档后把保留集收敛到
+  /// 存档里的目录＋单文件两份，其余全释放。失败静默（回收
+  /// 是尽力而为，不挡授权本身）。
+  Future<void> _prunePersistedGrants() async {
+    try {
+      final grants = await ActressDbGrantStore.load();
+      await _storageAccess.prunePersistedGrants([
+        if (grants.treeUri != null) grants.treeUri!,
+        if (grants.fileUri != null) grants.fileUri!,
+      ]);
+    } catch (_) {}
   }
 
   static Future<Directory> _defaultDocumentsDir() async {
@@ -634,9 +659,15 @@ class ActressMytvBind {
       final mirror = ActressDbMirror(access: _storageAccess);
       ActressMirrorResult? result;
       String? displayName;
+      final forceRecopy = _forceMirrorRecopyOnce;
+      _forceMirrorRecopyOnce = false;
       if (grant.treeUri != null &&
           await _storageAccess.hasGrant(grant.treeUri!)) {
-        result = await mirror.sync(documentsDir: docs, treeUri: grant.treeUri);
+        result = await mirror.sync(
+          documentsDir: docs,
+          treeUri: grant.treeUri,
+          forceRecopyMain: forceRecopy,
+        );
       } else if (grant.fileUri != null &&
           await _storageAccess.hasGrant(grant.fileUri!)) {
         final name = grant.fileName ?? 'picked.db';
@@ -649,6 +680,7 @@ class ActressMytvBind {
             size: -1,
             lastModifiedMs: 0,
           ),
+          forceRecopyMain: forceRecopy,
         );
         displayName = name;
       } else if (grant.treeUri != null || grant.fileUri != null) {
