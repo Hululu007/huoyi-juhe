@@ -34,6 +34,7 @@ class ListenModePage extends StatefulWidget {
     required this.resolveSource,
     this.playerFactory,
     this.onAddToShelf,
+    this.onSwitchSource,
   });
 
   final String seriesTitle;
@@ -50,6 +51,12 @@ class ListenModePage extends StatefulWidget {
   /// 引擎播放页内收藏：非空时顶栏显示收藏按钮；空时不显示
   /// （原站听书走自己的收藏，不混用引擎书架）。
   final VoidCallback? onAddToShelf;
+
+  /// 引擎听书换源：非空时顶栏显示换源按钮，点后回调当前集
+  /// 下标（与阅读器/漫画查看器的 onSwitchSource 同款）。只有
+  /// 引擎站播放路传（drama_site_play 的 audio 分支），原站
+  /// 听书不传、不显示。
+  final void Function(int index)? onSwitchSource;
 
   @override
   State<ListenModePage> createState() => _ListenModePageState();
@@ -321,6 +328,13 @@ class _ListenModePageState extends State<ListenModePage>
             overflow: TextOverflow.ellipsis,
           ),
           actions: [
+            if (widget.onSwitchSource != null)
+              IconButton(
+                key: const ValueKey('listen-page-switch-source'),
+                tooltip: '换源',
+                icon: const Icon(LucideIcons.arrow_left_right),
+                onPressed: () => widget.onSwitchSource!(_index),
+              ),
             if (widget.onAddToShelf != null)
               IconButton(
                 tooltip: '收藏',

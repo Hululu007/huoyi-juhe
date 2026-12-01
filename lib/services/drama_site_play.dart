@@ -236,16 +236,65 @@ List<SourceEntry> engineSwitchCandidates(
   ];
 }
 
+/// 核心阅读站的换源候选行（纯函数）：核心阅读站不在登记表里，
+/// 只有 id——按 [coreReadingKinds] 的类型与 [coreReadingSiteNames]
+/// 的显示名合成一行登记行同形的条目，让换源组表能把内置源与
+/// 导入源一视同仁。`readingCore` 标记供取客户端时走阅读工厂
+/// （与全局搜索站表 globalSearchTargets 的同款口径）。
+SourceEntry coreReadingSwitchEntry(String siteId) {
+  final kind = coreReadingKinds[siteId] ?? 'novel';
+  return SourceEntry(
+    id: siteId,
+    name: coreReadingSiteNames[siteId] ?? siteId,
+    kind: SourceKind.builtinDrama,
+    extra: {'contentType': kind, 'readingCore': true},
+  );
+}
+
+/// 分区换源候选单点（2026-12-02 用户定版「各区域的源都可以
+/// 切换、各有各的源都在各自区域」）：一个区的可切换名单 =
+/// 登记表候选（[engineSwitchCandidates]，按 contentType 过滤）
+/// ＋核心阅读站里类型属于本区的站（按 [coreReadingKinds] 过
+/// 滤，含各区内置成人源）。归属只读类型字段，两路同口径；
+/// 列表显示与切换候选共用本函数，不许再各写一套。
+/// 成人源不在这里过滤：与登记行一样，名字带 🔞 的行在
+/// [showEngineSourceSwitch] 里统一走 MidnightGate 既有规则
+/// （门开照列、门关不列，不绕锁也不在这里硬藏）。
+/// 同 id 时登记行优先（核心站 id 与登记行撞名时登记行是
+/// 用户可见的那一行，如红果听书与红果短剧分属两路、类型
+/// 不同、不会同时进同一区名单，此处只防同区撞 id）。
+List<SourceEntry> zoneSwitchCandidates(
+  List<SourceEntry> entries, {
+  Set<ContentType>? types,
+}) {
+  final out = engineSwitchCandidates(entries, types: types);
+  final seen = {for (final entry in out) entry.id};
+  for (final siteId in coreReadingSiteIds) {
+    if (seen.contains(siteId)) continue;
+    final type = ContentTypeLabel.fromKey(
+      coreReadingKinds[siteId] ?? 'novel',
+    );
+    if (types != null && !types.contains(type)) continue;
+    out.add(coreReadingSwitchEntry(siteId));
+  }
+  return out;
+}
+
 class _SwitchHit {
   const _SwitchHit({
     required this.siteId,
     required this.siteName,
     required this.item,
+    this.readingCore = false,
   });
 
   final String siteId;
   final String siteName;
   final DramaSiteItem item;
+
+  /// 命中站是核心阅读站：取客户端走阅读工厂（hongguo 这类
+  /// 与视频站撞 id 的站，登记表解析会抢先拿到视频客户端）。
+  final bool readingCore;
 }
 
 Future<void> showEngineSourceSwitch(
@@ -258,8 +307,11 @@ Future<void> showEngineSourceSwitch(
   await MidnightGate.ensureLoaded();
   if (!context.mounted) return;
   final gateOpen = MidnightGate.activated.value;
+  // 候选走分区单点 zoneSwitchCandidates：登记行＋本区核心
+  // 阅读站（含内置成人源）一并进名单；成人过滤仍是下面这条
+  // 既有规则（按名走 MidnightGate），两路同口径。
   final candidates =
-      engineSwitchCandidates(SourceRegistry.instance.custom, types: types)
+      zoneSwitchCandidates(SourceRegistry.instance.custom, types: types)
           .where((entry) => entry.id != currentSiteId)
           .where((entry) => gateOpen || !MidnightGate.isAdultName(entry.name))
           .toList();
@@ -295,9 +347,12 @@ Future<void> showEngineSourceSwitch(
                 future: Future.wait(
                   candidates.map((entry) async {
                     try {
-                      final client = await SourceRegistry.instance.clientFor(
-                        entry.id,
-                      );
+                      // 核心阅读站走阅读工厂（与 openDramaSiteItem
+                      // 的 readingCore 同款：撞 id 时登记表解析会
+                      // 抢先拿到视频客户端）；其余走登记表解析。
+                      final client = entry.extra['readingCore'] == true
+                          ? readingSiteContentClient(entry.id)
+                          : await SourceRegistry.instance.clientFor(entry.id);
                       if (client == null) return null;
                       final results = await client
                           .search(title)
@@ -307,6 +362,7 @@ Future<void> showEngineSourceSwitch(
                         siteId: entry.id,
                         siteName: entry.name,
                         item: results.first,
+                        readingCore: entry.extra['readingCore'] == true,
                       );
                     } catch (_) {
                       return null;
@@ -354,6 +410,7 @@ Future<void> showEngineSourceSwitch(
     title: picked.item.title,
     cover: picked.item.cover,
     startIndex: currentIndex,
+    readingCore: picked.readingCore,
   );
 }
 
@@ -366,10 +423,19 @@ Future<void> openDramaSitePlayback(
   List<Chapter>? episodes,
   int startIndex = 0,
   SeriesDetail? initialDetail,
+
+  /// 核心阅读站：客户端走阅读工厂，不走登记表解析（与
+  /// [openDramaSiteItem] 的同名参数同款，hongguo 这类撞 id
+  /// 的站登记表解析会抢先拿到视频客户端）。换源命中核心
+  /// 阅读站时由 showEngineSourceSwitch 传入。
+  bool readingCore = false,
 }) async {
   // （2026-11-30 游戏整套删除：原影视区看片扣 20 元宝的收费点
   // 随游戏一并摘除，开播不再扣费、不再拦截。）
-  final client = await SourceRegistry.instance.clientFor(siteId);
+  final client = readingCore
+      ? (readingSiteContentClient(siteId) ??
+            await SourceRegistry.instance.clientFor(siteId))
+      : await SourceRegistry.instance.clientFor(siteId);
   if (!context.mounted) return;
   if (client == null) {
     ScaffoldMessenger.of(
@@ -599,6 +665,16 @@ Future<void> openDramaSitePlayback(
             episodes: chapters,
             initialIndex: safeIndex,
             onAddToShelf: () => addToShelf(kind: shelfKind('audio')),
+            // 听书区切换入口补齐（2026-12-02 用户定版）：阅读器/
+            // 漫画查看器早有换源钮，听书播放页此前没接——同口径
+            // 补上，候选走分区单点（听书区源，含内置听书源）。
+            onSwitchSource: (index) => showEngineSourceSwitch(
+              context,
+              title: title,
+              currentIndex: index,
+              currentSiteId: siteId,
+              types: {ContentType.audio, ContentType.mixed},
+            ),
             resolveSource: (chapter) async {
               final source = await resolveSource(chapter);
               return EpisodeSource(source.url, source.keyHex);

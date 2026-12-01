@@ -244,17 +244,25 @@ void main() {
       return hostContext;
     }
 
-    testWidgets('登记表为空：点换源不弹窗、无占位字', (tester) async {
+    // 2026-12-02 新定版改写：小说/漫画/听书三区的核心内置源
+    // 恒在可切换名单（zoneSwitchCandidates），这三区永不为空
+    // 区、「登记表为空就不弹」对它们不再成立（组表级实证见
+    // zone_switch_candidates_test）。「空区不弹」守卫只对没有
+    // 内置源的类型成立——下面两例改用视频类型（核心阅读站
+    // 里没有视频站）验证守卫本身不串区、不误弹。
+    testWidgets('登记表为空＋该类型无内置源：点换源不弹窗、无占位字', (
+      tester,
+    ) async {
       await seedRegistry(tester, {});
       final context = await pumpHost(tester);
 
       unawaited(
         showEngineSourceSwitch(
           context,
-          title: '某本书',
+          title: '某个视频',
           currentIndex: 0,
           currentSiteId: '',
-          types: {ContentType.novel, ContentType.mixed},
+          types: {ContentType.video},
         ),
       );
       await tester.pump();
@@ -264,7 +272,9 @@ void main() {
       expect(find.text('没有其他可换源的导入站'), findsNothing);
     });
 
-    testWidgets('只有别区的源：小说换源照样不弹（不许串区）', (tester) async {
+    testWidgets('只有别区的源：无内置源的类型换源照样不弹（不许串区）', (
+      tester,
+    ) async {
       await seedRegistry(tester, {
         'juhe_custom_sources': jsonEncode([
           _entry(
@@ -280,10 +290,10 @@ void main() {
       unawaited(
         showEngineSourceSwitch(
           context,
-          title: '某本书',
+          title: '某个视频',
           currentIndex: 0,
           currentSiteId: '',
-          types: {ContentType.novel, ContentType.mixed},
+          types: {ContentType.video},
         ),
       );
       await tester.pump();
