@@ -894,40 +894,12 @@ void main() {
       expect(find.text('女优库'), findsNothing);
     });
 
-    testWidgets('列表页第二排按册别标签筛选', (tester) async {
-      await seedPerson('有码女', tags: ['有码']);
-      await seedPerson('无码男', sex: 'male', tags: ['无码']);
-      await seedPerson('欧美女', tags: ['欧美']);
-      await seedPerson('无标签者', tags: []);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ActressListPage(
-            repository: repository,
-            store: store,
-            database: db,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('无标签者'), findsOneWidget);
-      await tester.tap(find.text('有码'));
-      await tester.pumpAndSettle();
-      expect(find.text('有码女'), findsOneWidget);
-      expect(find.text('无码男'), findsNothing);
-      expect(find.text('无标签者'), findsNothing);
-      await tester.tap(find.text('无码'));
-      await tester.pumpAndSettle();
-      expect(find.text('无码男'), findsOneWidget);
-      expect(find.text('有码女'), findsNothing);
-      await tester.tap(find.text('欧美'));
-      await tester.pumpAndSettle();
-      expect(find.text('欧美女'), findsOneWidget);
-      expect(find.text('无码男'), findsNothing);
-      await tester.tap(find.text('三册全部'));
-      await tester.pumpAndSettle();
-      expect(find.text('无标签者'), findsOneWidget);
-      expect(find.text('有码女'), findsOneWidget);
-    });
+    // 用例「列表页第二排按册别标签筛选」已删（2026-12-02 名单页
+    // 分类片整栏摘除批）：它测的分类行已按用户令整栏删除，新口
+    // 径用例（分类栏不存在＋名单默认全量＋性别/排序/搜索仍生效
+    // ＋查名单永不带分类条件）移入独立文件
+    // actress_roster_no_chips_test.dart（本文件名单页渲染在整份
+    // 跑时有既存串扰，见该文件头注）。
 
     testWidgets('头像占位显示姓氏大字', (tester) async {
       await tester.pumpWidget(
