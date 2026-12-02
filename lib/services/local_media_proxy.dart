@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -182,6 +183,11 @@ class LocalMediaProxy {
   static const int _prefetchWindow = 4;
   static const int _prefetchMaxEntries = 64;
   static const int _prefetchMaxBytes = 64 * 1024 * 1024;
+
+  /// 单个分片进缓存的体量门：正文超过 8MB 永不整包留在内存里
+  /// （/r/ 直取留缓存与预取落缓存共用），关掉大文件整包进堆的
+  /// 闪退向量；超门只影响留不留缓存，下发照常流式直通。
+  static const int _maxCachedSegmentBytes = 8 * 1024 * 1024;
   final _segmentCache = <String, _CachedSegment>{};
   final _segmentInflight = <String, Future<_CachedSegment?>>{};
   final _playlistSegments = <String, List<String>>{};
@@ -829,6 +835,36 @@ class LocalMediaProxy {
     return 'application/octet-stream';
   }
 
+  /// 把流式响应体整包收下（只给播放列表改写路用）：已窥出的首块
+  /// 先入账，再把迭代器/原流的余下部分收完。
+  Future<List<int>> _drainStreamedBody(
+    http.StreamedResponse upstream,
+    StreamIterator<List<int>>? iterator,
+    List<int>? firstChunk,
+  ) async {
+    final builder = BytesBuilder(copy: false);
+    if (firstChunk != null) builder.add(firstChunk);
+    if (iterator != null) {
+      while (await iterator.moveNext()) {
+        builder.add(iterator.current);
+      }
+    } else {
+      await for (final chunk in upstream.stream) {
+        builder.add(chunk);
+      }
+    }
+    return builder.takeBytes();
+  }
+
+  /// StreamIterator 已摘走首块之后的余流。
+  Stream<List<int>> _remainingChunks(
+    StreamIterator<List<int>> iterator,
+  ) async* {
+    while (await iterator.moveNext()) {
+      yield iterator.current;
+    }
+  }
+
   Future<void> _handle(HttpRequest request) async {
     try {
       final segments = request.uri.pathSegments;
@@ -959,12 +995,30 @@ class LocalMediaProxy {
           // 预取失败：落到下面正常拉取，不拦播放。
         }
       }
+      // 流式直通（2026-12-02 修闪退/卡顿）：以前这里用 _client.get()
+      // 把整个响应体读进内存才下发——直链大文件整包进堆会把进程顶
+      // 爆（闪退），且第一字节要等整包拉完才出（卡）。改 send()：
+      // 30 秒超时只挂等响应头一段，正文边收边发、不再挂总时长超
+      // 时；只有播放列表还走整包改写老路。
+      final upstreamRequest = http.Request('GET', Uri.parse(target));
+      upstreamRequest.headers.addAll(headers);
       final upstream = await _client
-          .get(Uri.parse(target), headers: headers)
+          .send(upstreamRequest)
           .timeout(const Duration(seconds: 30));
-      final isPlaylist = _isHlsContentType(upstream.headers['content-type']) ||
-          target.split('?').first.toLowerCase().endsWith('.m3u8') ||
-          _startsWithExtM3u(upstream.bodyBytes);
+      var isPlaylist = _isHlsContentType(upstream.headers['content-type']) ||
+          target.split('?').first.toLowerCase().endsWith('.m3u8');
+      // 类型与后缀都没定性时窥首块判 #EXTM3U：首块先从流里摘出
+      // 来，是列表转整包路、不是列表则首块＋余流一起直通。只对
+      // 200 做：206 等状态的正文是媒体切片，不会是播放列表。
+      StreamIterator<List<int>>? bodyIterator;
+      List<int>? firstChunk;
+      if (!isPlaylist && upstream.statusCode == HttpStatus.ok) {
+        bodyIterator = StreamIterator<List<int>>(upstream.stream);
+        if (await bodyIterator.moveNext()) {
+          firstChunk = bodyIterator.current;
+          if (_startsWithExtM3u(firstChunk)) isPlaylist = true;
+        }
+      }
       final response = request.response;
       response.statusCode = upstream.statusCode;
       final contentRange = upstream.headers['content-range'];
@@ -976,8 +1030,12 @@ class LocalMediaProxy {
         response.headers.set(HttpHeaders.acceptRangesHeader, acceptRanges);
       }
       if (isPlaylist && upstream.statusCode == 200) {
-        final playlistText =
-            utf8.decode(upstream.bodyBytes, allowMalformed: true);
+        final bodyBytes = await _drainStreamedBody(
+          upstream,
+          bodyIterator,
+          firstChunk,
+        );
+        final playlistText = utf8.decode(bodyBytes, allowMalformed: true);
         // 去广告（同步批 B1）：必须在改写成本代理地址之前、按原始
         // 分片地址做指纹过滤；改写后全是本机地址，指纹会塌成一个。
         // 预取目标同样按过滤后的清单算，不预取已删的广告分片。
@@ -1003,26 +1061,55 @@ class LocalMediaProxy {
         response.headers.contentLength = bytes.length;
         response.add(bytes);
       } else {
-        // 媒体直取也进缓存：下次同分片/密钥直接命中；取到后滑动窗口
-        // 往后预取（播放器顺序取分片时窗口跟着走）。
-        if (upstream.statusCode == HttpStatus.ok &&
-            _isCacheableTarget(target)) {
-          _storeSegment(
-            target,
-            _CachedSegment(
-              upstream.bodyBytes,
-              upstream.headers['content-type'],
-              upstream.statusCode,
-            ),
-          );
-          _prefetchFollowing(token, target, session.headers);
-        }
         final contentType = upstream.headers['content-type'];
         if (contentType != null) {
           response.headers.set(HttpHeaders.contentTypeHeader, contentType);
         }
-        response.headers.contentLength = upstream.bodyBytes.length;
-        response.add(upstream.bodyBytes);
+        final declaredLength =
+            int.tryParse(upstream.headers['content-length'] ?? '');
+        if (declaredLength != null) {
+          response.headers.contentLength = declaredLength;
+        }
+        // 媒体直取边下发边进缓存：下次同分片/密钥直接命中；取到
+        // 后滑动窗口往后预取（播放器顺序取分片时窗口跟着走）。
+        // 体量门：声明长度超 8MB 就不留；没声明的边收边量，超门
+        // 即弃（已下发的部分不受影响）——大文件永不整包进内存。
+        List<int>? cacheSink =
+            upstream.statusCode == HttpStatus.ok &&
+                _isCacheableTarget(target) &&
+                (declaredLength == null ||
+                    declaredLength <= _maxCachedSegmentBytes)
+            ? <int>[]
+            : null;
+        void retain(List<int> chunk) {
+          final sink = cacheSink;
+          if (sink == null) return;
+          sink.addAll(chunk);
+          if (sink.length > _maxCachedSegmentBytes) cacheSink = null;
+        }
+
+        Stream<List<int>> body = bodyIterator != null
+            ? _remainingChunks(bodyIterator)
+            : upstream.stream;
+        if (cacheSink != null) {
+          body = body.map((chunk) {
+            retain(chunk);
+            return chunk;
+          });
+        }
+        if (firstChunk != null) {
+          retain(firstChunk);
+          response.add(firstChunk);
+        }
+        await response.addStream(body);
+        final sink = cacheSink;
+        if (sink != null) {
+          _storeSegment(
+            target,
+            _CachedSegment(sink, contentType, upstream.statusCode),
+          );
+          _prefetchFollowing(token, target, session.headers);
+        }
       }
       await response.close();
     } catch (_) {
