@@ -119,8 +119,12 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // 取走待装的 .exe：file Uri 直接给路径；content Uri 先拷进
+    // 取走待装文件：file Uri 直接给路径；content Uri 先拷进
     // 缓存目录再给本地路径（Dart 侧只认本地文件）。失败回 null。
+    // 拷贝件**保留原始文件名**（2026-12-02 修正）：旧做法一律
+    // 改名 intake_<毫秒>.exe——用户点开的明明是 .py 蜘蛛，被改
+    // 名后又拿包解析器拒掉，报错里只剩 intake 名、用户根本对不
+    // 上是哪个文件；且扩展名是 Dart 侧分流的提示之一，不许丢。
     private fun takePendingFxpFile(): String? {
         val uri = pendingFxpUri ?: return null
         pendingFxpUri = null
@@ -129,10 +133,7 @@ class MainActivity : FlutterActivity() {
                 uri.path
             } else {
                 val dir = java.io.File(cacheDir, "fxp_intake").apply { mkdirs() }
-                val target = java.io.File(
-                    dir,
-                    "intake_" + System.currentTimeMillis() + ".exe",
-                )
+                val target = intakeTargetFile(dir, displayNameOf(uri))
                 val input = contentResolver.openInputStream(uri) ?: return null
                 input.use { stream ->
                     java.io.FileOutputStream(target).use { out ->
@@ -144,6 +145,53 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             null
         }
+    }
+
+    // 原始显示名：content Uri 查 OpenableColumns.DISPLAY_NAME
+    // （电报/文件管理器都给），查不到退 Uri 末段；file Uri 直接
+    // 取末段。
+    private fun displayNameOf(uri: Uri): String? {
+        if (uri.scheme != "file") {
+            try {
+                contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val value = cursor.getString(0)
+                        if (!value.isNullOrBlank()) return value
+                    }
+                }
+            } catch (e: Exception) {
+                // 查不到就退末段，不拦接住链。
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    // 拷贝目标文件：清洗后的原名（路径分隔符等危险字符换 _）；
+    // 原名为空/清洗后为空时退回旧 intake_<毫秒>.exe 名；同名
+    // 已存在时在扩展名前插 _<毫秒> 防覆盖。
+    private fun intakeTargetFile(dir: java.io.File, displayName: String?): java.io.File {
+        val cleaned = (displayName ?: "")
+            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
+            .trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            return java.io.File(dir, "intake_" + System.currentTimeMillis() + ".exe")
+        }
+        val direct = java.io.File(dir, cleaned)
+        if (!direct.exists()) return direct
+        val dot = cleaned.lastIndexOf('.')
+        val stamped = if (dot > 0) {
+            cleaned.substring(0, dot) + "_" + System.currentTimeMillis() +
+                cleaned.substring(dot)
+        } else {
+            cleaned + "_" + System.currentTimeMillis()
+        }
+        return java.io.File(dir, stamped)
     }
 
     override fun onPictureInPictureModeChanged(

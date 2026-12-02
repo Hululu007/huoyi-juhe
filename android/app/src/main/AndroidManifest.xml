@@ -89,6 +89,55 @@
                 <data android:pathPattern=".*\\..*\\.exe"/>
                 <data android:pathPattern=".*\\..*\\..*\\.exe"/>
             </intent-filter>
+            <!-- 源文件/列表文件关联扩围（2026-12-02 用户令「外部
+                 打开支不支持」）：.py 蜘蛛、.js 蜘蛛、.json（书源
+                 /TVBox 配置/XBPQ 规则）、.m3u/.m3u8 直播列表、
+                 .zip（存量迁移包）同样接住，仍走 fqapp/fxp_intake
+                 通道，Dart 侧按内容嗅探分流各回各的导入路（插件
+                 包走装载器、源文件走站源登记、列表走直播订阅），
+                 无法识别的保留原名中文报错。双路同 .exe 口径：
+                 ①常见 MIME 路②*/* + 扩展名 pathPattern 路。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.EDIT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="file"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="text/x-python"/>
+                <data android:mimeType="application/x-python"/>
+                <data android:mimeType="text/javascript"/>
+                <data android:mimeType="application/javascript"/>
+                <data android:mimeType="application/json"/>
+                <data android:mimeType="application/x-mpegURL"/>
+                <data android:mimeType="audio/x-mpegurl"/>
+                <data android:mimeType="application/zip"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.EDIT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="file"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.py"/>
+                <data android:pathPattern=".*\\..*\\.py"/>
+                <data android:pathPattern=".*\\..*\\..*\\.py"/>
+                <data android:pathPattern=".*\\.js"/>
+                <data android:pathPattern=".*\\..*\\.js"/>
+                <data android:pathPattern=".*\\..*\\..*\\.js"/>
+                <data android:pathPattern=".*\\.json"/>
+                <data android:pathPattern=".*\\..*\\.json"/>
+                <data android:pathPattern=".*\\..*\\..*\\.json"/>
+                <data android:pathPattern=".*\\.m3u"/>
+                <data android:pathPattern=".*\\..*\\.m3u"/>
+                <data android:pathPattern=".*\\..*\\..*\\.m3u"/>
+                <data android:pathPattern=".*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
+            </intent-filter>
         </activity>
         <!-- 软件内更新（B8）：把应用支持目录里的新版安装包以 content URI
              交给系统安装器，authority 与 AppUpdatePlugin 里拼的一致。 -->

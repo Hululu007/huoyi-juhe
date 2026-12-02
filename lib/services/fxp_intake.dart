@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'apk_plugin_stations.dart';
 import 'idj_plugin_store.dart';
+import 'routed_file_import.dart';
 
 /// .exe 文件关联的 Dart 侧接收（AndroidManifest 里 MainActivity 的
 /// VIEW intent-filter 双路——MIME 路 application/x-fanren-exe 与
@@ -74,6 +75,23 @@ class FxpIntake {
     final path = await takePendingFilePath();
     if (path == null || path.isEmpty) return null;
     final file = File(path);
+    // 内容嗅探分流（2026-12-02）：外部打开进来的不一定是插件
+    // 包——py/js/JSON 源文件与 m3u 列表各回各的导入路，与向导
+    // 批量路（installPackagesBatch）同一套分流函数；包与二进
+    // 制回 null 才继续走下面的装载器链。分流自身 IO 异常时
+    // 不拦：落回装载器链给原因。
+    try {
+      final routed = await importRoutedFile(file);
+      if (routed != null) {
+        if (!routed.ok) {
+          throw FormatException(routed.error ?? '文件导入失败');
+        }
+        _lastOutcome = '已导入：${routed.name}';
+        return (alreadyInstalled: false, name: routed.name, install: null);
+      }
+    } on FormatException {
+      rethrow;
+    } catch (_) {}
     final stations = ApkPluginStations.instance;
     // 防重复对账：只读头拿身份，已装同版不重复走安装链。
     try {

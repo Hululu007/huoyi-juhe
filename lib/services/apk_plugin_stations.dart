@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_log.dart';
 import 'idj_plugin_store.dart';
 import 'public_folder.dart';
+import 'routed_file_import.dart';
 import 'source_registry.dart';
 
 /// 站点插件包装载器（2026-11-30 SCHEME_APK 定版 + 批量一期产品化）。
@@ -965,6 +966,32 @@ class ApkPluginStations {
         continue;
       }
       try {
+        // 内容嗅探分流（2026-12-02）：py/js/JSON/HTML 源文件与
+        // m3u 列表不是插件包，各回各的导入路（站源登记/直播
+        // 订阅），结果并进同一批结果行给向导汇总；插件包与
+        // 二进制仍走下面的装载器原路。分流函数对包魔数回
+        // null、对 IO 异常原样抛（落到本函数的 catch 记失败）。
+        onProgress?.call(
+          i,
+          files.length,
+          const ApkInstallProgress(ApkInstallPhase.reading),
+        );
+        final routed = await importRoutedFile(files[i]);
+        if (routed != null) {
+          final removed = routed.ok && removeSourceOnSuccess
+              ? await _removeDropSourceFile(files[i])
+              : false;
+          results.add(
+            ApkBatchItemResult(
+              file: files[i],
+              ok: routed.ok,
+              name: routed.ok ? routed.name : null,
+              error: routed.ok ? null : routed.error,
+              sourceRemoved: removed,
+            ),
+          );
+          continue;
+        }
         final install = await installFromFile(
           files[i],
           onProgress: (progress) => onProgress?.call(i, files.length, progress),
@@ -1553,7 +1580,10 @@ class ApkPluginStations {
       await for (final entity in dir.list()) {
         if (entity is File &&
             (entity.path.toLowerCase().endsWith('.exe') ||
-                entity.path.toLowerCase().endsWith('.apk'))) {
+                entity.path.toLowerCase().endsWith('.apk') ||
+                // py 蜘蛛源文件（2026-12-02 分流扩围）：不再
+                // 静默无视，列待装、点装走分流进站源登记。
+                entity.path.toLowerCase().endsWith('.py'))) {
           files.add(entity);
         }
       }
@@ -1567,6 +1597,27 @@ class ApkPluginStations {
         try {
           peek = await peekPackageHeader(file);
         } catch (error) {
+          // .py 不是插件包、读包头必然失败：按扩展名列待装，
+          // 身份用合成 peek（pluginId 只作扫描内占位、不进安装
+          // 账对账），内容校验留到点装时（分流里的 class
+          // Spider 门 + PyBridge.validate）。
+          if (hasPyExtension(fileName)) {
+            final base = fileName.substring(0, fileName.length - 3);
+            results.add(
+              ApkDropScanEntry(
+                file: file,
+                fileName: fileName,
+                peek: ApkPackagePeek(
+                  pluginId: 'localfile:$fileName',
+                  name: base.isEmpty ? fileName : base,
+                  version: 'py',
+                  stationCount: 0,
+                ),
+                status: ApkDropStatus.pending,
+              ),
+            );
+            continue;
+          }
           results.add(
             ApkDropScanEntry(
               file: file,

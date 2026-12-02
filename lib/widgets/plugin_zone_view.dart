@@ -808,7 +808,9 @@ Future<bool> confirmUninstallApkPluginPackage(
   return confirmed == true;
 }
 
-/// 本地文件兜底安装：选 .exe 文件 → 走装载器同一安装函数。
+/// 本地文件兜底安装：选文件 → 走统一安装向导（同一条安装链，
+/// 内含内容嗅探分流：.exe/.apk 插件包走装载器，.py/.js/.json
+/// 源文件走站源登记，.m3u 走直播订阅，2026-12-02 扩围）。
 /// 成功/失败都给中文提示；idj 区段有个别转交失败时如实带出。
 Future<void> installApkPluginFromLocalFile(
   BuildContext context, {
@@ -818,7 +820,10 @@ Future<void> installApkPluginFromLocalFile(
   try {
     picked = await openFile(
       acceptedTypeGroups: const [
-        XTypeGroup(label: '站点插件包', extensions: ['exe', 'apk']),
+        XTypeGroup(
+          label: '站点插件包/源文件',
+          extensions: ['exe', 'apk', 'py', 'js', 'json', 'm3u', 'm3u8', 'zip'],
+        ),
       ],
     );
   } catch (error) {
