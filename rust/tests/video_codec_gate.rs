@@ -237,6 +237,58 @@ async fn fallback_rejection_requires_a_conclusive_codec_decision() {
     }
 }
 
+/// F2: every door before tab answers a business rejection body (HTTP
+/// 200, success=false). A rejection is that door declining, not a
+/// usable body: the ladder must count it as a door failure and walk
+/// on instead of the whole chain dying on the first door's refusal.
+#[tokio::test]
+async fn door_business_rejection_walks_the_rest_of_the_ladder() {
+    let playable = json!({"data": {"video_model": {
+        "key_seed": "AAAA",
+        "video_list": {"video_1": {"main_url": ALLOWED_URL, "codec_type": "h264"}}
+    }}});
+    let upstream = MockUpstream::start(move |req| {
+        if req.path == "/reading/bookapi/video_tab/multi_video_model/v1/" {
+            return MockReply::json(playable.clone());
+        }
+        MockReply::json(json!({"success": false, "code": 1001, "message": "rejected"}))
+    })
+    .await;
+    let dir = TempDir::new("video-door-rejection");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    fqapi_core::upstream::reset_playback_route_state_for_tests();
+    let (status, body) = request_video(&server, "mode=stream").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["video_url"], ALLOWED_URL, "{body}");
+    let requests = upstream.requests();
+    // The v5 door was consulted (and refused) before tab answered.
+    assert!(requests
+        .iter()
+        .any(|r| r.path == "/novel/player/multi_video_model/player/v1"));
+    assert!(requests
+        .iter()
+        .any(|r| r.path == "/reading/bookapi/video_tab/multi_video_model/v1/"));
+}
+
+/// F2 guard: when every door rejects, the chain still ends in the
+/// generic message — a rejection only stops being chain-fatal when a
+/// later door actually answers.
+#[tokio::test]
+async fn all_doors_business_rejection_keeps_the_generic_message() {
+    let upstream = MockUpstream::start(|_| {
+        MockReply::json(json!({"success": false, "code": 1001, "message": "rejected"}))
+    })
+    .await;
+    let dir = TempDir::new("video-door-rejection-all");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    fqapi_core::upstream::reset_playback_route_state_for_tests();
+    for mode in ["mode=stream", ""] {
+        let (status, body) = request_video(&server, mode).await;
+        assert_eq!(status, 500, "{mode}: {body}");
+        assert_eq!(body["error"], "视频取流失败，请稍后重试", "{mode}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn download_failure_returns_only_the_selected_url_and_its_key() {
     let upstream = MockUpstream::start(|req| {

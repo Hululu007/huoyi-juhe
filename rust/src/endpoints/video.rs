@@ -436,7 +436,26 @@ async fn fetch_playback_door(
         Door::VideoTab => fetch_video_tab_door(ctx, video_id).await,
     };
     match result {
-        Ok(raw) if !raw.is_empty() => PlaybackDoorOutcome::Body(raw),
+        Ok(raw) if !raw.is_empty() => {
+            // A business rejection is this door declining the request, not
+            // a usable body. Counting it as a door failure lets the ladder
+            // walk the remaining doors; otherwise the first door's refusal
+            // (usually the anonymous one) poisons the whole chain and the
+            // later doors never get a chance (F2). Unparseable bodies keep
+            // the Body path: the caller's parse step stays the one place
+            // that judges them.
+            if let Ok(root) = serde_json::from_slice::<Value>(&raw) {
+                if upstream_response_is_failure(&root) {
+                    log::warn!(
+                        "video {video_id}: playback door {} business rejection: {}",
+                        route.tag(),
+                        body_envelope(&root)
+                    );
+                    return PlaybackDoorOutcome::Failed;
+                }
+            }
+            PlaybackDoorOutcome::Body(raw)
+        }
         Ok(_) => {
             log::warn!(
                 "video {video_id}: playback door {} empty response body",
