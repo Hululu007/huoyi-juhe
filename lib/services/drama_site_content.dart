@@ -29,11 +29,17 @@ class DramaSiteItem {
   final String cover;
   final String remark;
 
+  /// 目录项（TVBox 的 `vod_tag=folder`）：点开不是详情，而是把
+  /// 本项 id 当分类 id 再走一次 catalog 出卡片列表——演员索引
+  /// （演员→她的作品）就是这个形态。普通作品恒为 false。
+  final bool isFolder;
+
   const DramaSiteItem({
     required this.id,
     required this.title,
     required this.cover,
     this.remark = '',
+    this.isFolder = false,
   });
 }
 

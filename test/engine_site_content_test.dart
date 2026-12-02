@@ -39,6 +39,37 @@ void main() {
     expect(last.hasMore, false);
   });
 
+  test('TVBox 列表：vod_tag=folder 解析成目录项，其余恒为作品项', () {
+    final items = parseTvboxItems({
+      'list': [
+        {
+          'vod_id': 'aX123',
+          'vod_name': '波多野結衣',
+          'vod_pic': 'https://x/a.jpg',
+          'vod_remarks': '演员',
+          'vod_tag': 'folder',
+        },
+        {
+          'vod_id': 'v9',
+          'vod_name': '某作品',
+          'vod_pic': 'https://x/v.jpg',
+          'vod_remarks': '',
+        },
+        {
+          'vod_id': 'v10',
+          'vod_name': '另一作品',
+          'vod_pic': 'https://x/w.jpg',
+          'vod_tag': 'Folder',
+        },
+      ],
+    });
+    expect(items.length, 3);
+    expect(items[0].isFolder, isTrue);
+    expect(items[1].isFolder, isFalse);
+    // 大小写不对的脏值不算 folder，防站方随手写脏把作品误判成目录。
+    expect(items[2].isFolder, isFalse);
+  });
+
   test('TVBox 详情：多线路多集拆成选集，线路名前缀防重名', () {
     final detail = parseTvboxDetail({
       'list': [

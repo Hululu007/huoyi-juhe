@@ -95,6 +95,61 @@ class SiteBrowsePage extends StatefulWidget {
   State<SiteBrowsePage> createState() => _SiteBrowsePageState();
 }
 
+/// 目录项下钻页：点开一个 folder 条目（如演员索引里的演员）后，
+/// 以该条目的 id 为分类 id 复用 DramaSiteGrid 出卡片列表
+/// （演员→她的作品卡），标题用条目名。条目本身不在站的分类表
+/// 里，所以不走 SiteBrowsePage 的分类片那套，只出网格；
+/// 网格里点普通作品照旧走 openDramaSiteItem 进详情。
+class SiteFolderPage extends StatelessWidget {
+  const SiteFolderPage({
+    super.key,
+    required this.siteId,
+    required this.folderId,
+    required this.title,
+    this.client,
+  });
+
+  final String siteId;
+
+  /// 目录条目的 id，下钻时当分类 id 传给 catalog。
+  final String folderId;
+
+  /// 页标题（条目名，如演员名）。
+  final String title;
+
+  /// 测试注入的客户端；为空时网格走登记表取客户端。
+  final DramaSiteContentClient? client;
+
+  @override
+  Widget build(BuildContext context) {
+    return MoyiPageBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          foregroundColor: Colors.white,
+          title: Text(title),
+        ),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return CustomScrollView(
+              slivers: [
+                DramaSiteGrid(
+                  siteId: siteId,
+                  categoryId: folderId,
+                  gridWidth: constraints.maxWidth,
+                  client: client,
+                  browseCategory: DramaSiteCategory(folderId, title),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
 class _SiteBrowsePageState extends State<SiteBrowsePage> {
   bool _loading = true;
   DramaSiteContentClient? _client;

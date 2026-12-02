@@ -837,6 +837,24 @@ Future<void> openDramaSiteItem(
     );
     return;
   }
+  // 引擎站目录项下钻（TVBox 的 vod_tag=folder，如 whos 演员索引
+  // 里的演员）：点开是把本项 id 当分类再走 catalog 出卡片列表
+  // （演员→她的作品卡），不是作品详情——进下钻页出网格，
+  // 网格里点普通作品再走回本函数正常详情链。
+  if (item.isFolder) {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => SiteFolderPage(
+          siteId: siteId,
+          folderId: item.id,
+          title: item.title,
+          client: client,
+        ),
+      ),
+    );
+    return;
+  }
   final entry = SourceRegistry.instance.customById(siteId);
   // 阅读站（小说/漫画/听书）详情 extra 是空的，相关推荐没有分类
   // 信号，兜底等于白抓两次上游；影视站保持老行为。

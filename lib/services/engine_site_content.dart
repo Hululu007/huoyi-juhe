@@ -46,6 +46,9 @@ List<DramaSiteItem> parseTvboxItems(Map<String, dynamic> json) {
         title: _text(row['vod_name']),
         cover: _text(row['vod_pic']),
         remark: _text(row['vod_remarks']),
+        // TVBox 目录项约定：vod_tag=folder 表示点开后按分类下钻
+        // （演员索引点演员出她的作品卡），不是一部作品的详情。
+        isFolder: _text(row['vod_tag']) == 'folder',
       ),
   ].where((item) => item.id.isNotEmpty).toList();
 }
