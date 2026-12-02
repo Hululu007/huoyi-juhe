@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'native_player.dart';
+import 'playback_fallback.dart';
 
 /// User-facing explanations only. Raw exceptions can contain signed video URLs
 /// or backend response bodies and must never become the on-screen message.
@@ -14,6 +15,7 @@ enum PlaybackIssue {
   unavailable('视频暂时无法播放', '播放地址可能已失效，或这一集暂时没有可播的源；可以重试获取新地址，或切换其他剧集。'),
   service('播放服务暂时不可用', '请稍后重试，或先观看其他剧集。'),
   decoding('视频解析失败', '视频格式可能不受支持，可以重试或切换其他剧集。'),
+  stalledFirstFrame('本集加载超时无画面', '可以重试，或切换清晰度后再试。'),
   unknown('播放失败', '请重试，或切换其他剧集。'),
   empty('暂无可播放剧集', '返回后试试其他作品。');
 
@@ -23,6 +25,9 @@ enum PlaybackIssue {
   const PlaybackIssue(this.title, this.message);
 
   static PlaybackIssue fromError(Object error) {
+    // 首帧看门狗（F1）：取流已成功、卡在出画前，与 TimeoutException
+    // 的「取流/网络超时」分开报，先于它判定。
+    if (error is FirstFrameTimeoutException) return stalledFirstFrame;
     if (error is TimeoutException) return timeout;
     if (error is NativePlaybackException) {
       final status = error.httpStatusCode;

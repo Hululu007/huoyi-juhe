@@ -19,7 +19,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 格式先于解码：「格式不支持」常与 codec 同现，先判格式才能
 /// 让「仅解码类」档位把它算作可回退的格式问题；网络后于解码：
 /// 解码错误文案偶尔带流地址里的 http 字样，先判解码避免误判。
-enum PlaybackFailureKind { decode, network, formatUnsupported, other }
+/// stalledFirstFrame 不走文本判定：它是首帧看门狗的结构化定性
+/// （见 [FirstFrameTimeoutException]），文本里带 timeout 字样也
+/// 不许被误判成网络类。
+enum PlaybackFailureKind {
+  decode,
+  network,
+  formatUnsupported,
+  other,
+  stalledFirstFrame,
+}
+
+/// 首帧看门狗超时（F1）：源已拿到、播放器已建好，但截止时间内
+/// 一直没出首帧（含永远 buffering）。这类卡死既不产生播放器错误
+/// 事件、也进不了「已出画后位置不动」的卡死守卫，只能由看门狗
+/// 以专用异常送进 _fail，让回退阶梯与错误层接管。文案走
+/// PlaybackIssue.stalledFirstFrame，不许冒充取流失败。
+class FirstFrameTimeoutException implements Exception {
+  const FirstFrameTimeoutException();
+
+  @override
+  String toString() => 'FirstFrameTimeoutException: no first frame rendered';
+}
 
 const List<String> _formatKeywords = <String>[
   '格式不支持',
@@ -100,7 +121,9 @@ PlaybackFailureKind classifyPlaybackFailureText(String text, {int? code}) {
 }
 
 PlaybackFailureKind classifyPlaybackFailure(Object error) =>
-    classifyPlaybackFailureText(error.toString());
+    error is FirstFrameTimeoutException
+    ? PlaybackFailureKind.stalledFirstFrame
+    : classifyPlaybackFailureText(error.toString());
 
 /// 回退档位（魔蚁四档同语义）：存 SharedPreferences 键
 /// `playerCoreFallbackMode`，解析不到回默认 all。
@@ -190,5 +213,44 @@ class PlaybackFallbackController {
       }
     }
     return null;
+  }
+}
+
+/// 首帧截止（F1）：播放器 create 完成、订阅就绪后 arm，首帧到达
+/// 即 satisfy；到期仍未出首帧判为播放段卡死。纯判定类（对照
+/// PlaybackStallGuard 的形态，时间由调用方注入），一次性 Timer
+/// 由播放页持有：到期时页面再核对播放器确实没有首帧才发失败，
+/// 本类只管「装没装、满没满足、过没过期」。
+class FirstFrameDeadline {
+  FirstFrameDeadline({this.timeout = const Duration(seconds: 15)});
+
+  /// 首帧截止时长：与静默重试 20 秒窗口同量级，比它短，好让
+  /// 看门狗触发的失败还能落进当次装载的静默重试窗口里走阶梯。
+  final Duration timeout;
+
+  DateTime? _armedAt;
+  bool _satisfied = true;
+
+  void arm(DateTime now) {
+    _armedAt = now;
+    _satisfied = false;
+  }
+
+  void satisfy() {
+    _satisfied = true;
+  }
+
+  void disarm() {
+    _armedAt = null;
+    _satisfied = true;
+  }
+
+  /// 已 arm 且首帧还没到。
+  bool get pending => _armedAt != null && !_satisfied;
+
+  bool expired(DateTime now) {
+    final armedAt = _armedAt;
+    if (armedAt == null || _satisfied) return false;
+    return now.difference(armedAt) >= timeout;
   }
 }

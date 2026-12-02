@@ -247,6 +247,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final PlaybackFallbackController _fallback = PlaybackFallbackController();
   PlaybackFailureKind _lastFailureKind = PlaybackFailureKind.other;
 
+  /// 首帧看门狗（F1）：create 后 arm、首帧到即解除；到期未出首帧
+  /// 以 FirstFrameTimeoutException 走 _fail。此前这一段完全无界：
+  /// 源已拿到、播放器既不出首帧也不发错误事件时，加载浮层会无限
+  /// 转圈，「已出画后位置不动」的卡死守卫又进不去。
+  final FirstFrameDeadline _firstFrameDeadline = FirstFrameDeadline();
+  Timer? _firstFrameTimer;
+
   /// 会话内切软解前记住的解码偏好：退出播放页时恢复，不落盘。
   VideoDecoderPreference? _decoderBeforeFallback;
   bool _lastAutoplay = true;
@@ -1735,8 +1742,41 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     });
   }
 
+  /// 挂上首帧看门狗：到期仍没出首帧（含一直 buffering）就把这次
+  /// 装载按「加载超时无画面」失败掉，交给 _fail 的回退阶梯与错误
+  /// 层，并随 _fail 既有路径失效页内坏地址缓存。后台/翻页中帧本
+  /// 来就不会渲染，不判卡死，顺延一个窗口再看。
+  void _armFirstFrameWatchdog(NativePlayer player, int generation) {
+    _firstFrameTimer?.cancel();
+    _firstFrameDeadline.arm(DateTime.now());
+    _firstFrameTimer = Timer(_firstFrameDeadline.timeout, () {
+      _firstFrameTimer = null;
+      if (!_current(generation, player)) return;
+      if (player.firstFrameRendered) return;
+      if (!_appActive || _paging) {
+        _armFirstFrameWatchdog(player, generation);
+        return;
+      }
+      if (!_firstFrameDeadline.expired(DateTime.now())) return;
+      _fail(const FirstFrameTimeoutException(), generation);
+    });
+  }
+
+  void _satisfyFirstFrameWatchdog() {
+    _firstFrameDeadline.satisfy();
+    _firstFrameTimer?.cancel();
+    _firstFrameTimer = null;
+  }
+
+  void _disarmFirstFrameWatchdog() {
+    _firstFrameDeadline.disarm();
+    _firstFrameTimer?.cancel();
+    _firstFrameTimer = null;
+  }
+
   void _onFirstFrame(NativePlayer player, int generation) {
     if (!_current(generation, player) || !player.firstFrameRendered) return;
+    _satisfyFirstFrameWatchdog();
     _loadTrace?.firstFrame();
     if (!_initVideo && _activeIndex == _index) {
       _loadTrace?.finish('firstFrame');
@@ -1760,6 +1800,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _teardownPlayer() {
+    _disarmFirstFrameWatchdog();
     unawaited(_retirePendingFloating());
     // 这一集的调度还没到点就作废：换集/换流后的 2 秒不该再去排它。
     _autoCacheTimer?.cancel();
@@ -2043,6 +2084,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       trace.stage('initialize');
       _subscribe(player, generation, startMs: startMs);
       _onFirstFrame(player, generation);
+      _armFirstFrameWatchdog(player, generation);
       // 外挂字幕默认挂载（A8）：按语言偏好挑一条，轨道就绪后选中；
       // 全程 best-effort，失败不挡播放。
       if (source.subs.isNotEmpty) {
@@ -2321,6 +2363,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (fresh.lastError case final Object error) throw error;
       _subscribe(fresh, generation, startMs: resumeMs > 0 ? resumeMs : null);
       _onFirstFrame(fresh, generation);
+      _armFirstFrameWatchdog(fresh, generation);
       setState(() {});
       var rate = 1.0;
       try {
