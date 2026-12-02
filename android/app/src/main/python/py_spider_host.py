@@ -834,6 +834,51 @@ def _ensure_requests_stub():
     return True
 
 
+def _decode_source_file(path):
+    """按字节判编码读出蜘蛛原文：UTF-8 优先，失败依次试 GBK /
+    GB18030 / BIG5。国内源不少是 GBK 存的（老编辑器、Windows 导出），
+    直接让 importlib 按 UTF-8 解会在第一处中文整单炸掉。
+    返回 (文本, 编码名)。"""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+        return raw.decode("utf-8", "replace"), "utf-8"
+    for encoding in ("utf-8", "gbk", "gb18030", "big5"):
+        try:
+            return raw.decode(encoding), encoding
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace"), "utf-8"
+
+
+def _normalized_source_path(path):
+    """非 UTF-8 的蜘蛛先转存一份 UTF-8 临时件再交给 importlib：Python
+    的源码加载固定按 UTF-8（或文件里的编码声明）解码，不改字节就没法
+    执行 GBK 源。返回实际应当加载的路径。"""
+    try:
+        _text, encoding = _decode_source_file(path)
+    except Exception:
+        return path
+    if encoding == "utf-8":
+        return path
+    import os as _os
+    import tempfile as _tempfile
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        digest = hashlib.md5(raw).hexdigest()[:12]
+        target = _os.path.join(
+            _tempfile.gettempdir(), "huoyi_py_utf8_%s.py" % digest
+        )
+        _os.makedirs(_tempfile.gettempdir(), exist_ok=True)
+        with open(target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(_text)
+        return target
+    except Exception:
+        return path
+
+
 def _load_spider(path):
     import os
 
@@ -848,7 +893,8 @@ def _load_spider(path):
         stubbed.append("requests")
     digest = hashlib.md5(path.encode("utf-8")).hexdigest()[:12]
     module_name = "py_spider_%s" % digest
-    spec = importlib.util.spec_from_file_location(module_name, path)
+    load_path = _normalized_source_path(path)
+    spec = importlib.util.spec_from_file_location(module_name, load_path)
     if spec is None or spec.loader is None:
         raise ImportError("无法加载蜘蛛文件：%s" % path)
     module = importlib.util.module_from_spec(spec)

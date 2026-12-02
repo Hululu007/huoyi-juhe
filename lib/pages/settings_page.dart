@@ -22,6 +22,7 @@ import '../widgets/settings/settings_widgets.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'api_service_page.dart';
 import 'bottom_nav_manage_page.dart';
+import 'module_settings_page.dart';
 import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
@@ -72,6 +73,19 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ),
+          // 应用模块（2026-12-02）：模块插件装上后才有对应入口，
+          // 入口开关也在这里（演员库模块）。
+          SettingsItem(
+            icon: LucideIcons.package,
+            title: '应用模块',
+            subtitle: '演员库模块的安装状态与底栏入口开关',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const ModuleSettingsPage(),
+              ),
+            ),
+          ),
         ],
       ),
       SettingsCategory(

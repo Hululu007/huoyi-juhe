@@ -73,6 +73,27 @@ class MainActivity : FlutterActivity() {
         JarBridge.register(flutterEngine.dartExecutor.binaryMessenger, this)
         PyBridge(this).register(flutterEngine.dartExecutor.binaryMessenger)
         QuickJSBridge().register(flutterEngine.dartExecutor.binaryMessenger)
+        // 选文件夹批量导入站源（fqapp/folder_import）：SAF 目录授权 +
+        // DocumentsContract 递归，见 FolderImportPlugin（2026-12-02）。
+        flutterEngine.plugins.add(FolderImportPlugin())
+        // 应用模块插件探测（fqapp/module_plugin）：底栏「演员库」入口由
+        // 演员库模块插件的安装状态 + 设置开关共同决定。
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "fqapp/module_plugin",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isInstalled" -> {
+                    val pkg = call.argument<String>("package")
+                    if (pkg.isNullOrBlank()) {
+                        result.error("invalid_argument", "缺少包名", null)
+                    } else {
+                        result.success(moduleVersion(pkg))
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         // 音量键翻页通道：Dart -> 原生 setEnabled 控制是否拦截；原生 -> Dart
         // volumeKey 回调翻页方向（+1 下一页 / -1 上一页）。
@@ -108,6 +129,18 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureFxpIntent(intent)
+    }
+
+    /// 已安装的应用模块插件版本（versionName）；未安装回 null。
+    /// Android 11+ 包可见性：清单 queries 里已声明演员库模块包名，
+    /// 否则 getPackageInfo 恒抛 NameNotFound。
+    private fun moduleVersion(pkg: String): String? {
+        return try {
+            val info = packageManager.getPackageInfo(pkg, 0)
+            info.versionName ?: "1"
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun captureFxpIntent(intent: Intent?) {

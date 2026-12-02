@@ -59,6 +59,7 @@ import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
 import 'services/builtin_stations.dart';
 import 'services/fxp_intake.dart';
+import 'services/source_file_intake.dart';
 import 'services/source_registry.dart';
 import 'services/idj_plugin_store.dart';
 import 'services/idj_runtime.dart';
@@ -718,6 +719,28 @@ class _RootShellState extends State<RootShell> {
   bool _editingNav = false;
   bool _backendReady = false;
 
+  /// 演员库模块状态（插件装没装 + 设置里开没开）：底栏入口由它决定。
+  final ActressModuleGate _actressModule = ActressModuleGate.instance;
+
+  void _onActressModuleChanged() {
+    if (!mounted) return;
+    setState(() {
+      // 入口关掉/插件卸掉时正好停在演员库页，退回首页，不留空白页。
+      if (!_actressModule.showsActressTab && _index == 2) _index = 0;
+    });
+  }
+
+  /// 底栏可见页签：演员库模块插件没装、或设置里关了入口时把 actress
+  /// 摘掉，其余顺序与隐藏集仍走 BottomNavPrefs。
+  List<String> get _visibleNavIds {
+    final ids = _bottomNavPrefs.visibleIds;
+    if (_actressModule.showsActressTab) return ids;
+    return [
+      for (final id in ids)
+        if (id != 'actress') id,
+    ];
+  }
+
   /// 底部导航「演员库」tab（2026-11-30 游戏与门禁整套删除后
   /// 常开）：入口指向火蚁版整搬主页 ActressNvkuPage（首页作品
   /// 流/女优名单/收藏三页签）。
@@ -770,6 +793,10 @@ class _RootShellState extends State<RootShell> {
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
     _bottomNavPrefs.addListener(_onBottomNavChanged);
     unawaited(_bottomNavPrefs.load());
+    // 演员库模块（2026-12-02）：装了就出底栏入口，卸了就没有；设置页
+    // 里关掉入口时即时摘掉，不用重启。
+    _actressModule.addListener(_onActressModuleChanged);
+    unawaited(_actressModule.load());
     _startBackend();
   }
 
@@ -941,6 +968,7 @@ class _RootShellState extends State<RootShell> {
 
   @override
   void dispose() {
+    _actressModule.removeListener(_onActressModuleChanged);
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
     _homeScroll.dispose();
@@ -1027,7 +1055,7 @@ class _RootShellState extends State<RootShell> {
         ? Colors.black
         : (glassDark ? Colors.white.withValues(alpha: 0.65) : palette.muted);
     final navBar = EditableBottomNavBar(
-      tabs: bottomNavTabDefs(_bottomNavPrefs.visibleIds),
+      tabs: bottomNavTabDefs(_visibleNavIds),
       // 当前页页签已被隐藏时 _pageTabIds[_index] 不在可见列表里，
       // 控件内无页签命中即无选中态，不会崩。
       selectedId: _pageTabIds[_index],

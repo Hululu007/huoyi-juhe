@@ -12,6 +12,7 @@ import '../services/file_text_picker.dart';
 import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
+import '../services/source_file_intake.dart';
 import '../services/builtin_stations.dart';
 import '../services/source_registry.dart';
 import '../services/sql_text_stream.dart';
@@ -810,6 +811,64 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     );
   }
 
+  /// 从文件夹批量导入（2026-12-02）：系统目录授权后递归读取
+  /// .py/.json/.js/.html，一次灌进同一导入链；单个坏文件不中断整批。
+  /// 上限（500 个 / 单文件 8MB / 合计 40MB）由原生侧把关，超了在
+  /// 汇总末尾说明，不静默截断。
+  Future<void> _importFromFolder() async {
+    ({List<PickedTextFile> files, bool truncated}) picked;
+    try {
+      picked = await FolderSourceImport.pick();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('选文件夹失败：$e')));
+      return;
+    }
+    if (picked.files.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('这个文件夹里没找到 .py / .json / .js / .html 文件'),
+        ),
+      );
+      return;
+    }
+    final result = await LocalFileImportService.instance.importPickedFiles(
+      picked.files,
+    );
+    await _refresh();
+    if (!mounted) return;
+    final text = picked.truncated
+        ? '${result.summaryText}\n\n'
+              '文件夹里文件太多，只读了前面一部分（上限 500 个 / 合计 40MB），剩下的换个目录再导一次。'
+        : result.summaryText;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: moyiSheetFill,
+        title: const Text(
+          '文件夹导入结果',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: SingleChildScrollView(
+          child: Text(
+            text,
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            style: TextButton.styleFrom(foregroundColor: moyiGold),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final registry = SourceRegistry.instance;
@@ -986,6 +1045,18 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         side: const BorderSide(color: moyiDarkCardBorder),
                       ),
                       child: const Text('批量导入本地文件（.py / .json / .html）'),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: OutlinedButton(
+                      key: const ValueKey('source-management-import-folder'),
+                      onPressed: _importFromFolder,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: moyiGold,
+                        side: const BorderSide(color: moyiDarkCardBorder),
+                      ),
+                      child: const Text('从文件夹批量导入（选一个目录）'),
                     ),
                   ),
                   const Padding(

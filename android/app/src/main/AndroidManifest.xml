@@ -169,5 +169,9 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- 应用模块插件（2026-12-02）：Android 11+ 包可见性，不在
+             这里声明的包 getPackageInfo 一律 NameNotFound。演员库
+             模块插件装上后底栏才出「演员库」入口。 -->
+        <package android:name="com.fanren.yingshi.actressmodule"/>
     </queries>
 </manifest>
