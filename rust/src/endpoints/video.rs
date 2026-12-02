@@ -382,6 +382,51 @@ fn anonymous_playback_body(video_id: &str) -> ApiResult<Vec<u8>> {
     gzip_playback_body(&value)
 }
 
+/// Single-episode door body for the `video_model` doors (model-a/model-c).
+///
+/// This door family does not take the multi-video body: the official shape
+/// (upstream fqapp `video_model_body`, verified against the official
+/// capture) carries a top-level `video_id` and `content_type: 1004`, with
+/// `device_level: 3`, `video_platform: 3` and `source: 9` in `biz_param`.
+/// The ladder used to post the multi-video body to these doors, so they
+/// were being asked for a shape they do not serve.
+fn video_model_body(video_id: &str) -> ApiResult<Vec<u8>> {
+    let value = json!({
+        "biz_param": {
+            "detail_page_version": 0,
+            "device_level": 3,
+            "disable_digg_stat": false,
+            "from_video_id": "",
+            "need_all_video_definition": true,
+            "need_mp4_align": false,
+            "source": 9,
+            "use_os_player": false,
+            "use_server_dns": false,
+            "video_platform": 3,
+        },
+        "content_type": 1004,
+        "video_id": video_id,
+    });
+    gzip_playback_body(&value)
+}
+
+/// The `video_tab` door's own query fields: the official app's snake_case
+/// `GetVideoModelRequest` parameters (upstream fqapp `video_tab_query`).
+/// The ladder used to sign this GET with `video_id` alone.
+fn video_tab_query(video_id: &str) -> Vec<(&str, &str)> {
+    vec![
+        ("video_id", video_id),
+        ("video_id_type", "0"),
+        ("device_level", "1"),
+        ("need_all_video_definition", "1"),
+        ("need_mp4_align", "0"),
+        ("use_os_player", "0"),
+        ("video_platform", "1024"),
+        ("source", "0"),
+        ("from_video_id", ""),
+    ]
+}
+
 /// One playback-door attempt: a usable body, an empty (HTTP 200 with zero
 /// bytes) body, or a hard failure. Empty is not an error by itself: the
 /// ladder re-probes the same door once before parking it.
@@ -431,6 +476,7 @@ async fn fetch_playback_door(
     video_id: &str,
     body: &[u8],
     anon_body: &[u8],
+    model_body: &[u8],
     anon_device_id: &mut Option<String>,
 ) -> PlaybackDoorOutcome {
     use crate::upstream::playback_routes::Door;
@@ -443,7 +489,9 @@ async fn fetch_playback_door(
         }
         Door::VideoModel => {
             let base = format!("{}{VIDEO_MODEL_PATH}", route.host());
-            Upstream::new(ctx.up.clone()).v5_playback(&base, body).await
+            Upstream::new(ctx.up.clone())
+                .v5_playback(&base, model_body)
+                .await
         }
         Door::VideoTab => fetch_video_tab_door(ctx, video_id).await,
     };
@@ -506,9 +554,12 @@ async fn fetch_video_tab_door(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
         install_id: &dev.install_id,
         cdid,
     };
-    let signed =
-        crate::sign::v5::sign_playback_v5_get(VIDEO_TAB_BASE, &[("video_id", video_id)], &identity)
-            .map_err(ApiError::Internal)?;
+    let signed = crate::sign::v5::sign_playback_v5_get(
+        VIDEO_TAB_BASE,
+        &video_tab_query(video_id),
+        &identity,
+    )
+    .map_err(ApiError::Internal)?;
     let (_, query) = signed
         .url
         .split_once('?')
@@ -535,6 +586,7 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
 
     let body = v5_playback_body(video_id)?;
     let anon_body = anonymous_playback_body(video_id)?;
+    let model_body = video_model_body(video_id)?;
     // Ladder order (upstream routes()): anon -> v5 -> model-a -> model-c ->
     // tab-b. Cooling doors are skipped by plan(); an all-blocked plan falls
     // back to the cooling doors ordered by recovery time.
@@ -542,8 +594,16 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     let mut all_empty = true;
     let mut anon_device_id: Option<String> = None;
     for route in plan {
-        match fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id)
-            .await
+        match fetch_playback_door(
+            ctx,
+            route,
+            video_id,
+            &body,
+            &anon_body,
+            &model_body,
+            &mut anon_device_id,
+        )
+        .await
         {
             PlaybackDoorOutcome::Body(raw) => {
                 with_state(|state| state.success(route, now_ms()));
@@ -559,6 +619,7 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
                     video_id,
                     &body,
                     &anon_body,
+                    &model_body,
                     &mut anon_device_id,
                 )
                 .await
