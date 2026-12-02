@@ -69,6 +69,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+
+            // Keep the pinned core byte-for-byte identical to the built .so.
+            keepDebugSymbols += "**/libfqapi_core.so"
         }
     }
 
@@ -300,7 +303,8 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
+    if (name.startsWith("merge") &&
+        (name.endsWith("JniLibFolders") || name.endsWith("NativeLibs"))) {
         dependsOn(verifyRequiredNativeLibraries)
     }
 }
