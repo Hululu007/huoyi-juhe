@@ -182,7 +182,7 @@ class LocalMediaProxy {
   // 不透明）不动。预取失败一律静默丢弃，绝不拦播放。
   static const int _prefetchWindow = 4;
   static const int _prefetchMaxEntries = 64;
-  static const int _prefetchMaxBytes = 64 * 1024 * 1024;
+  static const int _prefetchMaxBytes = 24 * 1024 * 1024;
 
   /// 单个分片进缓存的体量门：正文超过 8MB 永不整包留在内存里
   /// （/r/ 直取留缓存与预取落缓存共用），关掉大文件整包进堆的
@@ -476,8 +476,10 @@ class LocalMediaProxy {
     _segmentCacheBytes += segment.body.length;
   }
 
-  /// 单路预取拉取：过并发门、30 秒超时；非 200、播放列表正文、失败
-  /// 一律回 null（不缓存、不抛错）。
+  /// 单路预取拉取：过并发门、响应头 30 秒超时；非 200、播放列表
+  /// 正文、超体量门、失败一律回 null（不缓存、不抛错）。用 send()
+  /// 先拿头：声明长度超 8MB 体量门即中断不读体；没声明的边读边
+  /// 量、超门同样弃——预取永不把大分片整包拉进内存。
   Future<_CachedSegment?> _fetchSegment(
     String target,
     Map<String, String> headers,
@@ -485,25 +487,50 @@ class LocalMediaProxy {
   ) async {
     await _prefetchGate.acquire();
     try {
-      final res = await _client
-          .get(Uri.parse(target), headers: headers)
+      final upstreamRequest = http.Request('GET', Uri.parse(target));
+      upstreamRequest.headers.addAll(headers);
+      final streamed = await _client
+          .send(upstreamRequest)
           .timeout(const Duration(seconds: 30));
-      if (res.statusCode != HttpStatus.ok) return null;
-      if (_isHlsContentType(res.headers['content-type']) ||
-          _startsWithExtM3u(res.bodyBytes)) {
+      if (streamed.statusCode != HttpStatus.ok) {
+        await _discardBody(streamed);
+        return null;
+      }
+      final declaredLength =
+          int.tryParse(streamed.headers['content-length'] ?? '');
+      if (declaredLength != null && declaredLength > _maxCachedSegmentBytes) {
+        await _discardBody(streamed);
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in streamed.stream.timeout(
+        const Duration(seconds: 30),
+      )) {
+        builder.add(chunk);
+        if (builder.length > _maxCachedSegmentBytes) return null;
+      }
+      final bodyBytes = builder.takeBytes();
+      if (_isHlsContentType(streamed.headers['content-type']) ||
+          _startsWithExtM3u(bodyBytes)) {
         return null;
       }
       if (epoch != _epoch) return null;
       return _CachedSegment(
-        res.bodyBytes,
-        res.headers['content-type'],
-        res.statusCode,
+        bodyBytes,
+        streamed.headers['content-type'],
+        streamed.statusCode,
       );
     } catch (_) {
       return null;
     } finally {
       _prefetchGate.release();
     }
+  }
+
+  /// 中断一路流式响应体：不读正文，直接取消订阅断开上游拉取。
+  Future<void> _discardBody(http.StreamedResponse streamed) async {
+    final subscription = streamed.stream.listen((_) {});
+    await subscription.cancel();
   }
 
   /// 并发预取一批分片：已缓存/在途的去重跳过，其余各起一路拉取；
