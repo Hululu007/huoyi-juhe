@@ -18,12 +18,8 @@ import 'package:fqapp/widgets/site_grid_dialog.dart';
 /// - 四区过滤：影视站表、短剧站表、换源候选在多区混合数据下
 ///   各自只含本区源（归属只看 contentType/zone 数据字段）。
 
-SiteGridEntry _grid(String id) => (
-  id: id,
-  name: id,
-  zone: SiteGridZone.import,
-  group: SiteGridGroup.video,
-);
+SiteGridEntry _grid(String id) =>
+    (id: id, name: id, zone: SiteGridZone.import, group: SiteGridGroup.video);
 
 SourceEntry _entry(
   String id,
@@ -52,10 +48,7 @@ void main() {
     });
 
     test('当前站之外还有别的站：可切', () {
-      expect(
-        hasSwitchableSiteGridEntry([_grid('a'), _grid('b')], 'a'),
-        isTrue,
-      );
+      expect(hasSwitchableSiteGridEntry([_grid('a'), _grid('b')], 'a'), isTrue);
     });
 
     test('当前站不在表里（野 id）：表里有站即可切', () {
@@ -65,13 +58,24 @@ void main() {
   });
 
   group('首页头像切站归属 homeAvatarHasSiteSwitch', () {
-    test('只有影视/短剧两区挂点按', () {
+    test('影视/短剧两区挂点按', () {
       expect(homeAvatarHasSiteSwitch('影视'), isTrue);
       expect(homeAvatarHasSiteSwitch('短剧'), isTrue);
     });
 
-    test('其余区不挂点按（不许弹短剧站表）', () {
-      for (final label in ['推荐', '小说', '漫剧', '漫画', '听书', '网盘']) {
+    // 2026-12-02 用户点名补齐后改写：原断言「小说/漫画/听书不挂
+    // 点按」是 b5e8df5e 时期的口径（阅读区首页没有选站表）；用户
+    // 07:42 点名「听书源没有站点列表可以切换，没有像影视区一样
+    // 左上角点头像弹站点列表窗」后三区补齐本区选站表，头像挂
+    // 点按。组表与消费的实证在 reading_zone_home_switch_test.dart。
+    test('小说/漫画/听书三区补齐后挂本区点按', () {
+      for (final label in ['小说', '漫画', '听书']) {
+        expect(homeAvatarHasSiteSwitch(label), isTrue, reason: label);
+      }
+    });
+
+    test('其余区不挂点按（不许弹别区的站表）', () {
+      for (final label in ['推荐', '漫剧', '网盘']) {
         expect(homeAvatarHasSiteSwitch(label), isFalse, reason: label);
       }
       expect(homeAvatarHasSiteSwitch(null), isFalse);
@@ -139,24 +143,15 @@ void main() {
     ];
 
     test('小说换源：只有小说＋综合', () {
-      expect(
-        idsFor({ContentType.novel, ContentType.mixed}),
-        ['n1', 'm1'],
-      );
+      expect(idsFor({ContentType.novel, ContentType.mixed}), ['n1', 'm1']);
     });
 
     test('听书换源：只有听书＋综合', () {
-      expect(
-        idsFor({ContentType.audio, ContentType.mixed}),
-        ['a1', 'm1'],
-      );
+      expect(idsFor({ContentType.audio, ContentType.mixed}), ['a1', 'm1']);
     });
 
     test('漫画换源：只有漫画＋综合', () {
-      expect(
-        idsFor({ContentType.comic, ContentType.mixed}),
-        ['c1', 'm1'],
-      );
+      expect(idsFor({ContentType.comic, ContentType.mixed}), ['c1', 'm1']);
     });
 
     test('不带综合时严格单区：小说只出小说、听书只出听书', () {
@@ -171,30 +166,10 @@ void main() {
       SourceRegistry.instance.debugResetForTest();
       SharedPreferences.setMockInitialValues({
         'juhe_custom_sources': jsonEncode([
-          _entry(
-            'userfilm',
-            '用户影视站',
-            SourceKind.pyImport,
-            'video',
-          ).toJson(),
-          _entry(
-            'userdrama',
-            '用户短剧站',
-            SourceKind.pyImport,
-            'video',
-          ).toJson(),
-          _entry(
-            'usernovel',
-            '用户小说站',
-            SourceKind.pyImport,
-            'novel',
-          ).toJson(),
-          _entry(
-            'useraudio',
-            '用户听书站',
-            SourceKind.pyImport,
-            'audio',
-          ).toJson(),
+          _entry('userfilm', '用户影视站', SourceKind.pyImport, 'video').toJson(),
+          _entry('userdrama', '用户短剧站', SourceKind.pyImport, 'video').toJson(),
+          _entry('usernovel', '用户小说站', SourceKind.pyImport, 'novel').toJson(),
+          _entry('useraudio', '用户听书站', SourceKind.pyImport, 'audio').toJson(),
         ]),
       });
       await SourceRegistry.instance.load();
@@ -250,9 +225,7 @@ void main() {
     // zone_switch_candidates_test）。「空区不弹」守卫只对没有
     // 内置源的类型成立——下面两例改用视频类型（核心阅读站
     // 里没有视频站）验证守卫本身不串区、不误弹。
-    testWidgets('登记表为空＋该类型无内置源：点换源不弹窗、无占位字', (
-      tester,
-    ) async {
+    testWidgets('登记表为空＋该类型无内置源：点换源不弹窗、无占位字', (tester) async {
       await seedRegistry(tester, {});
       final context = await pumpHost(tester);
 
@@ -272,17 +245,10 @@ void main() {
       expect(find.text('没有其他可换源的导入站'), findsNothing);
     });
 
-    testWidgets('只有别区的源：无内置源的类型换源照样不弹（不许串区）', (
-      tester,
-    ) async {
+    testWidgets('只有别区的源：无内置源的类型换源照样不弹（不许串区）', (tester) async {
       await seedRegistry(tester, {
         'juhe_custom_sources': jsonEncode([
-          _entry(
-            'onlyaudio',
-            '只有听书源',
-            SourceKind.pyImport,
-            'audio',
-          ).toJson(),
+          _entry('onlyaudio', '只有听书源', SourceKind.pyImport, 'audio').toJson(),
         ]),
       });
       final context = await pumpHost(tester);

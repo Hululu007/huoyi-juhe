@@ -36,7 +36,10 @@ extension SiteGridZoneLabel on SiteGridZone {
 /// 列表分类」）：影视区的内置区按内容形态分类——非成人视频归
 /// 「影视」，成人影视按来源形态二级拆 Python / Jar / 书源 / 其他
 /// （分类规则由调用方组表时算好，
-/// 弹窗内不猜）。新组只在调用方给了条目时才出现，不影响老调用点。
+/// 弹窗内不猜）。novel 起的六组是阅读三区（小说 / 漫画 / 听书）
+/// 首页选站弹窗的分组（2026-12-02 补齐）：每区普通 / 成人两组，
+/// 成人判定由组表方算好（见 reading_zone_sites.dart）。
+/// 新组只在调用方给了条目时才出现，不影响老调用点。
 enum SiteGridGroup {
   shortDrama,
   video,
@@ -46,6 +49,12 @@ enum SiteGridGroup {
   adultFilmJar,
   adultFilmBook,
   adultFilmOther,
+  novel,
+  adultNovel,
+  comic,
+  adultComic,
+  audio,
+  adultAudio,
 }
 
 extension SiteGridGroupLabel on SiteGridGroup {
@@ -58,17 +67,22 @@ extension SiteGridGroupLabel on SiteGridGroup {
     SiteGridGroup.adultFilmJar => '成人影视 · Jar 站',
     SiteGridGroup.adultFilmBook => '成人影视 · 书源站',
     SiteGridGroup.adultFilmOther => '成人影视 · 其他',
+    SiteGridGroup.novel => '小说',
+    SiteGridGroup.adultNovel => '成人小说',
+    SiteGridGroup.comic => '漫画',
+    SiteGridGroup.adultComic => '成人漫画',
+    SiteGridGroup.audio => '听书',
+    SiteGridGroup.adultAudio => '成人听书',
   };
 }
 
 /// 切换站点弹窗的一行：站 id、显示名、所在区、区内分组。
-typedef SiteGridEntry =
-    ({
-      String id,
-      String name,
-      SiteGridZone zone,
-      SiteGridGroup group,
-    });
+typedef SiteGridEntry = ({
+  String id,
+  String name,
+  SiteGridZone zone,
+  SiteGridGroup group,
+});
 
 /// 当前站回落（纯函数，可单测）：当前站还在可见表里就留着；不在了
 /// （弹窗里删/藏了当前站）就回落到可见表首站；表空了回 null，调用方
@@ -387,9 +401,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             onPressed: () => Navigator.pop(confirmContext, true),
             child: Text(
               isImport ? '删除' : '隐藏',
-              style: TextStyle(
-                color: isImport ? Colors.redAccent : moyiCyan,
-              ),
+              style: TextStyle(color: isImport ? Colors.redAccent : moyiCyan),
             ),
           ),
         ],
@@ -416,9 +428,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final zoneEntries = _zoneEntries(_zoneIndex);
     final filtered = searching
         ? zoneEntries
-              .where(
-                (entry) => entry.name.toLowerCase().contains(_query),
-              )
+              .where((entry) => entry.name.toLowerCase().contains(_query))
               .toList()
         : zoneEntries;
     // 区内分组：短剧 → 视频 → 午夜固定顺序；搜索时不显示组标题。
@@ -482,17 +492,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 decoration: InputDecoration(
                   hintText: '搜索站点名称',
                   hintStyle: const TextStyle(color: moyiMutedOnDark),
-                  prefixIcon: const Icon(
-                    Icons.search,
-                    color: moyiMutedOnDark,
-                  ),
+                  prefixIcon: const Icon(Icons.search, color: moyiMutedOnDark),
                   suffixIcon: _query.isEmpty
                       ? null
                       : IconButton(
-                          icon: const Icon(
-                            Icons.clear,
-                            color: moyiMutedOnDark,
-                          ),
+                          icon: const Icon(Icons.clear, color: moyiMutedOnDark),
                           onPressed: () {
                             _searchController.clear();
                             setState(() => _query = '');
@@ -539,11 +543,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                     // builder）。前翻（_flipDirection=1）新区从右侧滑入，
                     // 后翻从左侧滑入；时长 280ms 不变。不要 3D 旋转。
                     transitionBuilder: (child, animation) => SlideTransition(
-                      position:
-                          Tween<Offset>(
-                            begin: Offset(_flipDirection.toDouble(), 0),
-                            end: Offset.zero,
-                          ).animate(animation),
+                      position: Tween<Offset>(
+                        begin: Offset(_flipDirection.toDouble(), 0),
+                        end: Offset.zero,
+                      ).animate(animation),
                       child: child,
                     ),
                     child: KeyedSubtree(
@@ -742,8 +745,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 mainAxisExtent: extent,
               ),
               itemCount: entries.length,
-              itemBuilder: (ctx, index) =>
-                  _tile(entries[index], selectedColor),
+              itemBuilder: (ctx, index) => _tile(entries[index], selectedColor),
             );
           },
         ),

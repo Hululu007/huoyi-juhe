@@ -33,6 +33,8 @@ class DramaSiteGrid extends StatefulWidget {
     this.browseCategory,
     this.dbSink,
     this.columns = 3,
+    this.readingCore = false,
+    this.cardKind,
   });
 
   final String siteId;
@@ -60,6 +62,17 @@ class DramaSiteGrid extends StatefulWidget {
 
   /// 存库目标；为空时不存，避免测试与未传库的页面触到真实 Hive。
   final M3uExportDbSink? dbSink;
+
+  /// 核心阅读站（小说 / 漫画 / 听书）单源网格：点卡走
+  /// [openDramaSiteItem] 时把核心阅读标记透传下去，客户端走
+  /// 阅读工厂（hongguo 这类与视频站撞 id 的站，登记表解析会
+  /// 抢先拿到视频客户端）。影视 / 短剧网格不传、行为不变。
+  final bool readingCore;
+
+  /// 卡片 kind 覆盖：阅读站按视频口径只能算出 'film'，卡片会
+  /// 挂错「影视」角标；阅读区网格按区传 'book' / 'manga' /
+  /// 'audio'。为空时沿用站名判据（影视 / 短剧行为不变）。
+  final String? cardKind;
 
   @override
   State<DramaSiteGrid> createState() => _DramaSiteGridState();
@@ -93,6 +106,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 'film'（下标「影视」）。站名先问登记表（jar/py 内置站），再问
   /// 短剧站表；两边都没有时按影视站算，不拿首站名字冒充。
   String get _cardKind {
+    final override = widget.cardKind;
+    if (override != null) return override;
     final id = widget.siteId;
     final name =
         SourceRegistry.instance.customById(id)?.name ??
@@ -274,8 +289,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       // 门拒绝（未登记/已停用/代码文件没落盘/jar 配置不全
       // 等）直接显示在失败卡上，并写进 MYTV/db/site_open_
       // debug.log，用户截图或回传日志即可定点。
-      final reason = await SourceRegistry.instance
-          .clientUnavailableReasonZh(widget.siteId);
+      final reason = await SourceRegistry.instance.clientUnavailableReasonZh(
+        widget.siteId,
+      );
       unawaited(
         SiteOpenDebugLog.record(
           siteId: widget.siteId,
@@ -469,7 +485,12 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                   kind: _cardKind,
                 ),
                 coverWidth: cardWidth,
-                onTap: () => openDramaSiteItem(context, widget.siteId, item),
+                onTap: () => openDramaSiteItem(
+                  context,
+                  widget.siteId,
+                  item,
+                  readingCore: widget.readingCore,
+                ),
               );
             }, childCount: _items.length),
           ),
