@@ -723,6 +723,9 @@ class LocalMediaProxy {
   }
 
   /// 打包载荷的直取：带 Referer（图床没它就 406）与图片 Accept 头取回。
+  /// 带 Range 的请求改流式直通（见 [_streamProxiedFetch]）：以前整
+  /// 包拉回再本地切片，上游不认 Range 时大文件同样整包进内存；
+  /// 无 Range 的图片小体量保留整包老路。
   Future<void> _serveProxiedFetch(
     HttpRequest request,
     String target,
@@ -735,6 +738,11 @@ class LocalMediaProxy {
         ..statusCode = HttpStatus.badRequest
         ..write('bad target');
       await response.close();
+      return;
+    }
+    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+    if (rangeHeader != null) {
+      await _streamProxiedFetch(request, target, uri, headers, rangeHeader);
       return;
     }
     try {
@@ -753,30 +761,66 @@ class LocalMediaProxy {
         await response.close();
         return;
       }
-      // bodyBytes 是 Uint8List，Range 切片回的是 List<int>：显式声明
-      // List<int>，否则切片赋值报类型错。
-      List<int> body = upstream.bodyBytes;
-      var status = HttpStatus.ok;
-      final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-      if (rangeHeader != null) {
-        final sliced = _sliceRange(body, rangeHeader);
-        if (sliced != null) {
-          body = sliced.body;
-          status = HttpStatus.partialContent;
-          response.headers.set(
-            HttpHeaders.contentRangeHeader,
-            sliced.contentRange,
-          );
-          response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-        }
-      }
-      response.statusCode = status;
+      response.statusCode = HttpStatus.ok;
       response.headers.set(
         HttpHeaders.contentTypeHeader,
         _sniffMime(target, upstream.headers['content-type']),
       );
-      response.headers.contentLength = body.length;
-      response.add(body);
+      response.headers.contentLength = upstream.bodyBytes.length;
+      response.add(upstream.bodyBytes);
+      await response.close();
+    } catch (_) {
+      try {
+        response
+          ..statusCode = HttpStatus.badGateway
+          ..write('proxy error');
+        await response.close();
+      } catch (_) {}
+    }
+  }
+
+  /// 打包载荷直取的 Range 形态：把 Range 原样转发上游，状态码与
+  /// content-range/accept-ranges/content-length 透传，正文流式
+  /// 直通不整包进内存。上游不认 Range 回 200 时同样流式全量下发，
+  /// 由播放器按无 Range 响应处理，不再本地整包切片。
+  Future<void> _streamProxiedFetch(
+    HttpRequest request,
+    String target,
+    Uri uri,
+    Map<String, String> headers,
+    String rangeHeader,
+  ) async {
+    final response = request.response;
+    try {
+      final upstreamRequest = http.Request('GET', uri);
+      upstreamRequest.headers.addAll({
+        ...headers,
+        HttpHeaders.acceptHeader:
+            'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        HttpHeaders.rangeHeader: rangeHeader,
+      });
+      final streamed = await _client
+          .send(upstreamRequest)
+          .timeout(const Duration(seconds: 30));
+      response.statusCode = streamed.statusCode;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        _sniffMime(target, streamed.headers['content-type']),
+      );
+      final contentRange = streamed.headers['content-range'];
+      if (contentRange != null) {
+        response.headers.set(HttpHeaders.contentRangeHeader, contentRange);
+      }
+      final acceptRanges = streamed.headers['accept-ranges'];
+      if (acceptRanges != null) {
+        response.headers.set(HttpHeaders.acceptRangesHeader, acceptRanges);
+      }
+      final declaredLength =
+          int.tryParse(streamed.headers['content-length'] ?? '');
+      if (declaredLength != null) {
+        response.headers.contentLength = declaredLength;
+      }
+      await response.addStream(streamed.stream);
       await response.close();
     } catch (_) {
       try {
