@@ -41,6 +41,7 @@ class PanMediaWallEntry {
     required this.itemId,
     required this.identityKey,
     required this.categoryId,
+    this.siteCategory = '',
     required this.title,
     required this.cover,
     required this.backdrop,
@@ -63,6 +64,12 @@ class PanMediaWallEntry {
 
   /// 归档分类 id（panClassify 口径）；负记录为 unidentified。
   final String categoryId;
+
+  /// 源站分类名（meta.genres 首项逐字；源站给了才有）。
+  /// 墙面分组以它为准：有源站分类的记录按源站名成组，
+  /// 没有的才按本地 categoryId 分组（2026-12-02 分类口
+  /// 径批）。源站分组的组 id 形如 `site:<名>`。
+  final String siteCategory;
 
   /// 卡面标题：刮到的真标题优先，没刮到/没标题回落识别
   /// 钥匙里的番号/cid/片名键（原文件名不在缓存里，这是
@@ -505,8 +512,10 @@ List<PanMediaWallGroup> buildPanWallYearGroups(
 /// - 其余记录按 identityKey 去重（同作品多文件只留落缓
 ///   存最新的一条，播放/强刮走那条），钥匙为空按条目键
 ///   各自成条；
-/// - 正记录按 panClassify 分组（组序照 12 类定稿序），
-///   判未识别的正记录落「其他」组；负记录进未识别组；
+/// - 正记录分组：有源站分类（meta.genres 首项）按源站
+///   名成组（在后、按条数降序），没有的按 panClassify
+///   本地分类分组（组序照 12 类定稿序）；判未识别且无
+///   源站分类的正记录落「其他」组；负记录进未识别组；
 /// - hero／最近更新按 atMs 倒序；组内同一口径倒序。
 PanMediaWallData buildPanMediaWall({
   required Map<String, PanScrapeCacheRecord> records,
@@ -531,6 +540,7 @@ PanMediaWallData buildPanMediaWall({
       itemId: itemId,
       identityKey: record.identityKey,
       categoryId: categoryId,
+      siteCategory: panSiteCategoryOf(meta),
       title: meta != null && meta.title.isNotEmpty
           ? meta.title
           : panWallFallbackTitle(record.identityKey),
@@ -618,12 +628,18 @@ PanMediaWallData buildPanMediaWall({
   ].take(heroLimit).toList();
   final recent = positives.take(recentLimit).toList();
 
+  // 分组（2026-12-02 分类口径批）：源站给了分类的记录
+  // 按源站分类名成组（本地分型组在前、走定稿序；源站
+  // 组在后、按条数降序、同数按名序，稳定不漂）；没给
+  // 的才按本地分类 id 成组。已落盘旧记录不迁移：meta
+  // 里有 genres 的即刻按源站名成组，没有的仍按分型。
   final groups = <PanMediaWallGroup>[];
   for (final category in panScrapeCategories) {
     if (category.id == 'unidentified') continue;
     final entries = [
       for (final entry in positives)
-        if (entry.categoryId == category.id) entry,
+        if (entry.siteCategory.isEmpty && entry.categoryId == category.id)
+          entry,
     ];
     if (entries.isNotEmpty) {
       groups.add(
@@ -637,7 +653,9 @@ PanMediaWallData buildPanMediaWall({
   }
   final others = [
     for (final entry in positives)
-      if (entry.categoryId == panMediaWallOtherGroupId) entry,
+      if (entry.siteCategory.isEmpty &&
+          entry.categoryId == panMediaWallOtherGroupId)
+        entry,
   ];
   if (others.isNotEmpty) {
     groups.add(
@@ -645,6 +663,30 @@ PanMediaWallData buildPanMediaWall({
         id: panMediaWallOtherGroupId,
         label: panMediaWallOtherGroupLabel,
         entries: others,
+      ),
+    );
+  }
+  final siteNames = <String>{
+    for (final entry in positives)
+      if (entry.siteCategory.isNotEmpty) entry.siteCategory,
+  }.toList();
+  final siteEntries = {
+    for (final name in siteNames)
+      name: [
+        for (final entry in positives)
+          if (entry.siteCategory == name) entry,
+      ],
+  };
+  siteNames.sort((a, b) {
+    final byCount = siteEntries[b]!.length.compareTo(siteEntries[a]!.length);
+    return byCount != 0 ? byCount : a.compareTo(b);
+  });
+  for (final name in siteNames) {
+    groups.add(
+      PanMediaWallGroup(
+        id: 'site:$name',
+        label: name,
+        entries: siteEntries[name]!,
       ),
     );
   }
@@ -664,11 +706,17 @@ PanMediaWallData buildPanMediaWall({
   );
 }
 
-/// 墙内分类名（「其他」组走本组文案，其余走 12 类定稿名）。
-String panWallCategoryLabel(String categoryId) =>
-    categoryId == panMediaWallOtherGroupId
-    ? panMediaWallOtherGroupLabel
-    : panCategoryLabel(categoryId);
+/// 墙内分类名（「其他」组走本组文案，源站组 `site:<名>`
+/// 逐字回名，其余走 12 类定稿名）。
+String panWallCategoryLabel(String categoryId) {
+  if (categoryId == panMediaWallOtherGroupId) {
+    return panMediaWallOtherGroupLabel;
+  }
+  if (categoryId.startsWith('site:')) {
+    return categoryId.substring('site:'.length);
+  }
+  return panCategoryLabel(categoryId);
+}
 
 /// 卡下副题（与文件夹视图同一口径：年份 · 首位女优 · 评分）。
 String? panWallSubtitle(PanMediaWallEntry entry) {

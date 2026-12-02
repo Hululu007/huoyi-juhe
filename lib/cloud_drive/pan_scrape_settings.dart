@@ -410,6 +410,25 @@ abstract final class PanScrapeDefaults {
       'releaseDate': ['dmm', 'javdb', 'local', 'javbus', 'javlibrary'],
       'series': ['dmm', 'javdb', 'local'],
       'maker': ['dmm', 'javdb', 'local'],
+      // 源站分类：整组取一个站（不跨站混搭词表）——接口
+      // 站（JavDB 类别标签/R18 分类）优先，DMM ジャンル
+      // 与本地库分类名次之，网页类别栏再后，TMDB 殿后。
+      // TMDB 仍列在表尾是为让合并结果的 fieldSources 如
+      // 实记下 genres 出处——判定层 panSiteCategoryOf 靠
+      // 这个记账跳过 TMDB 本站的 genres（用户 08:01 更
+      // 正：TMDB 不作分类来源），不许把 TMDB 从此表删掉
+      // 后让出处记账落空（2026-12-02 分类口径批新增）。
+      'genres': [
+        'javdb',
+        'r18dev',
+        'dmm',
+        'local',
+        'javbus',
+        'javlibrary',
+        'avsox',
+        'tmdb',
+        'thejavdb',
+      ],
     },
     siteRate: {
       'local': (minInterval: Duration.zero, maxRetries: 0),

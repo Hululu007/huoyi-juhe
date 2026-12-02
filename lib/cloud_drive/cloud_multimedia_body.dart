@@ -620,6 +620,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         meta: cached.meta,
         complete: cached.meta!.isComplete,
         categoryId: panClassify(identity, cached.meta),
+        siteCategory: panSiteCategoryOf(cached.meta),
         fromCache: true,
         visitedSites: const [],
       );
@@ -1133,10 +1134,24 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
               _scrapeSettings.enabledCategories.contains(category.id))
             category,
     ];
+    // 源站分类片（2026-12-02 分类口径批）：当前页真出现
+    // 过的源站分类名逐字成片（site:<名>，与墙面源站组同
+    // 口径）。源站分类是开放词表，不受预置启用集约束
+    // ——启用集只管真实移动，不管记录分类的展示与筛选。
+    final siteChips = [
+      if (_scrapeSettings.archiveViewEnabled)
+        ...{
+          for (final entry in _entries)
+            if (panSiteCategoryOf(_scrapeMeta[entry.key]).isNotEmpty)
+              panSiteCategoryOf(_scrapeMeta[entry.key]),
+        }.toList()..sort(),
+    ];
     final hasAdEntries = _entries.any(
       (e) => _virtualDisposedKeys.contains(e.key),
     );
-    if (chips.isEmpty && !hasAdEntries) return const SizedBox.shrink();
+    if (chips.isEmpty && siteChips.isEmpty && !hasAdEntries) {
+      return const SizedBox.shrink();
+    }
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
@@ -1155,6 +1170,16 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
               label: Text(category.label),
               selected: _categoryFilter == category.id,
               onSelected: (_) => setState(() => _categoryFilter = category.id),
+            ),
+            const SizedBox(width: 8),
+          ],
+          for (final name in siteChips) ...[
+            ChoiceChip(
+              key: ValueKey('pan-multimedia-category-site-$name'),
+              label: Text(name),
+              selected: _categoryFilter == 'site:$name',
+              onSelected: (_) =>
+                  setState(() => _categoryFilter = 'site:$name'),
             ),
             const SizedBox(width: 8),
           ],
@@ -1298,8 +1323,11 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         : [
             for (final entry in _entries)
               if (!_virtualDisposedKeys.contains(entry.key) &&
-                  (_scrapeCategory[entry.key] ?? 'unidentified') ==
-                      _categoryFilter)
+                  (_categoryFilter.startsWith('site:')
+                      ? panSiteCategoryOf(_scrapeMeta[entry.key]) ==
+                            _categoryFilter.substring('site:'.length)
+                      : (_scrapeCategory[entry.key] ?? 'unidentified') ==
+                            _categoryFilter))
                 entry,
           ];
     if (visible.isEmpty) {
@@ -1398,9 +1426,11 @@ class _FakeTmdbAdapter extends PanScrapeAdapter {
       cover: meta.backdropUrl(_config),
       poster: meta.posterUrl(_config),
       overview: meta.overview,
+      genres: meta.genres,
       rating: meta.voteAverage?.toString() ?? '',
       releaseDate: meta.year,
       tmdbId: meta.tmdbId,
+      mediaType: meta.mediaType,
       sourceSite: 'tmdb',
     );
   }

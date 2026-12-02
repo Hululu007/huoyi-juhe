@@ -210,7 +210,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
       PanScrapeKind.cid,
       PanScrapeKind.domestic,
     },
-    fields: {..._javFields, 'overview'},
+    fields: {..._javFields, 'overview', 'genres'},
     method: 'local',
     note: '零网络第一顺位：已导入的女优库（51 万部）按番号直查',
   ),
@@ -223,7 +223,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
       PanScrapeKind.fc2,
       PanScrapeKind.domestic,
     },
-    fields: {..._javFields, 'rating'},
+    fields: {..._javFields, 'rating', 'genres'},
     method: 'api',
     fromMdcx: true,
     note:
@@ -234,7 +234,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
     id: 'dmm',
     name: 'DMM / FANZA',
     kinds: {PanScrapeKind.coded, PanScrapeKind.cid},
-    fields: {..._javFields, 'overview', 'rating'},
+    fields: {..._javFields, 'overview', 'rating', 'genres'},
     method: 'web',
     fromMdcx: true,
     note:
@@ -245,7 +245,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
     id: 'r18dev',
     name: 'R18.dev 接口',
     kinds: {PanScrapeKind.coded, PanScrapeKind.cid},
-    fields: {..._javFields, 'overview'},
+    fields: {..._javFields, 'overview', 'genres'},
     method: 'api',
     note: 'DMM 系 JSON API 化镜像（MDCx 免 CF 通道之一），无令牌',
   ),
@@ -261,7 +261,15 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
     id: 'tmdb',
     name: 'TMDB',
     kinds: {PanScrapeKind.film, PanScrapeKind.domestic},
-    fields: {'title', 'cover', 'poster', 'overview', 'rating', 'releaseDate'},
+    fields: {
+      'title',
+      'cover',
+      'poster',
+      'overview',
+      'rating',
+      'releaseDate',
+      'genres',
+    },
     method: 'api',
     note: '普通影视主查，语言 zh-CN',
   ),
@@ -294,7 +302,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
     id: 'javbus',
     name: 'JavBus',
     kinds: {PanScrapeKind.coded, PanScrapeKind.uncensored},
-    fields: _javFields,
+    fields: {..._javFields, 'genres'},
     method: 'web',
     fromMdcx: true,
     mirrors: ['busdmm.shop'],
@@ -304,7 +312,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
     id: 'javlibrary',
     name: 'JavLibrary',
     kinds: {PanScrapeKind.coded},
-    fields: _javFields,
+    fields: {..._javFields, 'genres'},
     method: 'web',
     fromMdcx: true,
     note: '老牌综合库常作回退；常遇 Cloudflare（调查 §1.1）',
@@ -519,7 +527,7 @@ final Map<String, PanScrapeSiteSpec> panScrapeSiteSpecs = {
     id: 'avsox',
     name: 'AVSOX',
     kinds: {PanScrapeKind.uncensored},
-    fields: _javFields,
+    fields: {..._javFields, 'genres'},
     method: 'web',
     fromMdcx: true,
     mirrors: ['avsox.click'],
@@ -652,6 +660,42 @@ List<String> panHtmlAll(String html, String pattern) {
     for (final m in RegExp(pattern, caseSensitive: false).allMatches(html))
       if ((m.group(1) ?? '').trim().isNotEmpty) _decodeEntities(m.group(1)!),
   ];
+}
+
+/// 源站分类名清洗（2026-12-02 分类口径批）：去空白、单
+/// 条过长（>20 字，多半是整行误抓）丢弃、去重、封顶 12。
+/// 只清洗形态，绝不改写词面——源站给什么词就是什么词。
+List<String> panCleanSiteGenres(Iterable<String> raw) {
+  final out = <String>[];
+  for (final item in raw) {
+    final name = item.trim();
+    if (name.isEmpty || name.length > 20) continue;
+    if (out.contains(name)) continue;
+    out.add(name);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+/// 详情页「类别栏」锚点提取（网页型适配器共用）：找带
+/// [labels] 之一的栏位行（形如 `<span class="header">
+/// 類別:</span>` 或 `<p>类别：…</p>`），取该行内全部链接
+/// 文本作分类名；栏位行以 `</p>`/`</tr>`/下一个 header
+/// 栏位为界，防串到下一栏。取不到回空表，不猜。
+List<String> panGenreRowAnchors(String html, List<String> labels) {
+  for (final label in labels) {
+    final at = html.indexOf(label);
+    if (at < 0) continue;
+    var end = html.length;
+    for (final stop in ['</p>', '</tr>', 'class="header"', '<dt']) {
+      final idx = html.indexOf(stop, at + label.length);
+      if (idx >= 0 && idx < end) end = idx;
+    }
+    final row = html.substring(at, end);
+    final names = panHtmlAll(row, r'<a[^>]*>([^<]+)</a>');
+    if (names.isNotEmpty) return panCleanSiteGenres(names);
+  }
+  return const [];
 }
 
 String _decodeEntities(String text) {

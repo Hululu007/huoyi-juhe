@@ -210,6 +210,7 @@ class TmdbMetadata {
     this.episodes = const [],
     this.cast = const [],
     this.backdropPaths = const [],
+    this.genres = const [],
   });
 
   final int tmdbId;
@@ -226,6 +227,13 @@ class TmdbMetadata {
   final List<TmdbEpisode> episodes;
   final List<TmdbCastMember> cast;
   final List<String> backdropPaths;
+
+  /// 源站分类/题材名（详情回包 genres[].name 原样；搜索
+  /// 回包只有 genre_ids 数字编号、无名可带，保持空）。
+  /// 刮削记录分类以源站为准的料源（2026-12-02 分类口径
+  /// 批，此前模型层根本没有这个字段、详情回包的 genres
+  /// 被整组丢弃）。
+  final List<String> genres;
 
   bool get isTv => mediaType == 'tv';
   bool get isMovie => mediaType == 'movie';
@@ -265,6 +273,11 @@ class TmdbMetadata {
     final images = json['images'] as Map<String, dynamic>? ?? const {};
     final backdrops = images['backdrops'] as List? ?? const [];
     final seasons = json['seasons'] as List? ?? const [];
+    final detailGenres = [
+      for (final row in json['genres'] as List? ?? const [])
+        if (row is Map && _string(row['name']).isNotEmpty)
+          _string(row['name']),
+    ];
     return TmdbMetadata(
       tmdbId: tmdbId,
       mediaType: mediaType,
@@ -293,6 +306,8 @@ class TmdbMetadata {
           if (row is Map && _string(row['file_path']).isNotEmpty)
             _string(row['file_path']),
       ],
+      // 详情没给 genres 时保留已有（不清空）。
+      genres: detailGenres.isNotEmpty ? detailGenres : genres,
     );
   }
 
@@ -311,6 +326,7 @@ class TmdbMetadata {
     episodes: value,
     cast: cast,
     backdropPaths: backdropPaths,
+    genres: genres,
   );
 
   Map<String, dynamic> toJson() => {
@@ -328,6 +344,7 @@ class TmdbMetadata {
     'episodes': [for (final e in episodes) e.toJson()],
     'cast': [for (final c in cast) c.toJson()],
     'backdropPaths': backdropPaths,
+    'genres': genres,
   };
 
   factory TmdbMetadata.fromJson(Map<String, dynamic> json) => TmdbMetadata(
@@ -354,6 +371,9 @@ class TmdbMetadata {
       for (final row in json['backdropPaths'] as List? ?? const [])
         _string(row),
     ].where((path) => path.isNotEmpty).toList(),
+    genres: [
+      for (final row in json['genres'] as List? ?? const []) _string(row),
+    ].where((name) => name.isNotEmpty).toList(),
   );
 }
 

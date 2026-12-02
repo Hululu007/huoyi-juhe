@@ -52,6 +52,37 @@ String panCategoryLabel(String id) {
   return id;
 }
 
+/// 源站分类（2026-12-02 分类口径批，与火蚁侧定版一
+/// 致）：记录的分类以元数据来源站给的分类为准——
+/// [PanScrapedMeta.genres] 首个非空名逐字即源站分类，
+/// 不翻译、不改写成本地词表。源站没给（genres 为空）
+/// 回 ''，此时才由 [panClassify] 的本地推断补缺（本地
+/// 推断只补缺、不覆盖、不改写）。归档/真实移动仍走本
+/// 地分类 id＋启用集（启用集只管真实移动，见
+/// [panArchivePlanFor]），源站分类管的是记录分类的展
+/// 示与墙面分组。
+///
+/// **TMDB 例外（用户 2026-12-02 08:01 亲口更正）**：
+/// TMDB 不作分类来源——它只供标题/年份/简介/评分/海
+/// 报，其 genres 不进分类判定。收口就在本函数一处：
+/// 合并 genres 若出自 TMDB 本站（fieldSources 记
+/// 'tmdb' 且 tmdbId>0 的真 TMDB 命中），整组不算源站
+/// 分类、回 '' 走本地补缺，任何消费路径（Outcome／
+/// 墙面分组／多媒体页筛选）都经本函数、不许漏。无
+/// key 档的 TVMaze 兜底经同一 'tmdb' 适配器进来，但
+/// tmdbId==0、genres 是 TVMaze 自家分类，仍按源站口
+/// 径算（更正令点名 TVMaze 仍作数）。
+String panSiteCategoryOf(PanScrapedMeta? meta) {
+  if (meta == null) return '';
+  final genreSite = meta.fieldSources['genres'] ?? meta.sourceSite;
+  if (genreSite == 'tmdb' && meta.tmdbId > 0) return '';
+  for (final name in meta.genres) {
+    final trimmed = name.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+  }
+  return '';
+}
+
 /// 影视型细分关键词（文件名/标题特征判动漫/纪录片/综艺，
 /// 与 MoviePilot 的类型词思路一致）。
 final _animeWords = RegExp(r'动漫|动画|anime|番剧|剧场版', caseSensitive: false);

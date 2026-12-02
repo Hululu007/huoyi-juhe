@@ -36,6 +36,7 @@ class PanScrapeOutcome {
     required this.fromCache,
     required this.visitedSites,
     this.chainErrored = false,
+    this.siteCategory = '',
   });
 
   final PanScrapeIdentity identity;
@@ -48,6 +49,11 @@ class PanScrapeOutcome {
 
   /// 归档分类 id（pan_scrape_archive 定稿名单）。
   final String categoryId;
+
+  /// 源站分类名（meta.genres 首项逐字，源站给才有；
+  /// 记录分类展示/墙面分组以它为准，空＝源站没给、由
+  /// categoryId 的本地推断补缺，2026-12-02 分类口径批）。
+  final String siteCategory;
 
   final bool fromCache;
 
@@ -191,6 +197,7 @@ class PanScrapeService {
           code: merged.code,
           tmdbId: merged.tmdbId,
           mediaType: merged.mediaType,
+          genres: merged.genres,
           sourceSite: merged.sourceSite,
           fieldSources: merged.fieldSources,
         );
@@ -228,6 +235,7 @@ class PanScrapeService {
       meta: meta,
       complete: meta != null && _isComplete(meta),
       categoryId: panClassify(identity, meta),
+      siteCategory: panSiteCategoryOf(meta),
       fromCache: fromCache,
       visitedSites: visited,
       chainErrored: chainErrored,

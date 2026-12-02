@@ -303,6 +303,7 @@ PanScrapedMeta _metaWithReleaseDate(PanScrapedMeta meta, String releaseDate) {
     code: meta.code,
     tmdbId: meta.tmdbId,
     mediaType: meta.mediaType,
+    genres: meta.genres,
     sourceSite: meta.sourceSite,
     fieldSources: meta.fieldSources,
   );
