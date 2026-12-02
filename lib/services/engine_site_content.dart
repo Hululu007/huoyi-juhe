@@ -65,6 +65,10 @@ DramaSiteCatalogPage parseTvboxCatalog(Map<String, dynamic> json) {
 /// 短键（actor/category/tags/year/area/remarks 等），不归一则分类标签、
 /// 演员恒空、推荐同分类匹配失效。这里只改名不造值：原 vod_ 键保留，
 /// 已有短键优先不覆盖；vod_class 与 vod_tag 同映射 tags，先到者占位。
+/// 例外：vod_tag 的值恰为 folder 时是目录项的结构标记（见
+/// parseTvboxItems），不是展示标签，不许归一进 tags——否则误入
+/// 详情页的文件夹条目会挂出一个「folder」签（2026-12-02 真机
+/// 截图实证）；真实标签值（剧情/动作等）照常映射。
 Map<String, String> normalizeTvboxDetailExtra(Map<String, String> extra) {
   const aliases = <String, String>{
     'vod_actor': 'actor',
@@ -84,6 +88,7 @@ Map<String, String> normalizeTvboxDetailExtra(Map<String, String> extra) {
   for (final entry in extra.entries) {
     final shortKey = aliases[entry.key];
     if (shortKey == null || entry.value.isEmpty) continue;
+    if (entry.key == 'vod_tag' && entry.value.trim() == 'folder') continue;
     result.putIfAbsent(shortKey, () => entry.value);
   }
   return result;
@@ -115,9 +120,7 @@ DramaSiteDetail parseTvboxDetail(Map<String, dynamic> json) {
       episodes.add(
         DramaSiteEpisode(
           videoId: '$flag\u0001$playId',
-          title: groups.length > 1 && flag.isNotEmpty
-              ? '$flag-$name'
-              : name,
+          title: groups.length > 1 && flag.isNotEmpty ? '$flag-$name' : name,
           seriesId: vodId,
         ),
       );
@@ -213,11 +216,11 @@ List<({String name, String url})> playUrlCandidates(Object? raw) {
   if (strings.isEmpty) return const [];
   bool looksLikeUrl(String text) => text.contains('://');
   final urlsOnly = strings.every(looksLikeUrl);
-  final paired = strings.length >= 2 &&
+  final paired =
+      strings.length >= 2 &&
       strings.length.isEven &&
-      <int>[for (var i = 1; i < strings.length; i += 2) i].every(
-        (i) => looksLikeUrl(strings[i]),
-      );
+      <int>[for (var i = 1; i < strings.length; i += 2) i]
+          .every((i) => looksLikeUrl(strings[i]));
   if (urlsOnly) {
     return <({String name, String url})>[
       for (var i = 0; i < strings.length; i++)
@@ -330,10 +333,7 @@ class PySiteContentClient extends DramaSiteContentClient
 
   @override
   Future<LocalProxyResponse?> localProxy(Uri uri) async {
-    final json = await _call({
-      'action': 'proxy',
-      'param': uri.queryParameters,
-    });
+    final json = await _call({'action': 'proxy', 'param': uri.queryParameters});
     return parseLocalProxyResponse(json);
   }
 }
@@ -437,10 +437,7 @@ class JarSiteContentClient extends DramaSiteContentClient
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
     if (categoryId == 'all') {
       final json = await JarBridge.callJson(spec, 'homeVideoContent');
-      return DramaSiteCatalogPage(
-        items: parseTvboxItems(json),
-        hasMore: false,
-      );
+      return DramaSiteCatalogPage(items: parseTvboxItems(json), hasMore: false);
     }
     final json = await JarBridge.callJson(spec, 'categoryContent', {
       'tid': categoryId,

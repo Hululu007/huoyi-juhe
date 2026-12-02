@@ -140,6 +140,9 @@ class SiteFolderPage extends StatelessWidget {
                   gridWidth: constraints.maxWidth,
                   client: client,
                   browseCategory: DramaSiteCategory(folderId, title),
+                  // 呈现对齐演员库女优作品网格（用户 2026-12-02
+                  // 点名）：3:4 封面卡＋一行标题＋强调色副行。
+                  cardStyle: DramaSiteCardStyle.actressWorks,
                 ),
               ],
             );
@@ -171,8 +174,9 @@ class _SiteBrowsePageState extends State<SiteBrowsePage> {
       // 失败原因上屏＋落盘（2026-11-30 真机三报修复批，与
       // DramaSiteGrid 同口径）：显示具体拒绝原因，不再只有
       // 「该站源当前不可用」一句兜底话。
-      final reason = await SourceRegistry.instance
-          .clientUnavailableReasonZh(widget.siteId);
+      final reason = await SourceRegistry.instance.clientUnavailableReasonZh(
+        widget.siteId,
+      );
       unawaited(
         SiteOpenDebugLog.record(
           siteId: widget.siteId,
