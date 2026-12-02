@@ -173,7 +173,10 @@ async fn unrecognized_payload_keeps_legacy_raw_response_compatibility() {
     for mode in ["mode=stream", ""] {
         let (status, body) = request_video(&server, mode).await;
         assert_eq!(status, 500, "{mode}: {body}");
-        assert_eq!(body["error"], "视频取流失败，请稍后重试", "{mode}: {body}");
+        // 三分定性（F3 移植后）：各门都应答、正文里就是没有这一集
+        // 的可播源 → NotFound 的「本集暂无可播放的源」，不再与整链
+        // 失效共用一句「取流失败」。
+        assert_eq!(body["error"], "本集暂无可播放的源", "{mode}: {body}");
         assert!(!body.to_string().contains("other.mp4"), "{mode}: {body}");
     }
 }
@@ -235,6 +238,41 @@ async fn fallback_rejection_requires_a_conclusive_codec_decision() {
         assert_eq!(status, 500, "{mode}: {body}");
         assert_eq!(body["error"], "视频取流失败，请稍后重试", "{mode}: {body}");
     }
+}
+
+/// F3: the model's own list already decides the rejection (every tier
+/// bytevc2) and the model carries a fallback_api, so the chain probes
+/// the fallback. The probe answering 503 decides nothing; its
+/// indecision must not downgrade the decided rejection into the
+/// generic chain-failure message.
+#[tokio::test]
+async fn decided_codec_rejection_survives_an_inconclusive_fallback_probe() {
+    let model = json!({
+        "key_seed": "AAAA",
+        "fallback_api": "https://example.invalid/fallback",
+        "video_list": [{
+            "main_url": REJECTED_URL,
+            "codec_type": "bytevc2",
+            "encrypt_info": {"encrypt": true}
+        }]
+    });
+    let upstream = MockUpstream::start(move |req| {
+        if req.path == "/fallback" {
+            return MockReply::status(503);
+        }
+        MockReply::json(json!({"data": {"video_model": model}}))
+    })
+    .await;
+    let dir = TempDir::new("video-codec-decided-fallback-unknown");
+    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
+    fqapi_core::upstream::reset_playback_route_state_for_tests();
+    for mode in ["mode=stream", ""] {
+        let (status, body) = request_video(&server, mode).await;
+        assert_rejected(status, &body, "decided rejection, inconclusive fallback");
+    }
+    let requests = upstream.requests();
+    assert!(requests.iter().any(|r| r.path == "/fallback"));
+    assert!(requests.iter().all(|r| !r.path.ends_with(".mp4")));
 }
 
 /// F2: every door before tab answers a business rejection body (HTTP
@@ -539,8 +577,10 @@ async fn transcode_declared_fallback_bytevc2_is_preserved() {
 }
 
 /// A failed fallback cannot erase a usable bytevc2-only primary (df57bc3):
-/// without a declaration the request still ends in the retryable fetch
-/// failure, with one the primary's clear URL and its spade key are served.
+/// with a declaration the primary's clear URL and its spade key are
+/// served. Without one, F3 定性后不再被未定局的回退探测降级：模型
+/// 自家列表已定局的编码拒绝就是拒绝（「该视频暂不支持播放」），
+/// 不再冒充整链取流失败。
 #[tokio::test]
 async fn transcode_declared_failed_fallback_keeps_primary_bytevc2() {
     let model = json!({
@@ -562,7 +602,7 @@ async fn transcode_declared_failed_fallback_keeps_primary_bytevc2() {
     let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
     let (status, body) = request_video(&server, "mode=stream").await;
     assert_eq!(status, 500, "{body}");
-    assert_eq!(body["error"], "视频取流失败，请稍后重试", "{body}");
+    assert_eq!(body["error"], "该视频暂不支持播放", "{body}");
     let (status, body) = request_video(&server, "mode=stream&transcode=1").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["video_url"], "https://example.invalid/original.mp4");

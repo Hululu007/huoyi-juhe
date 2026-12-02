@@ -95,6 +95,11 @@ enum VideoSourceResolution {
     Found(String, Vec<u8>),
     CodecRejected,
     NotFound,
+    /// Fallback probing could not decide (deadline spent or a fallback
+    /// fetch failed): the chain itself is suspect, unlike [Self::NotFound]
+    /// where every door answered and the episode simply has no playable
+    /// source. Kept apart so the client can tell 缺源 from 整链失效.
+    Inconclusive,
 }
 
 impl VideoSourceResolution {
@@ -218,8 +223,10 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
         // 这里透传出去，缺字段时为 null（Dart 侧保持旧行为，见 player_page）。
         let vertical = episode_vertical_value(&parsed.root, Some(&video_id));
 
-        if matches!(resolved, VideoSourceResolution::NotFound)
-            && legacy_raw_response_has_playable_url(&parsed)
+        if matches!(
+            resolved,
+            VideoSourceResolution::NotFound | VideoSourceResolution::Inconclusive
+        ) && legacy_raw_response_has_playable_url(&parsed)
         {
             log::info!(
                 "stream trace request={source_trace_id} event=final mode={} selected_source=v5 bodies=1 quality_count=0 result=legacy_raw",
@@ -234,6 +241,11 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
                 return Err(ApiError::Internal("该视频暂不支持播放".to_string()));
             }
             VideoSourceResolution::NotFound => {
+                // 各道门都应答了、只是这一集确实没有可播的源（缺源），
+                // 与整链失效分开报，客户端据此给「本集暂无播放源」提示。
+                return Err(ApiError::Internal("本集暂无可播放的源".to_string()));
+            }
+            VideoSourceResolution::Inconclusive => {
                 return Err(ApiError::Internal("视频取流失败，请稍后重试".to_string()));
             }
         };
@@ -912,6 +924,9 @@ fn resolve_video_source_direct(parsed: &ParsedVideoResponse) -> VideoSourceResol
             }
             VideoSourceResolution::CodecRejected => codec_rejected = true,
             VideoSourceResolution::NotFound => {}
+            // 该 model 定不了性：与 NotFound 同口径继续扫其余 model，
+            // 最终定性交给下面的 parsed-URL 匹配与调用方的回退探测。
+            VideoSourceResolution::Inconclusive => {}
         }
     }
     if parsed.models.iter().any(model_needs_fallback) {
@@ -926,6 +941,8 @@ fn resolve_video_source_direct(parsed: &ParsedVideoResponse) -> VideoSourceResol
         VideoSourceResolution::CodecRejected => VideoSourceResolution::CodecRejected,
         VideoSourceResolution::NotFound if codec_rejected => VideoSourceResolution::CodecRejected,
         VideoSourceResolution::NotFound => VideoSourceResolution::NotFound,
+        // 定不了性不是缺源：原样穿透，让调用方按整链未定处理。
+        VideoSourceResolution::Inconclusive => VideoSourceResolution::Inconclusive,
     }
 }
 
@@ -990,6 +1007,9 @@ async fn resolve_video_source_fallback_status(
                     }
                 }
                 VideoSourceResolution::NotFound => conclusive = false,
+                // 回退数据定不了性：与 NotFound 同口径记为未定局，
+                // 函数尾部据此回 Inconclusive。
+                VideoSourceResolution::Inconclusive => conclusive = false,
             },
             Err(_) => conclusive = false,
         }
@@ -1001,6 +1021,9 @@ async fn resolve_video_source_fallback_status(
             }
             VideoSourceResolution::CodecRejected => codec_rejected = true,
             VideoSourceResolution::NotFound => {}
+            // 直解定不了性：不能据此断言缺源，记为未定局，
+            // 函数尾部据此回 Inconclusive。
+            VideoSourceResolution::Inconclusive => conclusive = false,
         }
     }
     if !conclusive {
@@ -1042,7 +1065,18 @@ async fn resolve_video_source_until(
     {
         FallbackResolution::Found(url, key) => VideoSourceResolution::Found(url, key),
         FallbackResolution::CodecRejected => VideoSourceResolution::CodecRejected,
-        FallbackResolution::Inconclusive => VideoSourceResolution::NotFound,
+        FallbackResolution::Inconclusive => {
+            // An undecided fallback probe must not downgrade a rejection
+            // the direct pass already decided: every tier in the model's
+            // own list being bytevc2 is settled by that list, and a failed
+            // or timed-out probe only means "not confirmed again", never
+            // "maybe playable after all" (F3). Found above still wins.
+            if matches!(direct, VideoSourceResolution::CodecRejected) {
+                VideoSourceResolution::CodecRejected
+            } else {
+                VideoSourceResolution::Inconclusive
+            }
+        }
         FallbackResolution::NotFound => {
             if matches!(direct, VideoSourceResolution::CodecRejected) {
                 VideoSourceResolution::CodecRejected
