@@ -72,6 +72,15 @@ android {
 
             // Keep the pinned core byte-for-byte identical to the built .so.
             keepDebugSymbols += "**/libfqapi_core.so"
+
+            // 引擎外置第 1 步：libmpv.so 不再随主体出包，改由独立
+            // 引擎包 com.fanren.engine.mpv 承载（tools/engine_mpv，
+            // 与 media_kit_libs_android_video 同源同钉），运行时跨包
+            // 加载；未装引擎包时 MPV 核回退 EXO（见
+            // lib/services/mpv_engine.dart）。同 jar 里的
+            // libmediakitandroidhelper.so 是 JNI 库、跨包无法注册，
+            // 必须留主体，不在此排除之列。
+            excludes += "**/libmpv.so"
         }
     }
 
