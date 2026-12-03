@@ -743,9 +743,10 @@ class _LivePageState extends State<LivePage> {
   /// 注意：旧弹窗里「导入的频道」那行的副标题（已存频道数 / m3u 地址）
   /// 在公共弹窗里没有位置，随这次对齐去掉，与魔蚁版一致。
   Future<void> _pickSource() async {
-    // 列源前先走装载就绪口：26 个内置直播源靠 BuiltinStations
+    // 列源前先走装载就绪口：manifest 平台直播源靠 BuiltinStations
     // 装载组装进 LiveSources.manifestSources，冷启那程没装上时
-    // 这里补装，不再只剩内置片库＋哔哩哔哩。
+    // 这里补装，不再只剩内置片库＋哔哩哔哩（清单源走插件包，
+    // 组装在 LiveSources.pluginSources）。
     await BuiltinStations.instance.ensureLoaded();
     if (!mounted) return;
     final sources = [

@@ -964,10 +964,15 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                           style: TextStyle(color: moyiBodyOnDark),
                         ),
                         subtitle: Text(
-                          _liveChannelCount == null
-                              ? '${LiveSources.builtin.length} 个直播源：$liveNames'
-                              : '${LiveSources.builtin.length} 个直播源：$liveNames'
-                                    '，其中欲火直播频道表 $_liveChannelCount 条',
+                          (_liveChannelCount == null
+                                  ? '${LiveSources.builtin.length} 个直播源：$liveNames'
+                                  : '${LiveSources.builtin.length} 个直播源：$liveNames'
+                                        '，其中欲火直播频道表 $_liveChannelCount 条') +
+                              // 瘦身步骤 3 起清单类直播源改走插件包：
+                              // 没装任何直播包时在汇总卡上给出去处。
+                              (LiveSources.pluginSources.isEmpty
+                                  ? '。更多直播源在站点列表的插件区，装好直播插件包后会自动出现在这里'
+                                  : ''),
                           style: const TextStyle(color: moyiMutedOnDark),
                         ),
                       ),

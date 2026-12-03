@@ -145,7 +145,10 @@ flutter:
     # 演员库 tab 的界面；宿主与桥见 lib/actress/actress_library_*）。
     - assets/actress_library.html
     - assets/stations/
-    - assets/stations/live/
+    # 内置直播清单（assets/stations/live/*.m3u）已于 2026-12-03
+    # 插件化瘦身步骤 3 摘除：23 个清单源全部改走插件仓在架的
+    # 直播 .exe 包（装后组装进 LiveSources.pluginSources），
+    # manifest 的 liveM3u 行随之摘净（平台行保留）。
     - assets/config/filter.json
     - assets/config/device_pool.example.json
     - assets/filters/

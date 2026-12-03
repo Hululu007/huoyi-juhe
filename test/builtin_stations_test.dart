@@ -12,7 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 新内置站注册骨架验收（2026-11-30 阶段 1）：
 /// manifest 解析、登记行 extra 形态、演员库桥接 id 全量对齐、
-/// internal 行不进影视区组表、直播 manifest 源组装 26 源。
+/// internal 行不进影视区组表、直播 manifest 源组装 3 平台源
+/// （清单源 2026-12-03 瘦身步骤 3 起改走直播插件包）。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -20,11 +21,11 @@ void main() {
   final rows = parseBuiltinManifest(manifestText);
 
   group('manifest 解析', () {
-    test('行数构成：py 82 + jar 29 + liveM3u 23 + livePlatform 3 = 137', () {
-      expect(rows.length, 137);
+    test('行数构成：py 82 + jar 29 + livePlatform 3 = 114（清单行已摘）', () {
+      expect(rows.length, 114);
       expect(rows.where((r) => r.kind == 'pyImport').length, 82);
       expect(rows.where((r) => r.kind == 'jarImport').length, 29);
-      expect(rows.where((r) => r.kind == 'liveM3u').length, 23);
+      expect(rows.where((r) => r.kind == 'liveM3u').length, 0);
       expect(rows.where((r) => r.kind == 'livePlatform').length, 3);
     });
 
@@ -182,7 +183,7 @@ void main() {
       }
     });
 
-    test('ensureLoaded：py/m3u 落盘、直播组装 26 源、登记行 111', () async {
+    test('ensureLoaded：py 落盘、直播组装 3 平台源、登记行 111', () async {
       await BuiltinStations.instance.ensureLoaded();
       expect(BuiltinStations.instance.loadFailed, isFalse);
       expect(BuiltinStations.instance.entries.length, 111);
@@ -196,13 +197,12 @@ void main() {
         await File('${codeFile.path}.sha256').exists(),
         isTrue,
       );
-      expect(LiveSources.manifestSources.length, 26);
-      expect(LiveSources.builtin.length, 28);
-      final userM3u = LiveSources.manifestSources.singleWhere(
-        (s) => s.id == 'user_m3u',
-      );
-      expect(userM3u.protocol, LiveProtocol.list);
-      expect(File(userM3u.endpoint).existsSync(), isTrue);
+      // 瘦身步骤 3 后 manifest 只剩 3 个平台行；清单源走插件包
+      // （LiveSources.pluginSources，见 apk_plugin_data_live 测试）。
+      expect(LiveSources.manifestSources.length, 3);
+      expect(LiveSources.builtin.length, 5);
+      // 全新未装态默认源落第一个平台源，不是死区。
+      expect(LiveSources.defaultSource.id, 'xiuguo');
       final xiuguo = LiveSources.manifestSources.singleWhere(
         (s) => s.id == 'xiuguo',
       );
