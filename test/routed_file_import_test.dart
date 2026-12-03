@@ -183,6 +183,69 @@ void main() {
         1,
       );
     });
+
+    test('DS 直播配置包（lives JSON）逐条进同一本订阅账', () async {
+      // 形态照仓里 iptv-ccsh-1.1.0.json 实物（name/url/ua/epg）。
+      const livesJson = '{"lives": ['
+          '{"name": "IPTV 全量", "url": "https://example.test/live.m3u", "ua": ""}, '
+          '{"name": "IPTV 精简", "url": "https://example.test/lite.m3u", "ua": ""}'
+          ']}';
+      LiveSubscriptionStore.fetchTextForTest = (url) async => _m3u;
+      try {
+        // 订阅账跨用例常驻内存，断言按增量算（前面 m3u 用例的
+        // 1 条还在账上）。
+        final before = LiveSubscriptionStore.instance.items.length;
+        final file = await writeWork(
+          'iptv-ccsh.json',
+          utf8.encode(livesJson),
+        );
+        final outcome = await importRoutedFile(file);
+        expect(outcome, isNotNull);
+        expect(outcome!.ok, isTrue);
+        expect(outcome.kind, RoutedFileKind.m3u);
+        final added = LiveSubscriptionStore.instance.items.skip(before).toList();
+        expect(added, hasLength(2));
+        expect(added.every((s) => s.kind == LiveSubscription.kindUrl), isTrue);
+        expect(added.map((s) => s.url), [
+          'https://example.test/live.m3u',
+          'https://example.test/lite.m3u',
+        ]);
+      } finally {
+        LiveSubscriptionStore.fetchTextForTest = null;
+      }
+    });
+
+    test('lives JSON 订阅全拉不到：回失败、账上零新增', () async {
+      const livesJson =
+          '{"lives": [{"name": "坏源", "url": "https://example.test/x.m3u"}]}';
+      LiveSubscriptionStore.fetchTextForTest = (url) async {
+        throw StateError('订阅拉取失败');
+      };
+      try {
+        final before = LiveSubscriptionStore.instance.items.length;
+        final file = await writeWork('badlives.json', utf8.encode(livesJson));
+        final outcome = await importRoutedFile(file);
+        expect(outcome, isNotNull);
+        expect(outcome!.ok, isFalse);
+        expect(outcome.kind, RoutedFileKind.m3u);
+        expect(outcome.error, contains('都没导入成功'));
+        expect(LiveSubscriptionStore.instance.items, hasLength(before));
+      } finally {
+        LiveSubscriptionStore.fetchTextForTest = null;
+      }
+    });
+
+    test('lives 里没有 http 地址的 JSON 不拦、照旧走原分类', () async {
+      const livesJson = '{"lives": [{"name": "空", "url": ""}]}';
+      final before = LiveSubscriptionStore.instance.items.length;
+      final file = await writeWork('emptylives.json', utf8.encode(livesJson));
+      final outcome = await importRoutedFile(file);
+      expect(outcome, isNotNull);
+      expect(LiveSubscriptionStore.instance.items, hasLength(before));
+      // 没被直播路吞掉：结果来自原导入服务（认不出给失败）。
+      expect(outcome!.ok, isFalse);
+      expect(outcome.kind, isNot(RoutedFileKind.m3u));
+    });
   });
 
   group('installPackagesBatch 向导链分流', () {

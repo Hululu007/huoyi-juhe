@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'file_text_picker.dart';
@@ -63,6 +64,29 @@ bool looksLikePlaylistText(String text) {
   return trimmed.startsWith('#EXTM3U') || trimmed.contains('#EXTINF');
 }
 
+/// DS 直播配置包的订阅地址清单：JSON 对象带 `lives` 数组、
+/// 至少一条带 http(s) url 才算（DS 应用插件适配第三件，
+/// 2026-12-03）。认不出/没 url 条目回空——调用方照旧走原
+/// 分类器，legado/tvbox 等其它 JSON 格式不受影响。
+List<String> dsLivesUrlsOf(String text) {
+  final trimmed = text.trimLeft();
+  if (!trimmed.startsWith('{')) return const [];
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(trimmed);
+  } catch (_) {
+    return const [];
+  }
+  if (decoded is! Map) return const [];
+  final lives = decoded['lives'];
+  if (lives is! List) return const [];
+  return [
+    for (final raw in lives)
+      if (raw is Map && '${raw['url'] ?? ''}'.trim().startsWith('http'))
+        '${raw['url']}'.trim(),
+  ];
+}
+
 /// 文件若属于分流格式则导入并回结果；属于插件包/二进制则回
 /// null，调用方走装载器原路。IO 异常不吞：原样抛给调用方按各自
 /// 口径处理（向导记失败行、intake 兜底文案）。
@@ -108,6 +132,39 @@ Future<RoutedImportOutcome?> importRoutedFile(File file) async {
         error: error is StateError ? error.message : '直播列表导入失败：$error',
       );
     }
+  }
+
+  // DS 直播配置包（{"lives":[...]} 形）：在分类器之前拦下，
+  // 逐条走与手动加 m3u 订阅完全相同的一条路（addRemote 同账
+  // 同落点），至少一条成功算导入成功；全灭回失败与首条原因。
+  final livesUrls = dsLivesUrlsOf(text);
+  if (livesUrls.isNotEmpty) {
+    String? firstName;
+    Object? firstError;
+    var imported = 0;
+    for (final url in livesUrls) {
+      try {
+        final sub = await LiveSubscriptionStore.instance.addRemote(url);
+        firstName ??= sub.name;
+        imported++;
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (imported > 0) {
+      return RoutedImportOutcome(
+        ok: true,
+        name: firstName ?? name,
+        kind: RoutedFileKind.m3u,
+      );
+    }
+    return RoutedImportOutcome(
+      ok: false,
+      name: name,
+      kind: RoutedFileKind.m3u,
+      error: '直播源包里的订阅都没导入成功：'
+          '${firstError is StateError ? firstError.message : firstError}',
+    );
   }
 
   // 分类器先行定 kind；认不出也照样走导入服务——它的逐文件结果
