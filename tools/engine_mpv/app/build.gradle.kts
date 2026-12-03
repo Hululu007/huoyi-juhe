@@ -1,4 +1,5 @@
 import java.io.File
+import java.net.URI
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipFile
@@ -50,7 +51,9 @@ val fetchLibmpv = tasks.register("fetchLibmpv") {
         if (!jarFile.isFile) {
             println("Downloading libmpv jar from: $libmpvJarUrl")
             jarFile.outputStream().use { out ->
-                java.net.URI(libmpvJarUrl).toURL().openStream().use { it.copyTo(out) }
+                URI(libmpvJarUrl).toURL().openStream().use { input ->
+                    input.copyTo(out)
+                }
             }
             val actual = md5Hex(jarFile)
             if (actual != libmpvJarMd5) {
