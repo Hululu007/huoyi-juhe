@@ -121,8 +121,15 @@ android {
         }
     }
 
-    // AGP 9 的 SourceSet API 不收 Provider 实例，生成目录走
-    // Variant API 挂接（任务依赖由它自动携带）。
+    sourceSets {
+        getByName("main") {
+            // 生成目录是 Provider 实例：AGP 9 默认拒绝，靠
+            // gradle.properties 的 android.sourceset.disallowProvider
+            // =false 放行（官方错误信息给的口子）；任务依赖不自动
+            // 携带，已由 preBuild 显式 dependsOn(fetchLibmpv) 补上。
+            jniLibs.srcDirs(mpvJniLibsDir)
+        }
+    }
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -156,12 +163,5 @@ android {
 
     lint {
         disable += "ExpiredTargetSdkVersion"
-    }
-}
-
-androidComponents {
-    onVariants { variant ->
-        variant.sources.jniLibs
-            ?.addGeneratedDirectory(fetchLibmpv) { mpvJniLibsDir }
     }
 }
