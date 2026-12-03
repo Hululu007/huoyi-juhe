@@ -3276,6 +3276,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           episodes: widget.eps,
           initialIndex: _index,
           resolveSource: _resolveSource,
+          // 跳过片头/片尾按作品账：与视频页同一作品身份。
+          skipBookId: widget.bookId,
         ),
       ),
     );

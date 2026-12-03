@@ -7,11 +7,14 @@ import '../models/media_item.dart';
 import '../services/api_client.dart';
 import '../services/app_theme.dart';
 import '../services/audio_floating_routes.dart';
+import '../services/audio_playback_choice.dart';
 import '../services/audio_preferences.dart';
 import '../services/episode_source_cache.dart';
 import '../services/native_player.dart';
 import '../services/player_preferences.dart';
+import '../widgets/audio/audio_skip_points_rows.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_sheet.dart';
 import '../widgets/listen_progress_bar.dart';
 
 /// 听书模式页（官方 `jm3.d0.y()` 的 `ShortSeriesLaunchArgs.setIsListenMode`
@@ -35,6 +38,7 @@ class ListenModePage extends StatefulWidget {
     this.playerFactory,
     this.onAddToShelf,
     this.onSwitchSource,
+    this.skipBookId,
   });
 
   final String seriesTitle;
@@ -58,6 +62,12 @@ class ListenModePage extends StatefulWidget {
   /// 听书不传、不显示。
   final void Function(int index)? onSwitchSource;
 
+  /// 跳过片头/片尾的按作品设置账身份（与官方听书页同一本
+  /// [AudioPreferences] 账）。为空时本页不带跳过设置入口；
+  /// 三个宿主（站源听书、视频页听模式、信息流听模式）都已传
+  /// 各自的稳定作品键。
+  final String? skipBookId;
+
   @override
   State<ListenModePage> createState() => _ListenModePageState();
 }
@@ -77,6 +87,17 @@ class _ListenModePageState extends State<ListenModePage>
 
   static const _rates = <double>[0.75, 1.0, 1.25, 1.5, 2.0];
   double _rate = 1.0;
+
+  /// 跳过片头/片尾（按作品，与官方听书页同一本账、同一套
+  /// [AudioSkipPoints] 判定，不另写一份）。
+  AudioSkipPoints _skipPoints = AudioSkipPoints.none;
+
+  /// 片尾跳过的重入闸：一集只触发一次。
+  bool _outroFired = false;
+
+  /// 本集片头跳点是否已挂起：开集时时长未知就先挂着，时长
+  /// 到达（duration/位置事件）后补跳，用户手动拖动即撤下。
+  bool _introArmed = false;
 
   /// 播放位置（原生位置流约 5Hz）：只喂给进度区，不触发整页重建。
   final ValueNotifier<Duration> _position = ValueNotifier(Duration.zero);
@@ -101,6 +122,14 @@ class _ListenModePageState extends State<ListenModePage>
       onAction: _handleRemoteAction,
       onBecomingNoisy: _handleBecomingNoisy,
     );
+    final skipId = widget.skipBookId;
+    if (skipId != null && skipId.isNotEmpty) {
+      unawaited(() async {
+        await AudioPreferences.instance.ensureSkipPoints(skipId);
+        if (!mounted) return;
+        setState(() => _skipPoints = _readSkipPoints(skipId));
+      }());
+    }
     unawaited(_load(_index, autoplay: true));
     PlayerPreferences.loadPlaybackRate().then((rate) {
       if (!mounted) return;
@@ -109,6 +138,11 @@ class _ListenModePageState extends State<ListenModePage>
       if (mounted) setState(() {});
     });
   }
+
+  AudioSkipPoints _readSkipPoints(String id) => AudioSkipPoints(
+    introSeconds: AudioPreferences.instance.skipIntroSeconds(id),
+    outroSeconds: AudioPreferences.instance.skipOutroSeconds(id),
+  );
 
   void _handleRemoteAction(String action) {
     if (!mounted) return;
@@ -194,6 +228,15 @@ class _ListenModePageState extends State<ListenModePage>
         created = player;
         await player.create(url, keyHex);
         await player.setRate(_rate);
+        // 跳过片头/片尾：每集从头播，先同步刷新本作品的设置账
+        // （缓存读，不等盘），再按同一套判定处理本集。
+        final skipId = widget.skipBookId;
+        if (skipId != null && skipId.isNotEmpty) {
+          _skipPoints = _readSkipPoints(skipId);
+        }
+        _outroFired = false;
+        _introArmed = _skipPoints.introSeconds > 0;
+        _applyIntroSeek(player);
         if (autoplay) unawaited(player.play());
         _completedSub?.cancel();
         _completedSub = player.completedStream.listen((completed) {
@@ -201,11 +244,18 @@ class _ListenModePageState extends State<ListenModePage>
         });
         _positionSub?.cancel();
         _positionSub = player.positionStream.listen((position) {
-          if (mounted && !_switching) _position.value = position;
+          if (mounted && !_switching) {
+            _position.value = position;
+            _applyIntroSeek(player);
+            _checkOutro(position);
+          }
         });
         _durationSub?.cancel();
         _durationSub = player.durationStream.listen((duration) {
-          if (mounted && !_switching) _duration.value = duration;
+          if (mounted && !_switching) {
+            _duration.value = duration;
+            _applyIntroSeek(player);
+          }
         });
         if (!mounted) return;
         setState(() {
@@ -239,6 +289,94 @@ class _ListenModePageState extends State<ListenModePage>
     if (!mounted || _index >= widget.episodes.length - 1) return;
     // 官方听书列表连播：下一集自动接上。
     unawaited(_load(_index + 1, autoplay: true));
+  }
+
+  /// 片头跳过（判定与官方链共用 [AudioSkipPoints.introSeek]）：
+  /// 时长已知就跳；未知先挂着，等 duration/位置事件补跳；跳点
+  /// 无效（不小于总时长）就撤下，不反复试。
+  void _applyIntroSeek(NativePlayer player) {
+    if (!_introArmed) return;
+    final target = _skipPoints.introSeek(player.duration);
+    if (target == null) {
+      if (player.duration > Duration.zero) _introArmed = false;
+      return;
+    }
+    _introArmed = false;
+    if (player.position < target) {
+      unawaited(player.seek(target));
+    }
+  }
+
+  /// 片尾跳过（判定与官方链共用 [AudioSkipPoints.atOutro]）：
+  /// 进入尾部区间按「本集播完」处理——非末集接下一集，末集
+  /// 暂停停住。一集只触发一次；面板里改了设置会重置重入闸。
+  void _checkOutro(Duration position) {
+    if (_outroFired) return;
+    if (!_skipPoints.atOutro(position, _duration.value)) return;
+    _outroFired = true;
+    if (_index + 1 < widget.episodes.length) {
+      _onEpisodeEnded();
+    } else {
+      unawaited(_player?.pause());
+      unawaited(_startForeground());
+    }
+  }
+
+  Future<void> _showSettings() async {
+    await showHomeSheet<void>(
+      context: context,
+      title: '播放设置',
+      children: [
+        Builder(
+          builder: (sheetContext) => AudioSkipPointsRows(
+            points: _skipPoints,
+            onChanged: (points) => unawaited(_applySkipPoints(points)),
+            // 与官方听书页同一口径：先关设置面、再用页面 context
+            // 开秒数选择面，不在面板内叠第二层 sheet。
+            onPickIntro: () {
+              Navigator.pop(sheetContext);
+              unawaited(_pickSkipSeconds(intro: true));
+            },
+            onPickOutro: () {
+              Navigator.pop(sheetContext);
+              unawaited(_pickSkipSeconds(intro: false));
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickSkipSeconds({required bool intro}) async {
+    final picked = await AudioSkipPointsRows.pickSeconds(
+      context,
+      title: intro ? '跳过片头' : '跳过片尾',
+      current: intro ? _skipPoints.introSeconds : _skipPoints.outroSeconds,
+    );
+    if (picked == null || !mounted) return;
+    await _applySkipPoints(
+      AudioSkipPoints(
+        introSeconds: intro ? picked : _skipPoints.introSeconds,
+        outroSeconds: intro ? _skipPoints.outroSeconds : picked,
+      ),
+    );
+  }
+
+  Future<void> _applySkipPoints(AudioSkipPoints points) async {
+    final id = widget.skipBookId;
+    if (id == null || id.isEmpty) return;
+    setState(() {
+      _skipPoints = points;
+      _outroFired = false;
+    });
+    await AudioPreferences.instance.setSkipIntroSeconds(
+      id,
+      points.introSeconds,
+    );
+    await AudioPreferences.instance.setSkipOutroSeconds(
+      id,
+      points.outroSeconds,
+    );
   }
 
   Future<void> _togglePlay() async {
@@ -288,6 +426,8 @@ class _ListenModePageState extends State<ListenModePage>
     final target = Duration(
       milliseconds: (value * player.duration.inMilliseconds).round(),
     );
+    // 用户手动拖动：撤下挂起的片头补跳，别把人从落点拽走。
+    _introArmed = false;
     // 拖动结束才走到这里：先把滑块钉在目标位置，等位置流回填。
     _position.value = target;
     await player.seek(target);
@@ -328,6 +468,13 @@ class _ListenModePageState extends State<ListenModePage>
             overflow: TextOverflow.ellipsis,
           ),
           actions: [
+            if (widget.skipBookId != null && widget.skipBookId!.isNotEmpty)
+              IconButton(
+                key: const ValueKey('listen-settings'),
+                tooltip: '播放设置',
+                icon: const Icon(LucideIcons.settings),
+                onPressed: () => unawaited(_showSettings()),
+              ),
             if (widget.onSwitchSource != null)
               IconButton(
                 key: const ValueKey('listen-page-switch-source'),
