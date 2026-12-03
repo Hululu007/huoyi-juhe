@@ -19,6 +19,11 @@ class MainActivity : FlutterActivity() {
     // 过渡事件漏发导致的 HardwareKeyboard 派发丢失影响。
     private var volumeKeyEnabled = false
     private var volumeChannel: MethodChannel? = null
+    // 导入核心立即重启通道（fqapp/core_restart）：导入核心选「立即重启
+    // 生效」时，Dart 侧 CoreLibraryManager.restartNow 走此通道，原生改走
+    // CoreRestartActivity 前台进程交接杀主进程后拉起（上游 imported core
+    // 15 号笔的 AlarmManager 形态已被 16 号笔取代）。
+    private var coreRestartChannel: MethodChannel? = null
     // .exe 文件关联：文件管理器点 .exe 唤起本 App 时，VIEW/EDIT
     // intent 的数据 Uri 先存这里，Dart 侧经 fqapp/fxp_intake 通道
     // 取走（取走即清）并走装载器同一安装函数。
@@ -95,6 +100,20 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        coreRestartChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "fqapp/core_restart",
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    if (call.method == "restart") {
+                        scheduleAppRestart(result)
+                    } else {
+                        result.notImplemented()
+                    }
+                }
+            }
+
         // 音量键翻页通道：Dart -> 原生 setEnabled 控制是否拦截；原生 -> Dart
         // volumeKey 回调翻页方向（+1 下一页 / -1 上一页）。
         volumeChannel = MethodChannel(
@@ -125,10 +144,33 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        coreRestartChannel?.setMethodCallHandler(null)
+        coreRestartChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureFxpIntent(intent)
+    }
+
+    private fun scheduleAppRestart(result: MethodChannel.Result) {
+        try {
+            val intent = Intent(this, CoreRestartActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                putExtra(CoreRestartActivity.EXTRA_MAIN_PID, android.os.Process.myPid())
+            }
+            startActivity(intent)
+            result.success(true)
+        } catch (error: Exception) {
+            result.error(
+                "RESTART_FAILED",
+                "Unable to schedule app restart",
+                error.message,
+            )
+        }
     }
 
     /// 已安装的应用模块插件版本（versionName）；未安装回 null。

@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 import '../src/rust/api.dart' as rust;
 import '../src/rust/frb_generated.dart';
 import 'app_log.dart';
+import 'core_library_manager.dart';
+import 'desktop_media.dart';
 import 'secure_key_provider.dart';
 
 /// One backend response.
@@ -207,49 +209,107 @@ class RustBackendTransport implements BackendTransport {
     if (cached != null) return cached;
     if (runtimeInitialized()) return _runtimeReady = Future<void>.value();
     late final Future<void> attempt;
-    attempt = Future<void>.sync(runtimeInitializer).catchError((
-      Object error,
-      StackTrace stack,
-    ) {
-      if (identical(_runtimeReady, attempt)) _runtimeReady = null;
-      if (runtimeInitialized()) {
-        try {
-          disposeRuntime();
-        } catch (resetError, resetStack) {
-          // FRB could not release the half-initialized state. There is no
-          // other reset entry point, so the process cannot retry cleanly;
-          // make that actionable instead of looping on the same StateError.
+    attempt = Future<void>.sync(() async {
+      try {
+        await runtimeInitializer();
+      } catch (error, stack) {
+        if (runtimeInitialized()) {
+          try {
+            disposeRuntime();
+          } catch (resetError, resetStack) {
+            // FRB could not release the half-initialized state. There is no
+            // other reset entry point, so the process cannot retry cleanly;
+            // make that actionable instead of looping on the same StateError.
+            AppLog.e(
+              'backend',
+              'Flutter Rust Bridge 运行时复位失败，需要重启应用',
+              error: resetError,
+              stack: resetStack,
+            );
+          }
+        }
+        final coreLibrary = CoreLibraryManager.instance;
+        if (!coreLibrary.startupUsesImportedCore) {
+          if (identical(_runtimeReady, attempt)) _runtimeReady = null;
           AppLog.e(
             'backend',
-            'Flutter Rust Bridge 运行时复位失败，需要重启应用',
-            error: resetError,
-            stack: resetStack,
+            'Flutter Rust Bridge 运行时初始化失败，下次启动重试',
+            error: error,
+            stack: stack,
           );
+          Error.throwWithStackTrace(error, stack);
+        }
+        AppLog.w('backend', '导入核心初始化失败，正在回退内置核心');
+        try {
+          await coreLibrary.rollBackImportedCore();
+          await runtimeInitializer();
+        } catch (fallbackError, fallbackStack) {
+          if (identical(_runtimeReady, attempt)) _runtimeReady = null;
+          AppLog.e(
+            'backend',
+            '内置核心初始化也失败',
+            error: fallbackError,
+            stack: fallbackStack,
+          );
+          Error.throwWithStackTrace(fallbackError, fallbackStack);
         }
       }
-      AppLog.e(
-        'backend',
-        'Flutter Rust Bridge 运行时初始化失败，下次启动重试',
-        error: error,
-        stack: stack,
-      );
-      Error.throwWithStackTrace(error, stack);
     });
     _runtimeReady = attempt;
     return attempt;
   }
 
+  /// Disposes an imported runtime that initialized but failed backend startup,
+  /// disables its file, and loads the bundled library for one same-launch
+  /// retry. Returns false when this process did not start from an import.
+  Future<bool> fallbackToBundledCore() async {
+    final coreLibrary = CoreLibraryManager.instance;
+    if (!coreLibrary.startupUsesImportedCore) return false;
+    return _serialize(() async {
+      if (!coreLibrary.startupUsesImportedCore) return false;
+      final session = _session;
+      if (session != null) await _retire(session);
+      _runtimeReady = null;
+      if (runtimeInitialized()) disposeRuntime();
+      await coreLibrary.rollBackImportedCore();
+      await runtimeInitializer();
+      _runtimeReady = Future<void>.value();
+      return true;
+    });
+  }
+
   /// Default runtime loader. On iOS the Rust core is a static library linked
   /// into the app binary (see scripts/build_rust_ios.sh), so there is no
   /// library file to open: FRB must resolve the entry points from the
-  /// process itself. Every other platform keeps the plain default loader.
-  static Future<void> _defaultRuntimeInit() {
+  /// process itself. Desktop loads the bundled core file (dev builds use
+  /// the in-tree build product). Android keeps the plain default loader
+  /// unless an imported core was selected for this process, in which case
+  /// that file is opened instead (imported-core study port of upstream
+  /// `rust_bootstrap_io.dart`, which this tree does not have: the selection
+  /// logic lives here, in the FRB init seam).
+  static Future<void> _defaultRuntimeInit() async {
+    final coreLibrary = CoreLibraryManager.instance;
+    await coreLibrary.prepareForStartup();
     if (Platform.isIOS) {
-      return RustLib.init(
+      await RustLib.init(
         externalLibrary: ExternalLibrary.process(iKnowHowToUseIt: true),
       );
+    } else if (Platform.isLinux || Platform.isMacOS || Platform.isWindows) {
+      await RustLib.init(
+        externalLibrary: ExternalLibrary.open(desktopCoreLibraryPath()),
+      );
+    } else if (coreLibrary.activeImportedPath case final path?) {
+      await RustLib.init(externalLibrary: ExternalLibrary.open(path));
+    } else {
+      await RustLib.init();
     }
-    return RustLib.init();
+
+    try {
+      await coreLibrary.recordVersion(await rust.version());
+    } catch (_) {
+      // The FRB content-hash check is the compatibility gate. Some older
+      // compatible cores may not expose a readable version string.
+    }
   }
 
   /// The loader [ensureRuntime] runs on first use; production always uses

@@ -22,6 +22,7 @@ import '../widgets/settings/settings_widgets.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'api_service_page.dart';
 import 'bottom_nav_manage_page.dart';
+import 'core_library_page.dart';
 import 'module_settings_page.dart';
 import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
@@ -251,6 +252,13 @@ class SettingsPage extends StatelessWidget {
           ),
           _clearHistItem(),
         ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.layers,
+        title: '核心库',
+        subtitle: '查看、导入或恢复本机核心库',
+        pageBuilder: (_) => const CoreLibraryPage(),
+        items: const [],
       ),
       SettingsCategory(
         icon: LucideIcons.cpu,
