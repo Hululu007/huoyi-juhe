@@ -4,6 +4,7 @@ import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/drama_download_store.dart';
+import '../services/hongguo_fallback.dart';
 import '../services/drama_downloader.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart';
@@ -47,6 +48,7 @@ class KernelPlayerPage extends StatelessWidget {
     this.danmakuFetcher,
     this.hotCommentsLoader,
     this.interactionPosting,
+    this.hongguoFallback,
     this.shortSeries = false,
     this.aiGenerated = false,
     this.openFullScreen = false,
@@ -85,6 +87,9 @@ class KernelPlayerPage extends StatelessWidget {
   final DramaDownloadStore? store;
   final PlayletInteractionPosting? interactionPosting;
 
+  /// 红果兜底取流的可注入实现（测试用），只透传给 EXO 页。
+  final HongguoFallbackService? hongguoFallback;
+
   /// 本次打开强制走 EXO（MPV 页切回时用）：不改用户保存的内核
   /// 选择，只影响这一次路由。
   final bool forceExo;
@@ -114,6 +119,7 @@ class KernelPlayerPage extends StatelessWidget {
       danmakuFetcher: danmakuFetcher,
       hotCommentsLoader: hotCommentsLoader,
       interactionPosting: interactionPosting,
+      hongguoFallback: hongguoFallback,
       shortSeries: shortSeries,
       aiGenerated: aiGenerated,
       openFullScreen: openFullScreen,

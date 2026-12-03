@@ -311,7 +311,15 @@ extension _PlayerPagePreload on _PlayerPageState {
               )
             : null;
     final EpisodeSource resolved;
-    if (shared != null) {
+    // 红果兜底源（番茄链取址终局失败后按剧名＋集序取到的同集源，
+    // 见 _runHongguoFallback）：本页会话内已存下的集直接用它，
+    // 后续装载（阶梯重试、切档重建）不再回番茄链重复撞墙；画质
+    // 记忆/换备用/bytevc2 等后处理与正常源同路走下面的公共段。
+    final hongguoSource = _hongguoFallbackSources[episode.itemId];
+    if (hongguoSource != null) {
+      trace?.source = 'hongguoFallback';
+      resolved = hongguoSource;
+    } else if (shared != null) {
       trace?.source = 'sharedPrefetchHit';
       resolved = shared;
     } else {

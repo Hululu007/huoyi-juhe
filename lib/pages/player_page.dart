@@ -38,6 +38,8 @@ import 'drama_download_sheet.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart';
 import '../services/pip_window.dart';
+import '../services/drama_playback.dart';
+import '../services/hongguo_fallback.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_tracks.dart';
 import '../services/subtitle_sub_convert.dart';
@@ -145,6 +147,11 @@ class PlayerPage extends StatefulWidget {
   /// [danmakuFetcher] 同一套缝。
   final PlayletInteractionPosting? interactionPosting;
 
+  /// 红果兜底取流的可注入实现（测试用）；缺省用
+  /// [HongguoFallbackService.instance]。只有番茄官方链
+  /// （contentLoader 为空）的短剧页会用到，见 _tryHongguoFallback。
+  final HongguoFallbackService? hongguoFallback;
+
   const PlayerPage({
     super.key,
     required this.bookId,
@@ -164,6 +171,7 @@ class PlayerPage extends StatefulWidget {
     this.danmakuFetcher,
     this.hotCommentsLoader,
     this.interactionPosting,
+    this.hongguoFallback,
     this.shortSeries = false,
     this.aiGenerated = false,
     this.openFullScreen = false,
@@ -246,6 +254,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 最近一次失败的分类由 _fail 写入，静默重试按它问阶梯。
   final PlaybackFallbackController _fallback = PlaybackFallbackController();
   PlaybackFailureKind _lastFailureKind = PlaybackFailureKind.other;
+
+  /// 红果兜底（见 hongguo_fallback.dart）：最近一次装载里取址阶段
+  /// 失败的那一集 itemId（_loadVideo 在 _episodeSource 抛错时写、
+  /// 每次装载先清）。_fail 靠它区分「没拿到源」与播放器/解码阶段
+  /// 的失败——兜底只接前者。
+  String? _addressFailureItemId;
+
+  /// 已对哪一集试过红果兜底（本页会话内每集最多一次；非静默装载
+  /// 时清除该集记录，手动重试/切回本集可以再试）。
+  final Set<String> _hongguoFallbackTried = <String>{};
+
+  /// 红果兜底已取到的播放源（按 itemId）：本集后续装载（阶梯
+  /// 重试、切档重建）直接用它，不再回番茄链重复撞墙。
+  final Map<String, EpisodeSource> _hongguoFallbackSources = {};
 
   /// 首帧看门狗（F1）：create 后 arm、首帧到即解除；到期未出首帧
   /// 以 FirstFrameTimeoutException 走 _fail。此前这一段完全无界：
@@ -1854,7 +1876,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _silentRetryUntil = DateTime.now().add(_silentRetryWindow);
       // 新的一集一次回退会话（A6）：阶梯已试清零，档位保持已读值。
       _fallback.reset();
+      // 手动重试/切集重进本集：红果兜底的「已试」随回退会话一起清零。
+      _hongguoFallbackTried.remove(episode.itemId);
     }
+    _addressFailureItemId = null;
     _lastAutoplay = autoplay;
     final trace = _loadTrace = _diagnostics.begin(
       attempt: generation,
@@ -1913,13 +1938,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         source = warmSource;
         renditionHeight = warm!.renditionHeight;
       } else {
-        (source, renditionHeight) = await _episodeSource(
-          episode,
-          refresh: refresh,
-          avoidVariant: avoidVariant,
-          useBackup: useBackup,
-          trace: trace,
-        );
+        try {
+          (source, renditionHeight) = await _episodeSource(
+            episode,
+            refresh: refresh,
+            avoidVariant: avoidVariant,
+            useBackup: useBackup,
+            trace: trace,
+          );
+        } catch (_) {
+          // 取址阶段失败标记：红果兜底只认这类失败（源侧全门回绝
+          // 时倒在拿地址这一步），播放器/解码阶段的失败不归它管。
+          _addressFailureItemId = episode.itemId;
+          rethrow;
+        }
       }
       if (!_current(generation)) {
         await adopted?.dispose();
@@ -2225,13 +2257,127 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         videoId: widget.eps[_index].itemId,
       );
     }
+    if (_tryHongguoFallback(error, generation)) return;
     if (_retrySilently()) return;
     if (_tryPostDisplayDecoderFallback()) return;
+    _finishFailure(error, generation);
+  }
+
+  /// 红果兜底接管判定（口径见 hongguo_fallback.dart 的
+  /// shouldAttemptHongguoFallback）：番茄官方链短剧页、取址阶段
+  /// 失败、还没出过画面、本集没试过兜底，且回退阶梯的换新地址步
+  /// 已经试过（或阶梯被档位拦住/已走完）时，接管这次失败去红果
+  /// 按剧名＋集序取同集正片。接管返回 true 后本次 _fail 不再往下
+  /// 走：兜底取到源就换源重播，取不到由 _runHongguoFallback 按
+  /// 「本集暂无可播放的源」归口收尾，不再空转剩余阶梯步（换备用/
+  /// 换变体/换解码都得先有源，对取址定局失败是空转——诊断批
+  /// 2026-12-02 建议 4）。
+  bool _tryHongguoFallback(Object error, int generation) {
+    if (widget.eps.isEmpty) return false;
+    final episode = widget.eps[_index];
+    final mode = _fallback.mode;
+    if (!shouldAttemptHongguoFallback(
+      isFanqieChainPage: widget.contentLoader == null,
+      shortSeries: widget.shortSeries,
+      addressStageFailure: _addressFailureItemId == episode.itemId,
+      hasDisplayed: _hasDisplayed,
+      alreadyTried: _hongguoFallbackTried.contains(episode.itemId),
+      refreshRetried: _fallback.attemptOrder.contains(
+        PlaybackFallbackStep.refreshSource,
+      ),
+      ladderCanStillAdvance:
+          mode.allows(_lastFailureKind) && _fallback.hasUntried,
+      allowedByFallbackMode:
+          mode == PlaybackFallbackMode.all ||
+          mode == PlaybackFallbackMode.playerOnly,
+    )) {
+      return false;
+    }
+    _hongguoFallbackTried.add(episode.itemId);
+    unawaited(_runHongguoFallback(error, generation));
+    return true;
+  }
+
+  Future<void> _runHongguoFallback(Object error, int generation) async {
+    final index = _index;
+    final episode = widget.eps[index];
+    DramaPlaySource? source;
+    try {
+      source =
+          await (widget.hongguoFallback ?? HongguoFallbackService.instance)
+              .fetchEpisode(
+                title: widget.title,
+                episodeIndex: index,
+                expectedEpisodeCount: widget.eps.length,
+              )
+              .timeout(const Duration(seconds: 20));
+    } catch (_) {
+      source = null;
+    }
+    if (!mounted || !_current(generation) || _index != index) return;
+    if (source == null) {
+      // 番茄五道门全回绝、红果也取不到同集正片：本质是这一集现
+      // 在没有可播的源，按 unavailable 归口，不再把核心自产的
+      // 500 显示成「播放服务暂时不可用」误导成我方服务宕机
+      // （诊断批 2026-12-02 建议 3）。
+      _finishFailure(
+        error,
+        generation,
+        issueOverride: PlaybackIssue.unavailable,
+      );
+      return;
+    }
+    _hongguoFallbackSources[episode.itemId] = _hongguoEpisodeSource(source);
+    PlayerToast.show(context, '番茄线路暂不可用，已切换红果兜底线路');
+    await _loadVideo(refresh: true, autoplay: _lastAutoplay, silent: true);
+  }
+
+  /// 红果兜底源 → 播放页的 EpisodeSource：主地址同名挂一档
+  /// 「红果兜底」变体，清晰度/线路面板里当前线路就显示这个名字，
+  /// 菜单与播放信息弹窗的来源标注也据此认（见 _embedSourceLabel）。
+  EpisodeSource _hongguoEpisodeSource(DramaPlaySource source) {
+    return EpisodeSource(
+      source.url,
+      source.keyHex,
+      [
+        EpisodeVariant(
+          name: '红果兜底',
+          url: source.url,
+          keyHex: source.keyHex,
+          height: 0,
+        ),
+        for (final variant in source.variants)
+          if (variant.url != source.url)
+            EpisodeVariant(
+              name: variant.name,
+              url: variant.url,
+              keyHex: variant.keyHex,
+              height: variant.height,
+            ),
+      ],
+      null,
+      source.subs,
+    );
+  }
+
+  /// 失败收尾：冻结失败报告、拆播放器、亮错误卡。[issueOverride]
+  /// 只给红果兜底也失败时用（文案归口，见 _runHongguoFallback）。
+  void _finishFailure(
+    Object error,
+    int generation, {
+    PlaybackIssue? issueOverride,
+  }) {
     _prefetchTimer?.cancel();
     _prefetchTimer = null;
     // 失败报告在拆播放器前冻结：重试与切集都不能改掉这次失败的现场
     // （上游 #497 同口径；样本只认同一次尝试、同集数、结果为 error 的那份）。
-    final issue = PlaybackIssue.fromError(error);
+    final issue = issueOverride ?? PlaybackIssue.fromError(error);
+    final errorCode = error is NativePlaybackException ? error.errorCode : null;
+    final httpStatusCode = switch (error) {
+      NativePlaybackException() => error.httpStatusCode,
+      ApiException() => error.statusCode,
+      _ => null,
+    };
     final sample = _diagnostics.latestSample;
     final failureReport = PlayerFailureReport(
       version: _versionText,
@@ -2866,6 +3012,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   String _embedSourceLabel() {
     final scope = widget.sourceScopeId;
     if (scope != null && scope.isNotEmpty) return scope;
+    // 当前集走的是红果兜底源：来源标注如实写「红果兜底」，不冒充
+    // 番茄线路（兜底的可见标记之一，另一个是起播时的 toast）。
+    if (widget.eps.isNotEmpty &&
+        _hongguoFallbackSources.containsKey(widget.eps[_index].itemId)) {
+      return '红果兜底';
+    }
     return _seriesTitle.isNotEmpty ? _seriesTitle : widget.title;
   }
 
