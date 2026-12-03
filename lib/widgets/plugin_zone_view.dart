@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 
 import '../services/apk_plugin_repo.dart';
 import '../services/apk_plugin_stations.dart';
+import '../services/core_library_manager.dart';
+import '../services/core_market.dart';
 import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
 import 'apk_install_wizard.dart';
@@ -897,6 +899,12 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   bool _loading = true;
   final Set<String> _busy = {};
 
+  /// 核心条目（索引 cores 段）的槽位状态与点装忙碌集：状态读
+  /// CoreLibraryManager 的登记（与设置页「核心库」同账），点装走
+  /// CoreMarketInstaller 的现行导入链。
+  CoreLibraryState _coreState = const CoreLibraryState();
+  final Set<String> _coreBusy = {};
+
   /// 静默装新版进行时的行内阶段文案（不弹窗、不用「更新」字样：
   /// 只显当前阶段，如「潮流AV：解包落盘」），装完即清。
   String? _autoPhaseText;
@@ -933,6 +941,11 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
       }
       final accounts = await _stations.listInstalled();
       final uninstalled = await _stations.readUninstalledVersions();
+      // 核心槽位状态顺带刷新（读登记文件，失败不拦仓库列表）。
+      try {
+        await CoreLibraryManager.instance.refreshState();
+        _coreState = CoreLibraryManager.instance.currentState;
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _index = index;
@@ -1076,8 +1089,166 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
             ),
           ),
         if (visible.isNotEmpty) _repoEntryGrid(visible),
+        ..._coreEntriesBlock(index),
       ],
     );
+  }
+
+  /// 核心条目区（索引 cores 段）：与站点包同面露出，但核心不是站点
+  /// 包——整行卡：名＋状态一行，点卡走核心点装链。没有与本机平台
+  /// 匹配的条目时整区不出现（旧壳无此段代码，天然不可见）。
+  List<Widget> _coreEntriesBlock(ApkRepoIndex? index) {
+    if (index == null) return const [];
+    final cores = visibleCoreRepoEntries(index.cores);
+    if (cores.isEmpty) return const [];
+    return [
+      const Padding(
+        padding: EdgeInsets.only(top: 16, bottom: 4),
+        child: Text(
+          '核心库',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.only(bottom: 4),
+        child: Text(
+          '导入核心替换内置核心，校验通过后重启生效；与当前 App 接口不兼容的核心会被拒绝。',
+          style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+        ),
+      ),
+      for (final entry in cores) _coreEntryRow(entry),
+    ];
+  }
+
+  Widget _coreEntryRow(CoreRepoEntry entry) {
+    final busy = _coreBusy.contains(entry.id);
+    final String status;
+    if (busy) {
+      status = '安装中…';
+    } else if (_coreState.pendingRestart &&
+        _coreState.source == CoreLibrarySource.imported) {
+      status = '已导入 · 待重启生效';
+    } else if (_coreState.activeSource == CoreLibrarySource.imported) {
+      status = '导入核心生效中';
+    } else {
+      final size = _formatApkPluginSize(entry.size);
+      status = size.isEmpty ? 'v${entry.version}' : 'v${entry.version} · $size';
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: InkWell(
+        key: ValueKey('core-repo-row-${entry.id}'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: busy ? null : () => unawaited(_installCoreEntry(entry)),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: moyiDarkCardBorder),
+            color: moyiDarkCardFill,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              const Icon(Icons.memory, color: Colors.white, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, color: Colors.white),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: moyiMutedOnDark,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (busy)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 核心点装：下载 → 前置校验（FRB 哈希、sha256）→ 现行导入链 →
+  /// 生效方式二选一（与设置页「核心库」同口径）。核心不走站点包的
+  /// 安装向导，也不进静默自动对账。
+  Future<void> _installCoreEntry(CoreRepoEntry entry) async {
+    if (_coreBusy.contains(entry.id)) return;
+    setState(() => _coreBusy.add(entry.id));
+    try {
+      await CoreMarketInstaller().install(entry);
+    } on CoreLibraryImportException catch (error) {
+      if (!mounted) return;
+      setState(() => _coreBusy.remove(entry.id));
+      _showSnack(context, error.message);
+      return;
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _coreBusy.remove(entry.id));
+      _showSnack(
+        context,
+        error is FormatException ? error.message : '核心安装失败，请稍后重试',
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _coreBusy.remove(entry.id));
+    try {
+      await CoreLibraryManager.instance.refreshState();
+      if (mounted) {
+        setState(() => _coreState = CoreLibraryManager.instance.currentState);
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    final restart = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('核心已验证并导入'),
+        content: const Text('请选择导入核心何时生效。当前运行中的核心不会被替换。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('下次打开时生效'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('立即重启生效'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (restart == true) {
+      final restarted = await CoreLibraryManager.instance.restartNow();
+      if (!restarted && mounted) {
+        _showSnack(context, '当前平台无法安全自动重启，导入核心将在下次打开时生效');
+      }
+    } else {
+      _showSnack(context, '已保存导入核心，下次打开 App 时生效');
+    }
   }
 
   /// 仓库条目三排网格（用户 2026-12-01 18:07 截图点名改网格）：
