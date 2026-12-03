@@ -101,6 +101,7 @@ class CoreLibraryManager {
   }
 
   static const _stateFileName = 'core_library.json';
+  static const _androidRestartChannel = MethodChannel('fqapp/core_restart');
 
   final Future<Directory> Function() _supportDirectory;
   final ValueNotifier<CoreLibraryState> state = ValueNotifier(
@@ -158,11 +159,17 @@ class CoreLibraryManager {
     return importCoreFile(selected);
   }
 
-  /// Relaunches packaged desktop apps after the user explicitly chose the
-  /// immediate option. Mobile hosts leave the staged import for the next
-  /// ordinary launch because Flutter cannot safely recreate the native process
-  /// from this shared Dart entrypoint.
+  /// Relaunches the app after the user explicitly chose the immediate option.
+  /// Android schedules the new process natively before exiting this process.
   Future<bool> restartNow() async {
+    if (Platform.isAndroid) {
+      try {
+        return await _androidRestartChannel.invokeMethod<bool>('restart') ??
+            false;
+      } catch (_) {
+        return false;
+      }
+    }
     if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       return false;
     }
