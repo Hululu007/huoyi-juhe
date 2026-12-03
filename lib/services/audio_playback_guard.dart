@@ -160,6 +160,21 @@ void _handleChapterCompleted(
   ListeningSession.instance.markCompleted();
 }
 
+/// 片头补跳：从头起播的章，开章瞬间时长未知（播放器与源都没报
+/// 时长）时片头跳点算不出、就此落空——用户设了也不跳。时长到达
+/// 后由位置/时长事件调这里补上：只兑现一次；已播过跳点不回拉；
+/// 中途把片头设置关掉（introSeek 回 null）也不会误跳。续听位置
+/// 永远优先：不是从头起播的章（_chapterFromHead 为假）不补。
+void _maybeApplyIntroSkip(_AudioPlaybackController c, NativePlayer player) {
+  if (c._introSkipDone || !c._chapterFromHead || c._completed) return;
+  final target = c._skipPoints.introSeek(c._duration);
+  if (target == null) return;
+  c._introSkipDone = true;
+  if (c._position.value < target) {
+    unawaited(player.seek(target));
+  }
+}
+
 /// 控制器对外的只读查询与跳过配置写入。
 ///
 /// 用 extension 而不是往类里加成员：控制器文件已经顶到行数预算，而这些

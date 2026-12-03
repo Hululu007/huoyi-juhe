@@ -684,6 +684,8 @@ Future<void> openDramaSitePlayback(
             coverUrl: cover,
             episodes: chapters,
             initialIndex: safeIndex,
+            // 跳过片头/片尾按作品账：与阅读链同一身份约定。
+            skipBookId: 'engine:$siteId:$seriesId',
             onAddToShelf: () => addToShelf(kind: shelfKind('audio')),
             // 听书区切换入口补齐（2026-12-02 用户定版）：阅读器/
             // 漫画查看器早有换源钮，听书播放页此前没接——同口径
