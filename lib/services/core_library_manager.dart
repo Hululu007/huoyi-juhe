@@ -4,6 +4,7 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:ffi/ffi.dart';
 import 'package:path_provider/path_provider.dart';
@@ -55,6 +56,7 @@ class CoreLibraryImportResult {
 class CoreLibraryState {
   const CoreLibraryState({
     this.source = CoreLibrarySource.bundled,
+    this.activeSource = CoreLibrarySource.bundled,
     this.version,
     this.importedFileName,
     this.pendingRestart = false,
@@ -62,6 +64,7 @@ class CoreLibraryState {
   });
 
   final CoreLibrarySource source;
+  final CoreLibrarySource activeSource;
   final String? version;
   final String? importedFileName;
   final bool pendingRestart;
@@ -69,6 +72,10 @@ class CoreLibraryState {
 
   bool get hasImportedCore => importedFileName != null;
   String get sourceLabel => switch (source) {
+    CoreLibrarySource.bundled => '内置核心',
+    CoreLibrarySource.imported => '导入核心',
+  };
+  String get activeSourceLabel => switch (activeSource) {
     CoreLibrarySource.bundled => '内置核心',
     CoreLibrarySource.imported => '导入核心',
   };
@@ -151,6 +158,27 @@ class CoreLibraryManager {
     return importCoreFile(selected);
   }
 
+  /// Relaunches packaged desktop apps after the user explicitly chose the
+  /// immediate option. Mobile hosts leave the staged import for the next
+  /// ordinary launch because Flutter cannot safely recreate the native process
+  /// from this shared Dart entrypoint.
+  Future<bool> restartNow() async {
+    if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+      return false;
+    }
+    try {
+      await Process.start(
+        Platform.resolvedExecutable,
+        Platform.executableArguments,
+        mode: ProcessStartMode.detached,
+      );
+      await SystemNavigator.pop();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Copies, validates and stages a core without changing the active runtime.
   /// The settings UI must ask the user whether to restart now or apply it on
   /// the next ordinary launch after this future succeeds.
@@ -191,7 +219,7 @@ class CoreLibraryManager {
         ..['selected'] = true
         ..['attempting'] = false
         ..['importedFile'] = finalName
-        ..['version'] = null
+        ..['importedVersion'] = null
         ..['recoveryNotice'] = false;
       try {
         await _writeState(saved);
@@ -259,11 +287,12 @@ class CoreLibraryManager {
     if (selected && saved['attempting'] == true) {
       await _deleteManagedFile(importedName);
       saved = {
+        ...saved,
         'selected': false,
         'attempting': false,
         'recoveryNotice': true,
-        'version': saved['version'],
       };
+      saved.remove('importedFile');
       await _writeState(saved);
     } else if (selected) {
       final file = await _managedFile(importedName);
@@ -275,11 +304,12 @@ class CoreLibraryManager {
         await _writeState(saved);
       } else {
         saved = {
+          ...saved,
           'selected': false,
           'attempting': false,
           'recoveryNotice': true,
-          'version': saved['version'],
         };
+        saved.remove('importedFile');
         await _writeState(saved);
       }
     }
@@ -292,7 +322,9 @@ class CoreLibraryManager {
   Future<void> recordVersion(String version) async {
     await prepareForStartup();
     final saved = await _readState();
-    saved['version'] = version;
+    saved
+      ..['activeFile'] = _activeImportedFileName
+      ..['activeVersion'] = version;
     await _writeState(saved);
     _publish(saved);
   }
@@ -306,7 +338,7 @@ class CoreLibraryManager {
       ..['selected'] = false
       ..['attempting'] = false
       ..remove('importedFile')
-      ..['version'] = null
+      ..remove('importedVersion')
       ..['recoveryNotice'] = false;
     await _writeState(saved);
     _publish(saved);
@@ -361,11 +393,22 @@ class CoreLibraryManager {
         final validName =
             importedFile is String &&
             RegExp(r'^[A-Za-z0-9_-]+\.(so|dll|dylib)$').hasMatch(importedFile);
+        final activeFile = decoded['activeFile'];
+        final validActiveFile =
+            activeFile == null ||
+            (activeFile is String &&
+                RegExp(
+                  r'^[A-Za-z0-9_-]+\.(so|dll|dylib)$',
+                ).hasMatch(activeFile));
         return <String, dynamic>{
           'selected': decoded['selected'] == true && validName,
           'attempting': decoded['attempting'] == true,
           if (validName) 'importedFile': importedFile,
-          if (decoded['version'] is String) 'version': decoded['version'],
+          if (validActiveFile) 'activeFile': activeFile,
+          if (decoded['activeVersion'] is String)
+            'activeVersion': decoded['activeVersion'],
+          if (decoded['importedVersion'] is String)
+            'importedVersion': decoded['importedVersion'],
           'recoveryNotice': decoded['recoveryNotice'] == true,
         };
       }
@@ -415,11 +458,17 @@ class CoreLibraryManager {
     final importedName = saved['selected'] == true
         ? saved['importedFile'] as String?
         : null;
+    final activeVersion = saved['activeFile'] == _activeImportedFileName
+        ? saved['activeVersion'] as String?
+        : null;
     state.value = CoreLibraryState(
       source: importedName == null
           ? CoreLibrarySource.bundled
           : CoreLibrarySource.imported,
-      version: saved['version'] as String?,
+      activeSource: _activeImportedFileName == null
+          ? CoreLibrarySource.bundled
+          : CoreLibrarySource.imported,
+      version: activeVersion,
       importedFileName: importedName,
       pendingRestart: importedName != _activeImportedFileName,
       recoveryNotice: saved['recoveryNotice'] == true,
@@ -577,7 +626,14 @@ class CoreLibraryManager {
       }
       return;
     }
-    final chmod = ffi.DynamicLibrary.process()
+    final chmodLibrary = ffi.DynamicLibrary.open(
+      Platform.isAndroid
+          ? 'libc.so'
+          : Platform.isLinux
+          ? 'libc.so.6'
+          : 'libSystem.B.dylib',
+    );
+    final chmod = chmodLibrary
         .lookupFunction<
           ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Uint32),
           int Function(ffi.Pointer<Utf8>, int)
@@ -589,6 +645,7 @@ class CoreLibraryManager {
       }
     } finally {
       calloc.free(path);
+      chmodLibrary.close();
     }
   }
 }
