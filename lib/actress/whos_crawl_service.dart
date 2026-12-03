@@ -98,6 +98,7 @@ Future<String?> validateWhosSaveDir(String dir) async {
 /// 分数。页数百分比口径（用户 22:32）：已爬页/总页数。
 class WhosCrawlRunStatus {
   const WhosCrawlRunStatus({
+    this.jobLabel = 'whos',
     this.stageLabel = '',
     this.stageDone = 0,
     this.stageTotal = 0,
@@ -107,6 +108,9 @@ class WhosCrawlRunStatus {
     this.failedPages = 0,
   });
 
+  /// 当前任务的站点显示名（进度面/小条据此称呼，站点维度
+  /// 通用化后不再写死 whos）。
+  final String jobLabel;
   final String stageLabel;
   final int stageDone;
   final int stageTotal;
@@ -245,6 +249,7 @@ class WhosCrawlRunner {
         ? (_pagesDone / _pagesTotal).clamp(0, 1).toDouble()
         : 0.0;
     whosCrawlStatus.value = WhosCrawlRunStatus(
+      jobLabel: 'whos',
       stageLabel: _stageLabel,
       stageDone: _stageDone,
       stageTotal: _stageTotal,
@@ -1374,35 +1379,7 @@ class WhosCrawlRunner {
       );
       await db.close();
 
-      // 换名落位（旧文件先改 .bak、新文件顶上、再删 .bak：
-      // 中途被杀也至少留一份完整的）。
-      final bak = File('$targetPath.bak');
-      if (await bak.exists()) await bak.delete();
-      if (await target.exists()) await target.rename(bak.path);
-      await staging.rename(targetPath);
-      if (await bak.exists()) await bak.delete();
-
-      // .sql 是同一个库的另一种形态：随库更新重导同一个
-      // 文件（先写 .tmp 再换名）。
-      final sqlTmp = File('$saveDir/$whosLibraryBaseName.sql.tmp');
-      if (await sqlTmp.exists()) await sqlTmp.delete();
-      final readDb = await dbOpener(targetPath, readOnly: true);
-      try {
-        final exporter = ActressDbExporter();
-        final exported = await exporter.exportSql(
-          store: SqfliteActressExportStore(readDb),
-          outPath: sqlTmp.path,
-          compressed: false,
-        );
-        if (!exported.ok) {
-          throw StateError(exported.error ?? '.sql 导出失败');
-        }
-      } finally {
-        await readDb.close();
-      }
-      final sqlTarget = File('$saveDir/$whosLibraryBaseName.sql');
-      if (await sqlTarget.exists()) await sqlTarget.delete();
-      await sqlTmp.rename(sqlTarget.path);
+      await finalizeCrawlLibraryFile(saveDir: saveDir, dbOpener: dbOpener);
       _log('已并入累积库：$targetPath（本轮处理作品 $mergedVideos 部）');
       return result;
     } catch (e) {
@@ -1414,8 +1391,54 @@ class WhosCrawlRunner {
   }
 }
 
+/// 并入中的 staging 库文件名（各站跑批器共用同一个：同一
+/// 时刻 ImportJobService 只跑一个任务，不会相撞）。
+const crawlLibraryStagingName = '.whos_library_building.db';
+
+/// 累积库收尾（whos 与苹果CMS 跑批器共用）：staging 换名
+/// 落位成正式库（旧文件先改 .bak、新文件顶上、再删 .bak，
+/// 中途被杀也至少留一份完整的），再把 .sql 按同库重导同
+/// 一个文件（先写 .tmp 再换名）。导出器是通用导表，库里
+/// 全部表（女优库主表/whos 扩展表/站点分区表）都进 .sql。
+Future<void> finalizeCrawlLibraryFile({
+  required String saveDir,
+  required WhosDbOpener dbOpener,
+}) async {
+  final stagingPath = '$saveDir/$crawlLibraryStagingName';
+  final targetPath = '$saveDir/$whosLibraryBaseName.db';
+  final staging = File(stagingPath);
+  final target = File(targetPath);
+  final bak = File('$targetPath.bak');
+  if (await bak.exists()) await bak.delete();
+  if (await target.exists()) await target.rename(bak.path);
+  await staging.rename(targetPath);
+  if (await bak.exists()) await bak.delete();
+
+  final sqlTmp = File('$saveDir/$whosLibraryBaseName.sql.tmp');
+  if (await sqlTmp.exists()) await sqlTmp.delete();
+  final readDb = await dbOpener(targetPath, readOnly: true);
+  try {
+    final exporter = ActressDbExporter();
+    final exported = await exporter.exportSql(
+      store: SqfliteActressExportStore(readDb),
+      outPath: sqlTmp.path,
+      compressed: false,
+    );
+    if (!exported.ok) {
+      throw StateError(exported.error ?? '.sql 导出失败');
+    }
+  } finally {
+    await readDb.close();
+  }
+  final sqlTarget = File('$saveDir/$whosLibraryBaseName.sql');
+  if (await sqlTarget.exists()) await sqlTarget.delete();
+  await sqlTmp.rename(sqlTarget.path);
+}
+
 /// 一键爬取任务发起（挂 ImportJobService，与数据库导入共
 /// 用同一台后台任务机：已有任务在跑时 start 回 false）。
+/// 按设置里的站点分发：whos 走专用跑批器，苹果CMS 站走
+/// 通用跑批器——同一个任务名、同一本状态与日志。
 class WhosCrawlJob {
   WhosCrawlJob._();
 
