@@ -58,7 +58,7 @@ fn video_model_body_has_the_single_episode_shape() {
 #[test]
 fn video_tab_query_carries_the_official_get_video_model_fields() {
     let query = video_tab_query("vid-9");
-    let pairs: Vec<(&str, &str)> = query.iter().copied().collect();
+    let pairs: Vec<(&str, &str)> = query.to_vec();
     assert_eq!(
         pairs,
         vec![
