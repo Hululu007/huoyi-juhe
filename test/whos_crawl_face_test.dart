@@ -66,7 +66,9 @@ void main() {
     await _pumpHost(tester);
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    expect(find.text('whos 一键爬取'), findsOneWidget);
+    expect(find.text('一键爬取'), findsOneWidget);
+    expect(find.byKey(const ValueKey('whos-crawl-site-name')), findsOneWidget);
+    expect(find.textContaining('whos（专用爬法'), findsOneWidget);
     expect(find.text('整站全量'), findsOneWidget);
     expect(find.text('按分类爬'), findsOneWidget);
     expect(find.text('按女优爬'), findsOneWidget);
@@ -87,6 +89,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('女优名'), findsOneWidget);
     expect(find.text('影片库'), findsNothing);
+  });
+
+  testWidgets('选站：拉选窗口点选影视站，按女优模式消失、站点持久化', (
+    tester,
+  ) async {
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('按女优爬'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('whos-crawl-pick-site')));
+    await tester.pumpAndSettle();
+    expect(find.text('选择站点（都是已有爬法的站）'), findsOneWidget);
+    // 拉选清单里有 whos 与资源站，拉选窗里没有填网址的入口。
+    expect(find.text('暴风资源'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      findsNothing,
+    );
+
+    await tester.tap(find.text('暴风资源'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暴风资源（苹果CMS 通用爬法'), findsOneWidget);
+    // 影视站没有「按女优」模式（whos 专属）。
+    expect(find.text('按女优爬'), findsNothing);
+    expect(find.text('整站全量'), findsOneWidget);
+    expect(find.text('按分类爬'), findsOneWidget);
+
+    // 站点选择已持久化。
+    final saved = await WhosCrawlSettingsStore.load();
+    expect(saved.siteId, 'baofengzy');
+
+    // 分类现拉在测试环境取不到（HttpClient 被测试框架
+    // 挡下）：把重试的假时钟推完，窗口不许卡死。
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(find.byKey(const ValueKey('whos-crawl-dialog')), findsOneWidget);
   });
 
   testWidgets('设置持久化：打开窗口就是上次的样子', (tester) async {

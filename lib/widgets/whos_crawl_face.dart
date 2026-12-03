@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../actress/actress_storage_access.dart';
+import '../actress/crawl_site.dart';
 import '../actress/import_job_service.dart';
+import '../actress/maccms_crawl_service.dart';
 import '../actress/whos_crawl.dart';
 import '../actress/whos_crawl_service.dart';
 import '../actress/whos_json_index.dart';
@@ -159,6 +163,12 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
   String? _formError;
   String _effectiveDir = '';
 
+  // 苹果CMS 站的分类清单（打开窗口/切站时现拉，拉到后存
+  // 一份在本地、下次先显缓存再刷新）。
+  List<MaccmsCategory>? _siteCats;
+  String? _siteCatsError;
+  var _siteCatsLoading = false;
+
   final _actressController = TextEditingController();
   final _videoStartController = TextEditingController();
   final _videoLimitController = TextEditingController();
@@ -234,6 +244,117 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
           ? ''
           : '${settings.topicPageLimit}';
     });
+    _refreshSiteCats();
+  }
+
+  CrawlSiteEntry get _site =>
+      crawlSiteById(_settings.siteId) ?? crawlSiteCatalog.first;
+
+  bool get _isMaccms => _site.kind == CrawlSiteKind.maccms;
+
+  /// 苹果CMS 站分类：先显本地缓存、再现拉刷新；拉不到把
+  /// 中文原因摆在分类区（开始爬时跑批器还会再拉一次）。
+  Future<void> _refreshSiteCats() async {
+    if (!_isMaccms) {
+      _siteCats = null;
+      _siteCatsError = null;
+      return;
+    }
+    final siteId = _settings.siteId;
+    final cached = await _loadCachedSiteCats(siteId);
+    if (!mounted || _settings.siteId != siteId) return;
+    if (cached != null) setState(() => _siteCats = cached);
+    setState(() {
+      _siteCatsLoading = true;
+      _siteCatsError = null;
+    });
+    final fetcher = HttpMaccmsFetcher().call;
+    final apiBase = await probeMaccmsApi(fetcher, _site.baseUrl);
+    if (!mounted || _settings.siteId != siteId) return;
+    if (apiBase == null) {
+      setState(() {
+        _siteCatsLoading = false;
+        _siteCatsError = '这个站的分类暂时没拉到（网络问题或没探到标准接口），开始爬时会自动再拉';
+      });
+      return;
+    }
+    final reply = decodeMaccmsReply(await fetcher('$apiBase?ac=list&pg=1'));
+    if (!mounted || _settings.siteId != siteId) return;
+    final cats = reply == null
+        ? const <MaccmsCategory>[]
+        : parseMaccmsCategories(reply);
+    setState(() {
+      _siteCatsLoading = false;
+      _siteCats = cats;
+      _siteCatsError = cats.isEmpty ? '这个站没回分类清单' : null;
+    });
+    if (cats.isNotEmpty) await _saveCachedSiteCats(siteId, cats);
+  }
+
+  static const _siteCatsCacheKey = 'crawl_site_cats_v1';
+
+  Future<List<MaccmsCategory>?> _loadCachedSiteCats(String siteId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_siteCatsCacheKey);
+      if (raw == null) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final list = decoded[siteId];
+      if (list is! List) return null;
+      return [
+        for (final item in list)
+          if (item is Map)
+            MaccmsCategory.fromJson(item.map((k, v) => MapEntry('$k', v))),
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveCachedSiteCats(
+    String siteId,
+    List<MaccmsCategory> cats,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_siteCatsCacheKey);
+      final map = <String, Object?>{};
+      if (raw != null) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) => map['$k'] = v);
+        }
+      }
+      map[siteId] = [for (final cat in cats) cat.toJson()];
+      await prefs.setString(_siteCatsCacheKey, jsonEncode(map));
+    } catch (_) {}
+  }
+
+  /// 选站（拉选窗口点选）：站点持久化随设置存；切站后分
+  /// 类勾选清零（回到「全部类别」）、按女优模式只对 whos
+  /// 存在、选了影视站自动退回整站全量。
+  Future<void> _pickSite() async {
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => _SitePicker(currentSiteId: _settings.siteId),
+    );
+    if (picked == null || picked == _settings.siteId || !mounted) return;
+    setState(() {
+      _settings = _settings.copyWith(
+        siteId: picked,
+        siteCats: const {},
+        mode: _settings.mode == WhosCrawlMode.actress &&
+                crawlSiteById(picked)?.kind != CrawlSiteKind.whos
+            ? WhosCrawlMode.full
+            : _settings.mode,
+      );
+      _formError = null;
+      _siteCats = null;
+      _siteCatsError = null;
+    });
+    await WhosCrawlSettingsStore.save(_collectSettings());
+    _refreshSiteCats();
   }
 
   int _intOf(TextEditingController c, {required int fallback}) {
@@ -324,7 +445,8 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
 
   Future<void> _start() async {
     final settings = _collectSettings();
-    if (settings.mode == WhosCrawlMode.actress &&
+    if (!_isMaccms &&
+        settings.mode == WhosCrawlMode.actress &&
         settings.actressName.trim().isEmpty) {
       setState(() => _formError = '按女优爬要先填女优名，或从演员索引里选一位');
       return;
@@ -347,7 +469,7 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
       _etaSamples.clear();
       _etaText = '';
     });
-    final started = await WhosCrawlJob.start(settings: settings);
+    final started = await startSiteCrawlJob(settings: settings);
     if (!mounted) return;
     if (!started) {
       setState(() => _formError = '已有导入或爬取任务在跑，等它完了再开始');
@@ -442,7 +564,7 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
           const SizedBox(width: 6),
           const Expanded(
             child: Text(
-              'whos 一键爬取',
+              '一键爬取',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 14,
@@ -503,22 +625,31 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _siteRow(),
+            const SizedBox(height: 6),
             Row(
               children: [
                 _modeOption(WhosCrawlMode.full, '整站全量'),
                 _modeOption(WhosCrawlMode.category, '按分类爬'),
-                _modeOption(WhosCrawlMode.actress, '按女优爬'),
+                // 「按女优」是 whos 专属模式：选了影视站不出现。
+                if (!_isMaccms) _modeOption(WhosCrawlMode.actress, '按女优爬'),
               ],
             ),
             if (_settings.mode == WhosCrawlMode.full)
-              const Padding(
-                padding: EdgeInsets.only(top: 4),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  '全部数据面、全部类别都爬，详情页逐个补全',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF555555)),
+                  _isMaccms
+                      ? '这个站的全部类别都爬，详情页逐个取播放线路'
+                      : '全部数据面、全部类别都爬，详情页逐个补全',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF555555),
+                  ),
                 ),
               ),
-            if (_settings.mode == WhosCrawlMode.category) _categoryGroups(),
+            if (_settings.mode == WhosCrawlMode.category)
+              _isMaccms ? _siteCategoryGroup() : _categoryGroups(),
             if (_settings.mode == WhosCrawlMode.actress) _actressPicker(),
             const SizedBox(height: 6),
             _pageFields(),
@@ -535,6 +666,80 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
           ],
         ),
       ),
+    );
+  }
+
+  /// 站点行：当前站点（拉选清单里选，地址与爬法自带，
+  /// 不给填网址）＋「选择站点」按钮。
+  Widget _siteRow() {
+    return Row(
+      children: [
+        const Text(
+          '站点',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '${_site.name}（${_site.logicLabel}）',
+            key: const ValueKey('whos-crawl-site-name'),
+            style: const TextStyle(fontSize: 13),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        TextButton(
+          key: const ValueKey('whos-crawl-pick-site'),
+          onPressed: _pickSite,
+          child: const Text('选择站点'),
+        ),
+      ],
+    );
+  }
+
+  /// 苹果CMS 站的分类勾选（该站自己的分类清单；不勾任何
+  /// 一个 = 全部类别）。
+  Widget _siteCategoryGroup() {
+    final cats = _siteCats;
+    if (cats == null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(
+          _siteCatsError ?? '正在拉这个站的分类…',
+          style: TextStyle(
+            fontSize: 12,
+            color: _siteCatsError == null
+                ? const Color(0xFF555555)
+                : const Color(0xFFC00000),
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _chipGroup('类别（不勾 = 全部）', [
+          for (final cat in cats)
+            _toggleChip(
+              label: cat.typeName,
+              selected: _settings.siteCats.contains('${cat.typeId}'),
+              onTap: () => setState(() {
+                final next = {..._settings.siteCats};
+                if (!next.remove('${cat.typeId}')) {
+                  next.add('${cat.typeId}');
+                }
+                _settings = _settings.copyWith(siteCats: next);
+              }),
+            ),
+        ]),
+        if (_siteCatsLoading)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              '正在刷新这个站的分类…',
+              style: TextStyle(fontSize: 12, color: Color(0xFF555555)),
+            ),
+          ),
+      ],
     );
   }
 
@@ -761,6 +966,17 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
 
   Widget _pageFields() {
     final mode = _settings.mode;
+    if (_isMaccms) {
+      // 苹果CMS 站只有列表页数设置（按类别逐类适用）。
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          _numberField('起始页', _videoStartController, hint: '1'),
+          _numberField('每类爬多少页', _videoLimitController),
+        ],
+      );
+    }
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -1019,6 +1235,76 @@ class _ActressIndexPickerState extends State<_ActressIndexPicker> {
   }
 }
 
+/// 选站拉选窗口：列出全部「已有爬法」的站（whos 专用爬
+/// 法 + 苹果CMS 通用爬法），点选即换站。不给填网址的入
+/// 口——清单里没有的站不出现（用户 2026-12-03 23:24 令）。
+class _SitePicker extends StatelessWidget {
+  const _SitePicker({required this.currentSiteId});
+
+  final String currentSiteId;
+
+  @override
+  Widget build(BuildContext context) {
+    final whosEntries = [
+      for (final e in crawlSiteCatalog)
+        if (e.kind == CrawlSiteKind.whos) e,
+    ];
+    final maccmsEntries = [
+      for (final e in crawlSiteCatalog)
+        if (e.kind == CrawlSiteKind.maccms) e,
+    ];
+    return AlertDialog(
+      title: const Text('选择站点（都是已有爬法的站）'),
+      content: SizedBox(
+        width: 340,
+        height: 420,
+        child: ListView(
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                '专用爬法',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final entry in whosEntries) _row(context, entry),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                '苹果CMS 通用爬法（资源站）',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final entry in maccmsEntries) _row(context, entry),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+      ],
+    );
+  }
+
+  Widget _row(BuildContext context, CrawlSiteEntry entry) {
+    final selected = entry.id == currentSiteId;
+    final host = entry.kind == CrawlSiteKind.whos
+        ? 'whos.tv'
+        : Uri.parse(entry.baseUrl).host;
+    return ListTile(
+      dense: true,
+      title: Text(entry.name),
+      subtitle: Text(host),
+      trailing: selected
+          ? const Icon(Icons.check_circle, color: Color(0xFF0058E6))
+          : null,
+      onTap: () => Navigator.of(context).pop(entry.id),
+    );
+  }
+}
+
 /// 最小化悬浮小条：只认 whos 任务（sourceName 认领），点
 /// 开还原窗口，终局点 × 关掉提示。
 class WhosCrawlStrip extends StatelessWidget {
@@ -1038,18 +1324,19 @@ class WhosCrawlStrip extends StatelessWidget {
               return const SizedBox.shrink();
             }
             final running = state.running;
+            final siteLabel = whosCrawlStatus.value.jobLabel;
             final String label;
             final IconData icon;
             if (running) {
               final status = whosCrawlStatus.value;
-              label = 'whos 爬取中 ${(status.fraction * 100).round()}%'
+              label = '$siteLabel 爬取中 ${(status.fraction * 100).round()}%'
                   '（${status.pagesDone}/${status.pagesTotal} 页）';
               icon = Icons.downloading_rounded;
             } else if (state.phase == ImportJobPhase.succeeded) {
-              label = 'whos 爬取完成';
+              label = '$siteLabel 爬取完成';
               icon = Icons.check_circle_outline_rounded;
             } else {
-              label = 'whos 爬取失败';
+              label = '$siteLabel 爬取失败';
               icon = Icons.error_outline_rounded;
             }
             return Material(

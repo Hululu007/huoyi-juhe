@@ -98,6 +98,7 @@ Future<String?> validateWhosSaveDir(String dir) async {
 /// 分数。页数百分比口径（用户 22:32）：已爬页/总页数。
 class WhosCrawlRunStatus {
   const WhosCrawlRunStatus({
+    this.jobLabel = 'whos',
     this.stageLabel = '',
     this.stageDone = 0,
     this.stageTotal = 0,
@@ -107,6 +108,9 @@ class WhosCrawlRunStatus {
     this.failedPages = 0,
   });
 
+  /// 当前任务的站点显示名（进度面/小条据此称呼，站点维度
+  /// 通用化后不再写死 whos）。
+  final String jobLabel;
   final String stageLabel;
   final int stageDone;
   final int stageTotal;
@@ -194,6 +198,29 @@ class WhosCrawlStore {
   }
 }
 
+/// 累积库的 whos 区表结构（女优库主表 + whos 扩展表）。
+/// 站点跑批器并入时也整套建齐：不管先爬哪家站，累积库
+/// 文件永远是完整 slim 形态。
+const whosCrawlDdl = <String>[
+    'CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS actresses(cate_id TEXT PRIMARY KEY, name TEXT, avatar TEXT, sex TEXT)',
+    'CREATE TABLE IF NOT EXISTS videos(vod_id TEXT PRIMARY KEY, title TEXT, pic_url TEXT, category TEXT, tags TEXT, stills TEXT)',
+    'CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)',
+    'CREATE TABLE IF NOT EXISTS video_play_urls(vod_id TEXT NOT NULL, play_url TEXT NOT NULL, play_from TEXT NOT NULL DEFAULT \'\', PRIMARY KEY(vod_id, play_url))',
+    'CREATE TABLE IF NOT EXISTS video_actress(vod_id TEXT NOT NULL, cate_id TEXT NOT NULL, PRIMARY KEY(vod_id, cate_id))',
+    'CREATE INDEX IF NOT EXISTS idx_va_cate ON video_actress(cate_id)',
+    'CREATE TABLE IF NOT EXISTS tags(tag_name TEXT PRIMARY KEY)',
+    // whos 扩展表（现行库表原样不动，六面里排行/帧/专题/
+    // 详情细项按性质另表存，读库层不认的表不影响主表）。
+    'CREATE TABLE IF NOT EXISTS whos_video_detail(vod_id TEXT PRIMARY KEY, code TEXT, pubdate TEXT, year TEXT, rating TEXT, duration TEXT)',
+    'CREATE TABLE IF NOT EXISTS whos_actress_extra(name TEXT PRIMARY KEY, works INTEGER, rating TEXT)',
+    'CREATE TABLE IF NOT EXISTS whos_ranking(sub TEXT, period TEXT, rank_no INTEGER, kind TEXT, code TEXT, name TEXT, pic TEXT, frame_id TEXT, PRIMARY KEY(sub, period, rank_no))',
+    'CREATE TABLE IF NOT EXISTS whos_frames(frame_id TEXT, dim_slug TEXT, dim TEXT, img TEXT, time_sec INTEGER, caption TEXT, code TEXT, PRIMARY KEY(frame_id, dim_slug))',
+    'CREATE TABLE IF NOT EXISTS whos_frame_tags(dim_slug TEXT, tag_name TEXT, PRIMARY KEY(dim_slug, tag_name))',
+    'CREATE TABLE IF NOT EXISTS whos_topics(topic_id TEXT PRIMARY KEY, category TEXT, title TEXT, pic TEXT)',
+    'CREATE TABLE IF NOT EXISTS whos_topic_videos(topic_id TEXT, code TEXT, PRIMARY KEY(topic_id, code))',
+  ];
+
 /// 一键爬取跑批器。由 [WhosCrawlJob.start] 挂到
 /// ImportJobService 上执行；直接构造供测试。
 class WhosCrawlRunner {
@@ -245,6 +272,7 @@ class WhosCrawlRunner {
         ? (_pagesDone / _pagesTotal).clamp(0, 1).toDouble()
         : 0.0;
     whosCrawlStatus.value = WhosCrawlRunStatus(
+      jobLabel: 'whos',
       stageLabel: _stageLabel,
       stageDone: _stageDone,
       stageTotal: _stageTotal,
@@ -1018,25 +1046,7 @@ class WhosCrawlRunner {
   // 注：主表不带 WITHOUT ROWID——现行 .sql 导出器按 rowid
   // 分页读表，WITHOUT ROWID 表会让导出断链；瘦身格式门只
   // 查表与列、不查 rowid 形态，去掉不影响当外置库用。
-  static const _ddl = <String>[
-    'CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS actresses(cate_id TEXT PRIMARY KEY, name TEXT, avatar TEXT, sex TEXT)',
-    'CREATE TABLE IF NOT EXISTS videos(vod_id TEXT PRIMARY KEY, title TEXT, pic_url TEXT, category TEXT, tags TEXT, stills TEXT)',
-    'CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)',
-    'CREATE TABLE IF NOT EXISTS video_play_urls(vod_id TEXT NOT NULL, play_url TEXT NOT NULL, play_from TEXT NOT NULL DEFAULT \'\', PRIMARY KEY(vod_id, play_url))',
-    'CREATE TABLE IF NOT EXISTS video_actress(vod_id TEXT NOT NULL, cate_id TEXT NOT NULL, PRIMARY KEY(vod_id, cate_id))',
-    'CREATE INDEX IF NOT EXISTS idx_va_cate ON video_actress(cate_id)',
-    'CREATE TABLE IF NOT EXISTS tags(tag_name TEXT PRIMARY KEY)',
-    // whos 扩展表（现行库表原样不动，六面里排行/帧/专题/
-    // 详情细项按性质另表存，读库层不认的表不影响主表）。
-    'CREATE TABLE IF NOT EXISTS whos_video_detail(vod_id TEXT PRIMARY KEY, code TEXT, pubdate TEXT, year TEXT, rating TEXT, duration TEXT)',
-    'CREATE TABLE IF NOT EXISTS whos_actress_extra(name TEXT PRIMARY KEY, works INTEGER, rating TEXT)',
-    'CREATE TABLE IF NOT EXISTS whos_ranking(sub TEXT, period TEXT, rank_no INTEGER, kind TEXT, code TEXT, name TEXT, pic TEXT, frame_id TEXT, PRIMARY KEY(sub, period, rank_no))',
-    'CREATE TABLE IF NOT EXISTS whos_frames(frame_id TEXT, dim_slug TEXT, dim TEXT, img TEXT, time_sec INTEGER, caption TEXT, code TEXT, PRIMARY KEY(frame_id, dim_slug))',
-    'CREATE TABLE IF NOT EXISTS whos_frame_tags(dim_slug TEXT, tag_name TEXT, PRIMARY KEY(dim_slug, tag_name))',
-    'CREATE TABLE IF NOT EXISTS whos_topics(topic_id TEXT PRIMARY KEY, category TEXT, title TEXT, pic TEXT)',
-    'CREATE TABLE IF NOT EXISTS whos_topic_videos(topic_id TEXT, code TEXT, PRIMARY KEY(topic_id, code))',
-  ];
+  static const _ddl = whosCrawlDdl;
 
   String _cateIdFor(String actressName) =>
       'whos_${md5.convert(utf8.encode(actressName)).toString().substring(0, 24)}';
@@ -1374,35 +1384,7 @@ class WhosCrawlRunner {
       );
       await db.close();
 
-      // 换名落位（旧文件先改 .bak、新文件顶上、再删 .bak：
-      // 中途被杀也至少留一份完整的）。
-      final bak = File('$targetPath.bak');
-      if (await bak.exists()) await bak.delete();
-      if (await target.exists()) await target.rename(bak.path);
-      await staging.rename(targetPath);
-      if (await bak.exists()) await bak.delete();
-
-      // .sql 是同一个库的另一种形态：随库更新重导同一个
-      // 文件（先写 .tmp 再换名）。
-      final sqlTmp = File('$saveDir/$whosLibraryBaseName.sql.tmp');
-      if (await sqlTmp.exists()) await sqlTmp.delete();
-      final readDb = await dbOpener(targetPath, readOnly: true);
-      try {
-        final exporter = ActressDbExporter();
-        final exported = await exporter.exportSql(
-          store: SqfliteActressExportStore(readDb),
-          outPath: sqlTmp.path,
-          compressed: false,
-        );
-        if (!exported.ok) {
-          throw StateError(exported.error ?? '.sql 导出失败');
-        }
-      } finally {
-        await readDb.close();
-      }
-      final sqlTarget = File('$saveDir/$whosLibraryBaseName.sql');
-      if (await sqlTarget.exists()) await sqlTarget.delete();
-      await sqlTmp.rename(sqlTarget.path);
+      await finalizeCrawlLibraryFile(saveDir: saveDir, dbOpener: dbOpener);
       _log('已并入累积库：$targetPath（本轮处理作品 $mergedVideos 部）');
       return result;
     } catch (e) {
@@ -1414,8 +1396,54 @@ class WhosCrawlRunner {
   }
 }
 
+/// 并入中的 staging 库文件名（各站跑批器共用同一个：同一
+/// 时刻 ImportJobService 只跑一个任务，不会相撞）。
+const crawlLibraryStagingName = '.whos_library_building.db';
+
+/// 累积库收尾（whos 与苹果CMS 跑批器共用）：staging 换名
+/// 落位成正式库（旧文件先改 .bak、新文件顶上、再删 .bak，
+/// 中途被杀也至少留一份完整的），再把 .sql 按同库重导同
+/// 一个文件（先写 .tmp 再换名）。导出器是通用导表，库里
+/// 全部表（女优库主表/whos 扩展表/站点分区表）都进 .sql。
+Future<void> finalizeCrawlLibraryFile({
+  required String saveDir,
+  required WhosDbOpener dbOpener,
+}) async {
+  final stagingPath = '$saveDir/$crawlLibraryStagingName';
+  final targetPath = '$saveDir/$whosLibraryBaseName.db';
+  final staging = File(stagingPath);
+  final target = File(targetPath);
+  final bak = File('$targetPath.bak');
+  if (await bak.exists()) await bak.delete();
+  if (await target.exists()) await target.rename(bak.path);
+  await staging.rename(targetPath);
+  if (await bak.exists()) await bak.delete();
+
+  final sqlTmp = File('$saveDir/$whosLibraryBaseName.sql.tmp');
+  if (await sqlTmp.exists()) await sqlTmp.delete();
+  final readDb = await dbOpener(targetPath, readOnly: true);
+  try {
+    final exporter = ActressDbExporter();
+    final exported = await exporter.exportSql(
+      store: SqfliteActressExportStore(readDb),
+      outPath: sqlTmp.path,
+      compressed: false,
+    );
+    if (!exported.ok) {
+      throw StateError(exported.error ?? '.sql 导出失败');
+    }
+  } finally {
+    await readDb.close();
+  }
+  final sqlTarget = File('$saveDir/$whosLibraryBaseName.sql');
+  if (await sqlTarget.exists()) await sqlTarget.delete();
+  await sqlTmp.rename(sqlTarget.path);
+}
+
 /// 一键爬取任务发起（挂 ImportJobService，与数据库导入共
 /// 用同一台后台任务机：已有任务在跑时 start 回 false）。
+/// 按设置里的站点分发：whos 走专用跑批器，苹果CMS 站走
+/// 通用跑批器——同一个任务名、同一本状态与日志。
 class WhosCrawlJob {
   WhosCrawlJob._();
 
