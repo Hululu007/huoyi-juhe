@@ -160,7 +160,7 @@ class CoreLibraryManager {
   }
 
   /// Relaunches the app after the user explicitly chose the immediate option.
-  /// Android schedules the new process natively before exiting this process.
+  /// Android hands off to a native restart process before exiting this process.
   Future<bool> restartNow() async {
     if (Platform.isAndroid) {
       try {

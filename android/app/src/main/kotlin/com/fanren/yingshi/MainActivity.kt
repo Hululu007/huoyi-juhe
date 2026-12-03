@@ -1,16 +1,8 @@
 package com.fanren.yingshi
 
-import android.app.ActivityOptions
-import android.app.AlarmManager
-import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -28,8 +20,9 @@ class MainActivity : FlutterActivity() {
     private var volumeKeyEnabled = false
     private var volumeChannel: MethodChannel? = null
     // 导入核心立即重启通道（fqapp/core_restart）：导入核心选「立即重启
-    // 生效」时，Dart 侧 CoreLibraryManager.restartNow 走此通道，原生用
-    // AlarmManager 定时拉起自身后杀进程（上游 imported core 15 号笔）。
+    // 生效」时，Dart 侧 CoreLibraryManager.restartNow 走此通道，原生改走
+    // CoreRestartActivity 前台进程交接杀主进程后拉起（上游 imported core
+    // 15 号笔的 AlarmManager 形态已被 16 号笔取代）。
     private var coreRestartChannel: MethodChannel? = null
     // .exe 文件关联：文件管理器点 .exe 唤起本 App 时，VIEW/EDIT
     // intent 的数据 Uri 先存这里，Dart 侧经 fqapp/fxp_intake 通道
@@ -165,24 +158,12 @@ class MainActivity : FlutterActivity() {
 
     private fun scheduleAppRestart(result: MethodChannel.Result) {
         try {
-            val intent = Intent(this, MainActivity::class.java).apply {
+            val intent = Intent(this, CoreRestartActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                action = "${packageName}.CORE_RESTART"
+                putExtra(CoreRestartActivity.EXTRA_MAIN_PID, android.os.Process.myPid())
             }
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + RESTART_DELAY_MILLIS,
-                createRestartPendingIntent(intent),
-            )
+            startActivity(intent)
             result.success(true)
-            Handler(Looper.getMainLooper()).postDelayed(
-                {
-                    finishAndRemoveTask()
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                },
-                EXIT_DELAY_MILLIS,
-            )
         } catch (error: Exception) {
             result.error(
                 "RESTART_FAILED",
@@ -190,31 +171,6 @@ class MainActivity : FlutterActivity() {
                 error.message,
             )
         }
-    }
-
-    private fun createRestartPendingIntent(intent: Intent): PendingIntent {
-        val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return PendingIntent.getActivity(this, CORE_RESTART_REQUEST_CODE, intent, flags)
-        }
-
-        val backgroundStartMode =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
-            } else {
-                @Suppress("DEPRECATION")
-                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-            }
-        val options =
-            ActivityOptions.makeBasic()
-                .setPendingIntentCreatorBackgroundActivityStartMode(backgroundStartMode)
-        return PendingIntent.getActivity(
-            this,
-            CORE_RESTART_REQUEST_CODE,
-            intent,
-            flags,
-            options.toBundle(),
-        )
     }
 
     /// 已安装的应用模块插件版本（versionName）；未安装回 null。
@@ -340,11 +296,5 @@ class MainActivity : FlutterActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
-    }
-
-    private companion object {
-        const val CORE_RESTART_REQUEST_CODE = 0xF042
-        const val RESTART_DELAY_MILLIS = 1_500L
-        const val EXIT_DELAY_MILLIS = 300L
     }
 }

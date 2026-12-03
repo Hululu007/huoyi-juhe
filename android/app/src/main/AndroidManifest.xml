@@ -39,6 +39,13 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>
         <activity
+            android:name=".CoreRestartActivity"
+            android:exported="false"
+            android:process=":core_restart"
+            android:taskAffinity="${applicationId}.core_restart"
+            android:excludeFromRecents="true"
+            android:theme="@style/LaunchTheme"/>
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
