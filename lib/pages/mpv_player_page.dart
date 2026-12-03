@@ -14,6 +14,7 @@ import '../services/drama_download_store.dart';
 import '../services/episode_source_cache.dart';
 import '../services/library_store.dart';
 import '../services/loopback_preheat.dart';
+import '../services/mpv_engine.dart';
 import '../services/mpv_subtitle_delivery.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
@@ -355,7 +356,23 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   Future<mk.Player?> _ensurePlayer() async {
     if (_player != null) return _player;
     try {
-      mk.MediaKit.ensureInitialized();
+      // 引擎外置第 1 步：安卓上 libmpv 在独立引擎包里，先经
+      // MpvEngine 对账＋跨包加载，再把库路径交给 media_kit；
+      // 不可用直接亮八因文案（正常路径已被门面引擎门拦下，
+      // 这里是直达本页时的第二道防线）。非安卓回内置形态，
+      // 与此前无参初始化一致。
+      final readiness = await MpvEngine.instance.ensureReady();
+      if (!readiness.isReady) {
+        if (!_disposed) {
+          setState(() {
+            _loading = false;
+            _errorText = readiness.status!.message;
+            _errorSuggestsExo = true;
+          });
+        }
+        return null;
+      }
+      mk.MediaKit.ensureInitialized(libmpv: readiness.libmpvPath);
       final player = mk.Player(
         configuration: const mk.PlayerConfiguration(
           title: 'fanren-mpv',
