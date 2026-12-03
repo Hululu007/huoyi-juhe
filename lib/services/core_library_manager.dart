@@ -1,11 +1,56 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:ffi/ffi.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../src/rust/frb_generated.dart';
+import 'core_library_binary.dart';
+
 enum CoreLibrarySource { bundled, imported }
+
+enum CoreLibraryImportFailure {
+  unsupportedPlatform,
+  formatMismatch,
+  architectureMismatch,
+  incompleteFile,
+  loadRejected,
+  incompatible,
+  macOSPolicy,
+  fileAccess,
+  permission,
+}
+
+class CoreLibraryImportException implements Exception {
+  const CoreLibraryImportException(this.failure);
+
+  final CoreLibraryImportFailure failure;
+
+  String get message => switch (failure) {
+    CoreLibraryImportFailure.unsupportedPlatform => '当前平台不支持导入核心库',
+    CoreLibraryImportFailure.formatMismatch => '核心库格式与当前平台不匹配',
+    CoreLibraryImportFailure.architectureMismatch => '核心库架构与本机不匹配',
+    CoreLibraryImportFailure.incompleteFile => '核心库文件不完整或头部损坏',
+    CoreLibraryImportFailure.loadRejected => '系统无法加载该核心库',
+    CoreLibraryImportFailure.incompatible => '核心接口与当前 App 不兼容',
+    CoreLibraryImportFailure.macOSPolicy => 'macOS 系统策略拒绝加载该核心库；未修改系统签名设置',
+    CoreLibraryImportFailure.fileAccess => '无法读取或复制核心库文件',
+    CoreLibraryImportFailure.permission => '无法将核心库设为只读',
+  };
+
+  @override
+  String toString() => message;
+}
+
+class CoreLibraryImportResult {
+  const CoreLibraryImportResult(this.fileName);
+
+  final String fileName;
+}
 
 class CoreLibraryState {
   const CoreLibraryState({
@@ -23,6 +68,10 @@ class CoreLibraryState {
   final bool recoveryNotice;
 
   bool get hasImportedCore => importedFileName != null;
+  String get sourceLabel => switch (source) {
+    CoreLibrarySource.bundled => '内置核心',
+    CoreLibrarySource.imported => '导入核心',
+  };
 }
 
 /// Owns the selected core file and its startup recovery journal.
@@ -46,6 +95,7 @@ class CoreLibraryManager {
   Future<void>? _initializing;
   Directory? _backendDirectory;
   String? _activeImportedPath;
+  String? _activeImportedFileName;
   bool _startupUsesImportedCore = false;
   bool _initialized = false;
 
@@ -60,6 +110,111 @@ class CoreLibraryManager {
   /// still using the bundled core.
   String resolveDesktopLibraryPath(String bundledPath) =>
       _activeImportedPath ?? bundledPath;
+
+  static bool get supportedPlatform =>
+      Platform.isAndroid ||
+      Platform.isWindows ||
+      Platform.isLinux ||
+      Platform.isMacOS;
+
+  Future<void> refreshState() async {
+    if (_initialized) return;
+    _publish(await _readState());
+  }
+
+  Future<CoreLibraryImportResult?> pickAndImportCore() async {
+    final target = _currentTarget();
+    final extension = switch (target) {
+      CoreLibraryTarget.androidArmv7 ||
+      CoreLibraryTarget.androidArm64 ||
+      CoreLibraryTarget.linuxX64 => 'so',
+      CoreLibraryTarget.windowsX64 => 'dll',
+      CoreLibraryTarget.macOSArm64 || CoreLibraryTarget.macOSX64 => 'dylib',
+    };
+    final selected = await openFile(
+      acceptedTypeGroups: [
+        XTypeGroup(label: '核心库', extensions: [extension]),
+      ],
+    );
+    if (selected == null) return null;
+    return importCoreFile(selected);
+  }
+
+  /// Copies, validates and stages a core without changing the active runtime.
+  /// The settings UI must ask the user whether to restart now or apply it on
+  /// the next ordinary launch after this future succeeds.
+  Future<CoreLibraryImportResult> importCoreFile(XFile candidate) async {
+    final target = _currentTarget();
+    final backend = await _backendDir();
+    final extension = switch (target) {
+      CoreLibraryTarget.androidArmv7 ||
+      CoreLibraryTarget.androidArm64 ||
+      CoreLibraryTarget.linuxX64 => 'so',
+      CoreLibraryTarget.windowsX64 => 'dll',
+      CoreLibraryTarget.macOSArm64 || CoreLibraryTarget.macOSX64 => 'dylib',
+    };
+    final suffix = DateTime.now().microsecondsSinceEpoch;
+    final temporary = File('${backend.path}/core-candidate-$suffix.$extension');
+    var readOnly = false;
+    try {
+      await _copyInto(candidate, temporary);
+      final bytes = await temporary.readAsBytes();
+      final binary = CoreLibraryBinary.inspect(bytes);
+      CoreLibraryBinary.validateTarget(binary, target);
+      try {
+        await _setReadOnly(temporary, true);
+        readOnly = true;
+      } catch (_) {
+        throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.permission,
+        );
+      }
+      _verifyFrbContract(temporary.path);
+
+      final finalName = 'core-import-$suffix.$extension';
+      final finalFile = File('${backend.path}/$finalName');
+      await temporary.rename(finalFile.path);
+      final saved = await _readState();
+      final previousName = saved['importedFile'] as String?;
+      saved
+        ..['selected'] = true
+        ..['attempting'] = false
+        ..['importedFile'] = finalName
+        ..['version'] = null
+        ..['recoveryNotice'] = false;
+      try {
+        await _writeState(saved);
+      } catch (_) {
+        await _deleteManagedFile(finalName);
+        rethrow;
+      }
+      _publish(saved);
+      if (previousName != null && previousName != _activeImportedFileName) {
+        await _deleteManagedFile(previousName);
+      }
+      return CoreLibraryImportResult(finalName);
+    } on CoreLibraryImportException {
+      rethrow;
+    } on CoreLibraryBinaryException catch (error) {
+      throw CoreLibraryImportException(switch (error.kind) {
+        CoreLibraryBinaryError.format =>
+          CoreLibraryImportFailure.formatMismatch,
+        CoreLibraryBinaryError.architecture =>
+          CoreLibraryImportFailure.architectureMismatch,
+        CoreLibraryBinaryError.incomplete =>
+          CoreLibraryImportFailure.incompleteFile,
+      });
+    } on FileSystemException {
+      throw const CoreLibraryImportException(
+        CoreLibraryImportFailure.fileAccess,
+      );
+    } finally {
+      if (await temporary.exists()) {
+        if (readOnly) await _setReadOnly(temporary, false);
+        await temporary.delete();
+      }
+    }
+  }
 
   Future<Directory> _backendDir() async {
     final existing = _backendDirectory;
@@ -103,6 +258,7 @@ class CoreLibraryManager {
       final file = await _managedFile(importedName);
       if (await file.exists()) {
         _activeImportedPath = file.path;
+        _activeImportedFileName = importedName;
         _startupUsesImportedCore = true;
         saved['attempting'] = true;
         await _writeState(saved);
@@ -128,6 +284,22 @@ class CoreLibraryManager {
     saved['version'] = version;
     await _writeState(saved);
     _publish(saved);
+  }
+
+  /// Selects the bundled core for the next process and removes the staged
+  /// import. The active runtime remains fixed for this process.
+  Future<void> restoreBundledCore() async {
+    final saved = await _readState();
+    final importedName = saved['importedFile'] as String?;
+    saved
+      ..['selected'] = false
+      ..['attempting'] = false
+      ..remove('importedFile')
+      ..['version'] = null
+      ..['recoveryNotice'] = false;
+    await _writeState(saved);
+    _publish(saved);
+    await _deleteManagedFile(importedName);
   }
 
   /// Commits the attempted import after the existing backend health check.
@@ -200,7 +372,14 @@ class CoreLibraryManager {
     if (fileName == null) return;
     try {
       final file = await _managedFile(fileName);
-      if (await file.exists()) await file.delete();
+      if (await file.exists()) {
+        try {
+          await _setReadOnly(file, false);
+        } catch (_) {
+          // A currently mapped library can be protected by the OS loader.
+        }
+        await file.delete();
+      }
     } on FileSystemException {
       // A library already mapped by the platform can remain until process exit.
     } on FormatException {
@@ -218,8 +397,174 @@ class CoreLibraryManager {
           : CoreLibrarySource.imported,
       version: saved['version'] as String?,
       importedFileName: importedName,
-      pendingRestart: importedName != null && !_startupUsesImportedCore,
+      pendingRestart: importedName != _activeImportedFileName,
       recoveryNotice: saved['recoveryNotice'] == true,
     );
+  }
+
+  CoreLibraryTarget _currentTarget() {
+    if (Platform.isAndroid) {
+      return switch (ffi.Abi.current()) {
+        ffi.Abi.androidArm => CoreLibraryTarget.androidArmv7,
+        ffi.Abi.androidArm64 => CoreLibraryTarget.androidArm64,
+        _ => throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.unsupportedPlatform,
+        ),
+      };
+    }
+    if (Platform.isWindows && ffi.Abi.current() == ffi.Abi.windowsX64) {
+      return CoreLibraryTarget.windowsX64;
+    }
+    if (Platform.isLinux && ffi.Abi.current() == ffi.Abi.linuxX64) {
+      return CoreLibraryTarget.linuxX64;
+    }
+    if (Platform.isMacOS) {
+      return switch (ffi.Abi.current()) {
+        ffi.Abi.macosArm64 => CoreLibraryTarget.macOSArm64,
+        ffi.Abi.macosX64 => CoreLibraryTarget.macOSX64,
+        _ => throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.unsupportedPlatform,
+        ),
+      };
+    }
+    throw const CoreLibraryImportException(
+      CoreLibraryImportFailure.unsupportedPlatform,
+    );
+  }
+
+  Future<void> _copyInto(XFile source, File destination) async {
+    final output = destination.openWrite(mode: FileMode.writeOnly);
+    try {
+      await for (final bytes in source.openRead()) {
+        output.add(bytes);
+      }
+      await output.flush();
+    } catch (_) {
+      throw const CoreLibraryImportException(
+        CoreLibraryImportFailure.fileAccess,
+      );
+    } finally {
+      await output.close();
+    }
+  }
+
+  void _verifyFrbContract(String path) {
+    ffi.DynamicLibrary library;
+    try {
+      library = ffi.DynamicLibrary.open(path);
+    } catch (error) {
+      final message = error.toString().toLowerCase();
+      if (Platform.isMacOS &&
+          (message.contains('code signature') ||
+              message.contains('signature invalid') ||
+              message.contains('not valid for use') ||
+              message.contains('library validation') ||
+              message.contains('system policy'))) {
+        throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.macOSPolicy,
+        );
+      }
+      throw const CoreLibraryImportException(
+        CoreLibraryImportFailure.loadRejected,
+      );
+    }
+    try {
+      const required = [
+        'frb_get_rust_content_hash',
+        'frb_dart_fn_deliver_output',
+      ];
+      if (required.any((symbol) => !library.providesSymbol(symbol))) {
+        throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.incompatible,
+        );
+      }
+      if ((Platform.isWindows || Platform.isLinux || Platform.isMacOS) &&
+          const [
+            'fq_desktop_media_open',
+            'fq_desktop_media_free',
+            'fq_desktop_media_close',
+          ].any((symbol) => !library.providesSymbol(symbol))) {
+        throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.incompatible,
+        );
+      }
+      final getHash = library
+          .lookupFunction<ffi.Int32 Function(), int Function()>(
+            'frb_get_rust_content_hash',
+          );
+      final actual = getHash();
+      // This generated getter is the shell's own FRB contract authority.
+      // ignore: invalid_use_of_internal_member, invalid_use_of_protected_member
+      final expected = RustLib.instance.rustContentHash;
+      if (actual != expected) {
+        throw const CoreLibraryImportException(
+          CoreLibraryImportFailure.incompatible,
+        );
+      }
+    } on CoreLibraryImportException {
+      rethrow;
+    } catch (error) {
+      if (Platform.isMacOS) {
+        final message = error.toString().toLowerCase();
+        if (message.contains('code signature') ||
+            message.contains('signature invalid') ||
+            message.contains('not valid for use') ||
+            message.contains('library validation') ||
+            message.contains('system policy')) {
+          throw const CoreLibraryImportException(
+            CoreLibraryImportFailure.macOSPolicy,
+          );
+        }
+      }
+      throw const CoreLibraryImportException(
+        CoreLibraryImportFailure.incompatible,
+      );
+    } finally {
+      library.close();
+    }
+  }
+
+  Future<void> _setReadOnly(File file, bool readOnly) async {
+    if (Platform.isWindows) {
+      final kernel32 = ffi.DynamicLibrary.open('kernel32.dll');
+      final getAttributes = kernel32
+          .lookupFunction<
+            ffi.Uint32 Function(ffi.Pointer<Utf16>),
+            int Function(ffi.Pointer<Utf16>)
+          >('GetFileAttributesW');
+      final setAttributes = kernel32
+          .lookupFunction<
+            ffi.Int32 Function(ffi.Pointer<Utf16>, ffi.Uint32),
+            int Function(ffi.Pointer<Utf16>, int)
+          >('SetFileAttributesW');
+      final path = file.path.toNativeUtf16();
+      try {
+        final attributes = getAttributes(path);
+        if (attributes == 0xffffffff) {
+          throw const FileSystemException('attributes');
+        }
+        final updated = readOnly ? attributes | 0x1 : attributes & ~0x1;
+        if (setAttributes(path, updated) == 0) {
+          throw const FileSystemException('attributes');
+        }
+      } finally {
+        calloc.free(path);
+        kernel32.close();
+      }
+      return;
+    }
+    final chmod = ffi.DynamicLibrary.process()
+        .lookupFunction<
+          ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Uint32),
+          int Function(ffi.Pointer<Utf8>, int)
+        >('chmod');
+    final path = file.path.toNativeUtf8();
+    try {
+      if (chmod(path, readOnly ? 0x124 : 0x180) != 0) {
+        throw const FileSystemException('chmod');
+      }
+    } finally {
+      calloc.free(path);
+    }
   }
 }
