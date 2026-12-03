@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/apk_plugin_repo.dart';
 import 'package:fqapp/services/apk_plugin_stations.dart';
 import 'package:fqapp/services/ds_app_installer.dart';
+import 'package:fqapp/services/ds_resource_packs.dart';
 import 'package:fqapp/widgets/plugin_zone_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -24,6 +26,15 @@ void main() {
   // widget 点装测里 aigw 的假包字节与其登记 md5 必须对得上。
   final fakeApkBytes = utf8.encode('fake-apk-for-widget');
   final fakeApkMd5 = md5.convert(fakeApkBytes).toString();
+
+  // 资源包 widget 测的微型真 zip（登记文件＋2 个游戏文件）。
+  final nesZipBytes = ZipEncoder().encode(
+    Archive()
+      ..addFile(ArchiveFile('source.json', 2, utf8.encode('{}')))
+      ..addFile(ArchiveFile('game/nes/a.nes', 3, utf8.encode('rom')))
+      ..addFile(ArchiveFile('game/nes/b.nes', 3, utf8.encode('rom'))),
+  );
+  final nesZipMd5 = md5.convert(nesZipBytes).toString();
 
   String fixtureIndex() {
     Map<String, Object?> ds(
@@ -87,7 +98,7 @@ void main() {
         ds('danmu', 'server', name: '弹幕 API'),
         ds('catlib', 'source', name: 'catLib 引擎库包'),
         ds('demo-sources', 'source', name: '演示源包'),
-        ds('nes-games', 'source', name: 'NES 经典游戏合集'),
+        ds('nes-games', 'source', name: 'NES 经典游戏合集', md5: nesZipMd5),
         ds('iptv-ccsh', 'live', name: 'IPTV 直播源', delisted: true),
         ds('py-engine', 'apk', name: '环境诱饵', category: 'env'),
       ],
@@ -114,17 +125,20 @@ void main() {
       ]);
     });
 
-    test('绿点只有 apk 型；红点原因逐类钉死', () {
+    test('绿点＝apk 型＋两条游戏资源包；红点原因逐类钉死', () {
       final index = parseApkRepoIndex(fixtureIndex(), indexUrl: indexUrl);
       final byId = {for (final e in index.dsEntries) e.id: e};
       expect(byId['aigw']!.usable, isTrue);
       expect(byId['idmplus']!.usable, isTrue);
+      // 游戏资源包按 id 圈定判绿（同 type 的源码包仍红）。
+      expect(byId['nes-games']!.usable, isTrue);
+      expect(byId['nes-games']!.isGamePack, isTrue);
+      expect(byId['aigw']!.isGamePack, isFalse);
       expect(byId['frp']!.blockReason, contains('服务宿主'));
       expect(byId['danmu']!.blockReason, contains('Node/PHP'));
       expect(byId['catlib']!.blockReason, contains('QJS'));
       expect(byId['demo-sources']!.blockReason, contains('Web 源桥'));
-      expect(byId['nes-games']!.blockReason, '游戏资源包，凡人暂未接入');
-      for (final id in ['frp', 'danmu', 'catlib', 'demo-sources', 'nes-games']) {
+      for (final id in ['frp', 'danmu', 'catlib', 'demo-sources']) {
         expect(byId[id]!.usable, isFalse, reason: id);
       }
     });
@@ -259,7 +273,10 @@ void main() {
       }
     });
 
-    Future<void> pumpSection(WidgetTester tester) async {
+    Future<void> pumpSection(
+      WidgetTester tester, {
+      DsResourcePackStore? resourceStore,
+    }) async {
       tester.view.devicePixelRatio = 3.0;
       tester.view.physicalSize = const Size(1080, 2400);
       addTearDown(tester.view.reset);
@@ -284,6 +301,7 @@ void main() {
                 child: ApkPluginRepoSection(
                   repo: repo,
                   dsInstaller: installer,
+                  resourceStore: resourceStore,
                   onChanged: () {},
                 ),
               ),
@@ -323,6 +341,43 @@ void main() {
       await tester.pump();
       expect(launched, hasLength(1));
       expect(find.text('已打开安装器'), findsOneWidget);
+    });
+
+    testWidgets('游戏资源包点装：解压落盘到 MYTV/game/nes、卡面显已装态', (
+      tester,
+    ) async {
+      final store = DsResourcePackStore(
+        bytesFetcher: (uri) async => nesZipBytes,
+        rootDirProvider: () async => supportDir,
+      );
+      await pumpSection(tester, resourceStore: store);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('ds-app-row-nes-games')),
+        findsOneWidget,
+      );
+      await tester.runAsync(() async {
+        await tester.tap(
+          find.byKey(const ValueKey('ds-app-install-nes-games')),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pump();
+      expect(find.text('已安装 · 2 个文件'), findsOneWidget);
+      // 真文件 IO 断言必须在 runAsync 里等（假时钟区直接 await
+      // 真 IO 会把测试收尾挂死）。
+      await tester.runAsync(() async {
+        expect(
+          await File('${supportDir.path}/MYTV/game/nes/a.nes').exists(),
+          isTrue,
+        );
+        expect(
+          await File('${supportDir.path}/MYTV/game/nes/b.nes').exists(),
+          isTrue,
+        );
+        final records = await store.listInstalled();
+        expect(records.map((r) => r.id), ['nes-games']);
+      });
     });
   });
 }

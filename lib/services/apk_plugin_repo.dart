@@ -109,6 +109,7 @@ class DsMarketEntry {
     required this.url,
     required this.md5,
     required this.compat,
+    this.type = '',
     this.blockReason = '',
     this.size = 0,
     this.pkg,
@@ -119,6 +120,11 @@ class DsMarketEntry {
   final String id;
   final String name;
   final String version;
+
+  /// DS 登记的原始 type（apk/import/server/source/live）：
+  /// 兼容判定按它走（见 dsCompatFor），界面分流点装通道
+  /// （系统安装器 vs 资源包落盘）也按它与 id 区分。
+  final String type;
 
   /// 已解析成绝对地址的下载 URL（口径同 ApkRepoEntry.url）。
   final Uri url;
@@ -144,6 +150,11 @@ class DsMarketEntry {
   final String blockReason;
 
   bool get usable => compat == DsEntryCompat.usable;
+
+  /// 游戏资源包（type=source 里的纯数据包，按 id 逐条圈定）：
+  /// 点装走解压落盘通道（DsResourcePackStore），不走系统
+  /// 安装器、也不是源码包那种红点。
+  bool get isGamePack => type == 'source' && dsGamePackIds.contains(id);
 }
 
 /// 按载荷实质给一条 DS app 条目定兼容与原因（纯函数口径，
@@ -155,9 +166,9 @@ class DsMarketEntry {
 ///   （catlib 单独点名库协议，其余按 Web 源桥）；
 /// - live 及其它未知类型：市场不直接装，给订阅口径原因。
 /// DS 索引里两条游戏资源包的条目 id（type=source 里的纯数据
-/// 包，与同类型的源码/库包按 id 逐条区分、不按 type 一刀切）。
-/// 本批第二件接入解压落盘通道后改判可用；接入前先按红点
-/// 给资源包口径的原因，不许混进源码包的 Web 源桥原因里。
+/// 包，与同类型的源码/库包按 id 逐条区分、不按 type 一刀切）：
+/// 内容就是游戏 ROM/jar 文件、零代码零宿主依赖，凡人补一条
+/// 解压落盘通道即可用（DsResourcePackStore），判绿点。
 const Set<String> dsGamePackIds = {'nes-games', 'j2me-games'};
 
 ({DsEntryCompat compat, String reason}) dsCompatFor({
@@ -165,10 +176,7 @@ const Set<String> dsGamePackIds = {'nes-games', 'j2me-games'};
   required String type,
 }) {
   if (type == 'source' && dsGamePackIds.contains(id)) {
-    return (
-      compat: DsEntryCompat.blocked,
-      reason: '游戏资源包，凡人暂未接入',
-    );
+    return (compat: DsEntryCompat.usable, reason: '');
   }
   switch (type) {
     case 'apk':
@@ -218,13 +226,15 @@ DsMarketEntry? _parseDsMarketEntry(Map raw, Uri base) {
       ? Uri.parse(urlText)
       : base.resolve(urlText);
   final pkg = '${raw['pkg'] ?? ''}'.trim();
-  final verdict = dsCompatFor(id: id, type: '${raw['type'] ?? ''}'.trim());
+  final type = '${raw['type'] ?? ''}'.trim();
+  final verdict = dsCompatFor(id: id, type: type);
   return DsMarketEntry(
     id: id,
     name: '${raw['name'] ?? id}',
     version: version,
     url: url,
     md5: md5,
+    type: type,
     size: (raw['size'] as num?)?.toInt() ?? 0,
     pkg: pkg.isEmpty ? null : pkg,
     delisted: raw['delisted'] == true,
