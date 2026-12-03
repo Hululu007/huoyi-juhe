@@ -76,6 +76,7 @@ import 'services/local_proxy_route.dart';
 import 'services/system_proxy.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/lazy_indexed_stack.dart';
+import 'widgets/whos_crawl_face.dart';
 import 'widgets/home/home_design.dart';
 import 'widgets/db_market_import_face.dart';
 import 'widgets/series_detail/moyi_detail_theme.dart';
@@ -1161,50 +1162,59 @@ class _RootShellState extends State<RootShell> {
       body: Stack(
         children: [
           AnnotatedRegion<SystemUiOverlayStyle>(
-        value:
-            (lightSystemIcons
-                    ? SystemUiOverlayStyle.light
-                    : SystemUiOverlayStyle.dark)
-                .copyWith(
-                  systemNavigationBarColor: dramaOnVideo
-                      ? Colors.black
-                      : (eink ? palette.canvas : moyiSheetFill),
-                  systemNavigationBarDividerColor: dramaOnVideo
-                      ? Colors.black
-                      : (eink ? palette.canvas : moyiSheetFill),
-                  systemNavigationBarIconBrightness: lightSystemIcons
-                      ? Brightness.light
-                      : Brightness.dark,
+            value:
+                (lightSystemIcons
+                        ? SystemUiOverlayStyle.light
+                        : SystemUiOverlayStyle.dark)
+                    .copyWith(
+                      systemNavigationBarColor: dramaOnVideo
+                          ? Colors.black
+                          : (eink ? palette.canvas : moyiSheetFill),
+                      systemNavigationBarDividerColor: dramaOnVideo
+                          ? Colors.black
+                          : (eink ? palette.canvas : moyiSheetFill),
+                      systemNavigationBarIconBrightness: lightSystemIcons
+                          ? Brightness.light
+                          : Brightness.dark,
+                    ),
+            child: LazyIndexedStack(
+              index: _index,
+              children: [
+                HomePage(
+                  scrollController: _homeScroll,
                 ),
-        child: LazyIndexedStack(
-          index: _index,
-          children: [
-            HomePage(
-              scrollController: _homeScroll,
+                const DramaPage(),
+                _actressLibraryTab(),
+                const LivePage(),
+                // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
+                // 切到短剧 tab。
+                LibraryPage(
+                  onBrowse: () => setState(() => _index = 0),
+                  onFindDrama: () => setState(() => _index = 1),
+                ),
+                const MinePage(),
+              ],
             ),
-            const DramaPage(),
-            _actressLibraryTab(),
-            const LivePage(),
-            // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
-            // 切到短剧 tab。
-            LibraryPage(
-              onBrowse: () => setState(() => _index = 0),
-              onFindDrama: () => setState(() => _index = 1),
+          ),
+          // 两条最小化小条并排共存（2026-12-03 两批合流点）：
+          // whos 一键爬取（widgets/whos_crawl_face.dart）与数据
+          // 库市场导入（widgets/db_market_import_face.dart）各一
+          // 条，同挂 bottom:100 一个 Positioned 里纵向叠放；任一
+          // 条不最小化时自收零尺寸，不互相覆盖、不丢条。
+          const Positioned(
+            left: 16,
+            right: 16,
+            bottom: 100,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                WhosCrawlStrip(),
+                DbMarketImportStrip(),
+              ],
             ),
-            const MinePage(),
-          ],
-        ),
+          ),
+        ],
       ),
-      // 数据库市场导入的最小化小条（2026-12-03 批）：进度窗
-      // 最小化后跨页悬浮、点开还原，不最小化时自收零尺寸。
-      // 实现见 widgets/db_market_import_face.dart。
-      const Positioned(
-        left: 16,
-        right: 16,
-        bottom: 100,
-        child: DbMarketImportStrip(),
-      ),
-      ]),
       bottomNavigationBar: SafeArea(
         top: false,
         left: false,

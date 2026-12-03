@@ -209,6 +209,10 @@ class WhosJsonIndex {
   /// 有作品的演员数。
   int get actorCount => _actorToCodes.length;
 
+  /// 全部演员名（索引原始顺序；一键爬取「从索引选女优」
+  /// 的名单来源）。
+  List<String> get actorNames => _actorToCodes.keys.toList();
+
   /// 有视频行的番号数（演员映射里有的番号）。
   int get videoCount => _codeToVideo.length;
 
