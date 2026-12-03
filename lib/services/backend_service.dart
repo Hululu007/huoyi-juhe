@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
+import 'core_library_manager.dart';
 import 'lan_share_preferences.dart';
 
 /// Manages the local backend core.
@@ -313,6 +314,7 @@ class BackendService {
         );
       }
       _running = true;
+      await CoreLibraryManager.instance.markStartupHealthy();
       _log('backend healthy');
     } catch (e) {
       final ownsGeneration = _generation == generation;
