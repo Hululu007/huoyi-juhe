@@ -74,7 +74,20 @@ env:
   # release on carry the certificate below. The renamed app is a NEW
   # applicationId, so it installs side by side with the old app rather
   # than upgrading it.
-  RELEASE_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
+  # 2026-12-03 key rotation (user ruling: rotate the signing key, keep
+  # overwrite installs, never uninstall): from the rotation release on,
+  # the APK is dual-signed under an APK Signature Scheme v3 lineage.
+  # The certificate below is the NEW key: it is the signer for API 33+
+  # devices and the identity verifiers pin. The previous certificate
+  # stays on as the signer for API 24-32 and as the lineage root; its
+  # digest moves to LEGACY_SIGNER_SHA256 so both pins stay explicit.
+  # See docs/release-signing.md.
+  RELEASE_SIGNER_SHA256: '525d35c64cd4f6ad561b33e534ce448210678e6bd115894b6dc745e48ec58b3b'
+  # The pre-rotation release certificate (rename release through
+  # 20261202+5). Installed devices carry this signer, so the rotation
+  # lineage must start from it and the legacy keystore secret must keep
+  # matching it; the verifier asserts both.
+  LEGACY_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
   FQAPP_USE_MAVEN_MIRRORS: 'false'
   # workers.max / CMAKE_BUILD_PARALLEL_LEVEL stay at 2. Raising them to 4 was
   # measured and made things WORSE on the 4-vCPU / 16 GB runner: the release APK
@@ -427,6 +440,14 @@ jobs:
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          # The rotation (new) key, restored the same way when its secrets
+          # exist. A fork or PR has neither set; the legacy-only path below
+          # keeps those builds working with the pre-rotation single-key
+          # form, loudly labelled as such.
+          KEYSTORE_V2_BASE64: ${{ secrets.RELEASE_KEYSTORE_V2_BASE64 }}
+          STORE_PASSWORD_V2: ${{ secrets.RELEASE_STORE_PASSWORD_V2 }}
+          KEY_ALIAS_V2: ${{ secrets.RELEASE_KEY_ALIAS_V2 }}
+          KEY_PASSWORD_V2: ${{ secrets.RELEASE_KEY_PASSWORD_V2 }}
         run: |
           missing=()
           for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
@@ -436,6 +457,7 @@ jobs:
             printf '::warning::No release signing secrets (%s); building an UNSIGNED package. It installs for inspection only and cannot be upgraded onto a signed build.\n' \
               "$(IFS=,; printf '%s' "${missing[*]}")"
             printf 'has_release_signing=false\n' >> "$GITHUB_OUTPUT"
+            printf 'has_rotation_signing=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           umask 077
@@ -443,11 +465,14 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_path"
           actual_signer="$(keytool -exportcert -keystore "$signing_path" \
             -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
-          if [[ "$actual_signer" != "$RELEASE_SIGNER_SHA256" ]]; then
+          if [[ "$actual_signer" != "$LEGACY_SIGNER_SHA256" ]]; then
             # Wrong-key is a real defect, not a missing capability: fail loudly
             # rather than shipping a package the maintainer cannot upgrade.
-            echo 'The signing secret does not contain the expected release certificate.' >&2
-            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer" >&2
+            # The legacy keystore must keep holding the pre-rotation
+            # certificate: installed devices carry it and the rotation
+            # lineage starts from it.
+            echo 'The signing secret does not contain the expected legacy release certificate.' >&2
+            echo "::error::Expected $LEGACY_SIGNER_SHA256 but the secret holds $actual_signer" >&2
             exit 1
           fi
           {
@@ -460,7 +485,38 @@ jobs:
           # the reporting step read an empty value and describe a signed package
           # as an unsigned one, which is worse than either answer being wrong.
           printf 'has_release_signing=true\n' >> "$GITHUB_OUTPUT"
-          printf 'Verified release signing certificate: %s\n' "$actual_signer"
+          printf 'Verified legacy release signing certificate: %s\n' "$actual_signer"
+          # The rotation key is a second, independent identity. Its absence
+          # degrades to the pre-rotation single-key form (with a warning the
+          # release checklist treats as a blocker for a rotation release);
+          # a WRONG rotation key fails loudly, same as the legacy key.
+          missing_v2=()
+          for name in KEYSTORE_V2_BASE64 STORE_PASSWORD_V2 KEY_ALIAS_V2 KEY_PASSWORD_V2; do
+            [[ -n "${!name}" ]] || missing_v2+=("$name")
+          done
+          if [ "${#missing_v2[@]}" -gt 0 ]; then
+            printf '::warning::No rotation signing secrets (%s); building the PRE-ROTATION single-key form. A rotation release must not ship from this build.\n' \
+              "$(IFS=,; printf '%s' "${missing_v2[*]}")"
+            printf 'has_rotation_signing=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          signing_v2_path="$RUNNER_TEMP/fqapp-release-v2.jks"
+          printf '%s' "$KEYSTORE_V2_BASE64" | base64 --decode > "$signing_v2_path"
+          actual_signer_v2="$(keytool -exportcert -keystore "$signing_v2_path" \
+            -storepass "$STORE_PASSWORD_V2" -alias "$KEY_ALIAS_V2" | sha256sum | cut -d ' ' -f 1)"
+          if [[ "$actual_signer_v2" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo 'The rotation signing secret does not contain the expected new release certificate.' >&2
+            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer_v2" >&2
+            exit 1
+          fi
+          {
+            printf 'RELEASE_KEYSTORE_V2_FILE=%s\n' "$signing_v2_path"
+            printf 'RELEASE_STORE_PASSWORD_V2=%s\n' "$STORE_PASSWORD_V2"
+            printf 'RELEASE_KEY_ALIAS_V2=%s\n' "$KEY_ALIAS_V2"
+            printf 'RELEASE_KEY_PASSWORD_V2=%s\n' "$KEY_PASSWORD_V2"
+          } >> "$GITHUB_ENV"
+          printf 'has_rotation_signing=true\n' >> "$GITHUB_OUTPUT"
+          printf 'Verified rotation signing certificate: %s\n' "$actual_signer_v2"
 
       # Analysis/tests now live in the `dart-gate` job, which runs in parallel
       # with this one. Two reasons it moved out:
@@ -688,9 +744,9 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Remove temporary signing file
+      - name: Remove temporary signing files
         if: always()
-        run: rm -f -- "$RUNNER_TEMP/fqapp-release.jks"
+        run: rm -f -- "$RUNNER_TEMP/fqapp-release.jks" "$RUNNER_TEMP/fqapp-release-v2.jks" "$RUNNER_TEMP/fqapp-rotation-lineage.bin"
 
   # The Dart gate used to be four steps inside `apk`. It has no dependency on
   # the Android toolchain, the NDK, Gradle, or the Rust cross-compile -- only
