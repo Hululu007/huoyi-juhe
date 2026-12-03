@@ -318,7 +318,12 @@ class ImportJobService {
           _maybeCheckpoint(progress, sourceName);
           unawaited(
             _foreground.update(
-              '${progress.phaseLabel}…已处理 ${progress.statements} 条',
+              // 下载路（数据库市场批新增 kind）：statements 记
+              // 的是字节数，通知文案按 MB 报，不套「已处理 N 条」。
+              progress.kind == 'download'
+                  ? '${progress.phaseLabel}…已下载 '
+                        '${(progress.statements / 1048576).toStringAsFixed(1)} MB'
+                  : '${progress.phaseLabel}…已处理 ${progress.statements} 条',
               progress.fraction,
             ),
           );

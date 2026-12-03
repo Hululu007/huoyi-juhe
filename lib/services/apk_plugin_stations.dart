@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../actress/actress_db_package.dart';
 import '../actress/index_data_store.dart';
 import '../actress/jav_code_meta.dart';
 import '../actress/whos_json_index.dart';
@@ -74,7 +75,15 @@ const String apkPluginUninstalledPrefsKey = 'xiuxian_apk_plugin_uninstalled';
 /// 的包只有名单内的 pluginId 能装，名单外一律拒装给中文原因——
 /// 防任意包冒充数据包往女优库数据目录里塞文件。数据包只落文件、
 /// 不建站行，落盘约定见 ActressIndexDataStore。
-const Set<String> kKnownDataPackageIds = {ActressIndexDataStore.packageId};
+const Set<String> kKnownDataPackageIds = {
+  ActressIndexDataStore.packageId,
+  // 女优库数据库包（2026-12-03 数据库市场批）：市场一键路在
+  // actress_db_market 里流式抽载荷后汇入导入链、不走本装载
+  // 器的落盘路；id 进白名单是保持「data 载荷只认名单内包」
+  // 的口径一致——万一有人侧载这个包走本地装，装载器也按数
+  // 据包口径落盘，不会当站点包拒掉。
+  ActressDbPackage.packageId,
+};
 
 /// 插件包清单顶层。
 class ApkPluginManifest {

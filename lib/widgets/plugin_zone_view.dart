@@ -4,6 +4,10 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import '../actress/actress_db_market.dart';
+import '../actress/actress_db_package.dart';
+import '../actress/actress_db_source.dart';
+import '../actress/import_job_service.dart';
 import '../services/apk_plugin_repo.dart';
 import '../services/apk_plugin_stations.dart';
 import '../services/file_text_picker.dart';
@@ -11,6 +15,7 @@ import '../services/idj_plugin_store.dart';
 import '../services/ds_app_installer.dart';
 import '../services/ds_resource_packs.dart';
 import 'apk_install_wizard.dart';
+import 'db_market_import_face.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_grid_dialog.dart';
 
@@ -929,6 +934,12 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   final Set<String> _dsPackBusy = {};
   Map<String, DsResourcePackRecord> _dsPackRecords = const {};
 
+  /// 当前导入库自报的 library_version（数据库条目卡面的
+  /// 「已导入」判定：与条目 version 对上才算已导入）。
+  String _dbLibraryVersion = '';
+
+  ImportJobPhase? _lastJobPhase;
+
   /// 静默装新版进行时的行内阶段文案（不弹窗、不用「更新」字样：
   /// 只显当前阶段，如「潮流AV：解包落盘」），装完即清。
   String? _autoPhaseText;
@@ -936,7 +947,29 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   @override
   void initState() {
     super.initState();
+    ImportJobService.instance.state.addListener(_onImportJobState);
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    ImportJobService.instance.state.removeListener(_onImportJobState);
+    super.dispose();
+  }
+
+  /// 导入任务状态订阅：数据库条目卡面要实时显「导入中…」，
+  /// 任务落终局后重拉一次区段（「已导入」随之刷新）。
+  void _onImportJobState() {
+    if (!mounted) return;
+    final phase = ImportJobService.instance.state.value.phase;
+    final wasRunning = _lastJobPhase == ImportJobPhase.running;
+    _lastJobPhase = phase;
+    setState(() {});
+    if (wasRunning &&
+        (phase == ImportJobPhase.succeeded ||
+            phase == ImportJobPhase.failed)) {
+      unawaited(_load());
+    }
   }
 
   Future<void> _load() async {
@@ -966,6 +999,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
       final accounts = await _stations.listInstalled();
       final uninstalled = await _stations.readUninstalledVersions();
       final packRecords = await _resourceStore.listInstalled();
+      final activation = await ActressDbSource.instance.loadActivation();
       if (!mounted) return;
       setState(() {
         _index = index;
@@ -974,6 +1008,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
         _dsPackRecords = {
           for (final record in packRecords) record.id: record,
         };
+        _dbLibraryVersion = activation?.libraryVersion ?? '';
         _error = null;
         _loading = false;
       });
@@ -996,7 +1031,24 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     return null;
   }
 
+  /// 数据库条目点装：不走向导——发起后台下载导入任务（已
+  /// 在跑时不重复发起）并打开进度窗；窗可最小化、任务与窗
+  /// 解耦，导完卡面经任务状态订阅自动刷新成「已导入」。
+  Future<void> _installDbEntry(ApkRepoEntry entry) async {
+    if (!ImportJobService.instance.isRunning) {
+      unawaited(ActressDbMarketImport.start(entry: entry));
+    }
+    if (!mounted) return;
+    await showDbMarketImportWindow(context);
+    if (!mounted) return;
+    await _load();
+  }
+
   Future<void> _installEntry(ApkRepoEntry entry) async {
+    if (entry.pluginId == ActressDbPackage.packageId) {
+      await _installDbEntry(entry);
+      return;
+    }
     if (_busy.contains(entry.pluginId)) return;
     setState(() => _busy.add(entry.pluginId));
     // 仓库点装：先下载到临时文件（验哈希），再走统一安装向导
@@ -1155,6 +1207,14 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     final dsVisible = index == null
         ? const <DsMarketEntry>[]
         : visibleDsMarketEntries(index.dsEntries);
+    final siteEntries = [
+      for (final entry in visible)
+        if (entry.pluginId != ActressDbPackage.packageId) entry,
+    ];
+    final dbEntries = [
+      for (final entry in visible)
+        if (entry.pluginId == ActressDbPackage.packageId) entry,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1213,7 +1273,25 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
               style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
             ),
           ),
-        if (visible.isNotEmpty) _repoEntryGrid(visible),
+        if (visible.isNotEmpty) ...[
+          // 类目分开：站点包归站点包，数据库包单独成组、单独
+          // 一条下载导入路（见 _installDbEntry）。
+          if (siteEntries.isNotEmpty) _repoEntryGrid(siteEntries),
+          if (dbEntries.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.only(top: 16, bottom: 0),
+              child: Text(
+                '数据库',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+            _repoEntryGrid(dbEntries),
+          ],
+        ],
         if (dsVisible.isNotEmpty) ...[
           const Padding(
             padding: EdgeInsets.only(top: 16, bottom: 2),
@@ -1270,10 +1348,24 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   }
 
   Widget _repoEntryCard(ApkRepoEntry entry) {
-    final account = _accountOf(entry.pluginId);
-    final installed = account != null &&
-        IdjPluginManifest.compareVersions(account.version, entry.version) >= 0;
-    final busy = _busy.contains(entry.pluginId);
+    final isDb = entry.pluginId == ActressDbPackage.packageId;
+    final account = isDb ? null : _accountOf(entry.pluginId);
+    // 数据库条目没有插件账目：「已导入」看导入库激活记录里
+    // 库自报的版本与条目 version 对没对上；导入任务在跑时
+    // 卡面显「导入中…」、点卡是打开进度窗续看。
+    final dbImported = isDb &&
+        entry.version.isNotEmpty &&
+        _dbLibraryVersion == entry.version;
+    final dbJobRunning = isDb && ImportJobService.instance.isRunning;
+    final installed = isDb
+        ? dbImported
+        : account != null &&
+              IdjPluginManifest.compareVersions(
+                    account.version,
+                    entry.version,
+                  ) >=
+                  0;
+    final busy = _busy.contains(entry.pluginId) || dbJobRunning;
     // 兼容标记（2026-12-03 20:47 定版）：能装的绿点；鸿蒙
     // 专用包（模块包/海阔包）红点——可见、点开只给中文原因，
     // 不出安装动作。
@@ -1285,9 +1377,9 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     if (!supported) {
       status = '不支持';
     } else if (busy) {
-      status = '安装中…';
+      status = isDb ? '导入中…' : '安装中…';
     } else if (installed) {
-      status = '已安装';
+      status = isDb ? '已导入' : '已安装';
     } else {
       final size = _formatApkPluginSize(entry.size);
       status = size.isEmpty ? 'v${entry.version}' : 'v${entry.version} · $size';
@@ -1352,15 +1444,23 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     // 行为与原单列行一致，只是承载手势换到整卡：未装点卡安装
     // （原行尾「安装」钮的同一条 _installEntry 链）；有账目时长
     // 按卸载（与已装列表同一确认框）。两手势可并存：装了旧版
-    // 时点按装新版、长按也能卸。红点条目点卡只出原因。
+    // 时点按装新版、长按也能卸。红点条目点卡只出原因。数据
+    // 库条目例外：点卡走下载导入路，导入中点卡打开进度窗，
+    // 没有插件账目故无长按卸载（删库走女优库管理页原有入口）。
     return GestureDetector(
       key: !supported
           ? ValueKey('apk-repo-blocked-${entry.pluginId}')
-          : installed
+          : installed && !dbJobRunning
           ? null
           : ValueKey('apk-repo-install-${entry.pluginId}'),
       onTap: !supported
           ? () => _showSnack(context, fanrenBlockReasonOf(entry))
+          : isDb
+          ? dbJobRunning
+                ? () => unawaited(showDbMarketImportWindow(context))
+                : dbImported
+                ? null
+                : () => unawaited(_installEntry(entry))
           : installed || busy
           ? null
           : () => unawaited(_installEntry(entry)),
