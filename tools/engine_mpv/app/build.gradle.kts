@@ -121,11 +121,8 @@ android {
         }
     }
 
-    sourceSets {
-        getByName("main") {
-            jniLibs.srcDirs(mpvJniLibsDir)
-        }
-    }
+    // AGP 9 的 SourceSet API 不收 Provider 实例，生成目录走
+    // Variant API 挂接（任务依赖由它自动携带）。
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -159,5 +156,12 @@ android {
 
     lint {
         disable += "ExpiredTargetSdkVersion"
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.jniLibs
+            ?.addGeneratedDirectory(fetchLibmpv) { mpvJniLibsDir }
     }
 }
