@@ -1566,6 +1566,11 @@ class _DetailPageState extends State<DetailPage> {
         chapters: _allChapters,
         startIndex: startIndex,
         shelfItem: widget.item,
+        // 阅读器内换源（2026-12-03 漫画批同病延伸）：与详情页底栏同一
+        // 换源面、同一行为，点后按当前章节下标换源；站源链 ReaderPage
+        // 早有同款接线（reader_page_build.dart 工具栏），官方宇宙这面
+        // 此前未传回调。
+        onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
         // 详情页注入的缓存（离线下载/测试用内存缓存）即阅读器的缓存；
         // 生产调用方不传时为 null，阅读器沿用默认的 ChapterCacheStore。
         chapterCache: widget.chapterCache,
