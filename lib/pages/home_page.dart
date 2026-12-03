@@ -45,6 +45,7 @@ import '../widgets/home/home_reading_row.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
+import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'adult_novels_page.dart';
 import 'cached_book_reader.dart';
@@ -1448,6 +1449,20 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   List<Widget> _contentSlivers(HomeState state, double gridWidth) {
+    // 短篇档（番茄 UGC 短故事，2026-12-03 接入）：不画书城流，内容区
+    // 直接渲染短故事流（与网盘档同一挂法：SliverFillRemaining 给它
+    // 剩余视口高度，组件自带滚动与下拉刷新；数据走 ugcStoriesProvider，
+    // homeProvider 对这一格只置空闲态，见 isUgcTab）。
+    if (state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == ugcHomeCategoryLabel) {
+      return const [
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: UgcStoryFeed(active: true),
+        ),
+      ];
+    }
     // 网盘档：不画书城流与其余分类的内容，内容区直接渲染网盘
     // 多媒体主体（海报墙浏览已登录网盘，对齐主聊魔蚁多媒体网盘；
     // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从主体里的
