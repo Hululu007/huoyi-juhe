@@ -83,7 +83,15 @@ class CoreLibraryManager {
   CoreLibraryManager({Future<Directory> Function()? supportDirectory})
     : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory;
 
-  static final instance = CoreLibraryManager();
+  static final _defaultInstance = CoreLibraryManager();
+  static CoreLibraryManager _instance = _defaultInstance;
+
+  static CoreLibraryManager get instance => _instance;
+
+  @visibleForTesting
+  static void setInstanceForTest(CoreLibraryManager? value) {
+    _instance = value ?? _defaultInstance;
+  }
 
   static const _stateFileName = 'core_library.json';
 
@@ -111,11 +119,14 @@ class CoreLibraryManager {
   String resolveDesktopLibraryPath(String bundledPath) =>
       _activeImportedPath ?? bundledPath;
 
-  static bool get supportedPlatform =>
-      Platform.isAndroid ||
-      Platform.isWindows ||
-      Platform.isLinux ||
-      Platform.isMacOS;
+  static bool get supportedPlatform {
+    try {
+      instance._currentTarget();
+      return true;
+    } on CoreLibraryImportException {
+      return false;
+    }
+  }
 
   Future<void> refreshState() async {
     if (_initialized) return;
@@ -325,6 +336,7 @@ class CoreLibraryManager {
     await _writeState(saved);
     await _deleteManagedFile(importedName);
     _activeImportedPath = null;
+    _activeImportedFileName = null;
     _startupUsesImportedCore = false;
     _publish(saved);
   }
@@ -344,7 +356,19 @@ class CoreLibraryManager {
     try {
       final file = await _stateFile();
       final decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map<String, dynamic>) {
+        final importedFile = decoded['importedFile'];
+        final validName =
+            importedFile is String &&
+            RegExp(r'^[A-Za-z0-9_-]+\.(so|dll|dylib)$').hasMatch(importedFile);
+        return <String, dynamic>{
+          'selected': decoded['selected'] == true && validName,
+          'attempting': decoded['attempting'] == true,
+          if (validName) 'importedFile': importedFile,
+          if (decoded['version'] is String) 'version': decoded['version'],
+          'recoveryNotice': decoded['recoveryNotice'] == true,
+        };
+      }
     } on FileSystemException {
       // First launch or inaccessible app-private state uses the bundled core.
     } on FormatException {
