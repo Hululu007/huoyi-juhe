@@ -1227,6 +1227,10 @@ class _DetailPageState extends State<DetailPage> {
           historyStore: widget.readerStore,
           chapters: _allChapters,
           startIndex: index,
+          // 听书换源（2026-12-03 漫画批同病延伸）：与详情页换源钮同一
+          // 换源面、同一行为，点后按当前节目下标换源；站源链
+          // ListenModePage 早有同款，官方宇宙这面此前没有。
+          onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
         ),
       );
     } finally {
@@ -1543,6 +1547,10 @@ class _DetailPageState extends State<DetailPage> {
         chapters: _allChapters,
         startIndex: startIndex,
         resumeSession: false,
+        // 听书换源（2026-12-03 漫画批同病延伸）：与详情页换源钮同一
+        // 换源面、同一行为，点后按当前节目下标换源；站源链
+        // ListenModePage 早有同款，官方宇宙这面此前没有。
+        onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
       ),
       'manga' => ComicReaderPage(
         bookId: _contentId,

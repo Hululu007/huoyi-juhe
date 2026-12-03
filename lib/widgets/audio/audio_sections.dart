@@ -29,6 +29,10 @@ class AudioTopBar extends StatelessWidget {
   final Widget? center;
   final AudioPageTheme? theme;
 
+  /// 换源回调：非空时顶栏「更多」左侧显示换源按钮，点后由调用方打开
+  /// 本区换源面（与站源链 ListenModePage 同款：Lucide ⇋、tooltip「换源」）。
+  final VoidCallback? onSwitchSource;
+
   /// 手机顶栏高度（样稿）。
   static const double phoneHeight = 44;
 
@@ -41,6 +45,7 @@ class AudioTopBar extends StatelessWidget {
     required this.onMore,
     this.center,
     this.theme,
+    this.onSwitchSource,
   });
 
   @override
@@ -49,6 +54,7 @@ class AudioTopBar extends StatelessWidget {
     final height = MediaQuery.sizeOf(context).width < 600
         ? phoneHeight
         : desktopHeight;
+    final onSwitch = onSwitchSource;
     return SizedBox(
       height: height,
       child: Stack(
@@ -59,9 +65,14 @@ class AudioTopBar extends StatelessWidget {
               header: true,
               // 页签是「智能朗读…｜真人讲书」两颗 16sp 文字，系统字体放大后
               // 整行会比 44dp 的顶栏更宽/更高。保留字号给读屏，但整体按需
-              // 等比缩小；两侧各留 56dp 给收起/更多按钮，避免叠在图标上。
+              // 等比缩小；两侧各留 56dp 给收起/更多按钮，避免叠在图标上；
+              // 传入换源回调时右侧再让 56dp（两钮共占 99dp），免得模式
+              // 切换与换源钮叠上。
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 56),
+                padding: EdgeInsets.only(
+                  left: 56,
+                  right: onSwitch != null ? 112 : 56,
+                ),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child:
@@ -92,15 +103,33 @@ class AudioTopBar extends StatelessWidget {
           ),
           Align(
             alignment: Alignment.centerRight,
-            child: _HeaderIconButton(
-              tooltip: '更多',
-              icon: LucideIcons.ellipsis_vertical,
-              iconSize: 22,
-              height: height,
-              color: colors.ink,
-              onPressed: onMore,
-              edgeInset: 16,
-              fromRight: true,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onSwitch != null)
+                  _HeaderIconButton(
+                    tooltip: '换源',
+                    icon: LucideIcons.arrow_left_right,
+                    iconSize: 22,
+                    height: height,
+                    color: colors.ink,
+                    onPressed: onSwitch,
+                    // Row 内左邻「更多」：edgeInset 取 13 使两者无缝相邻
+                    // （3 + 48 + 13 = 图标外缘距右缘 64dp），不另占中央留白。
+                    edgeInset: 13,
+                    fromRight: true,
+                  ),
+                _HeaderIconButton(
+                  tooltip: '更多',
+                  icon: LucideIcons.ellipsis_vertical,
+                  iconSize: 22,
+                  height: height,
+                  color: colors.ink,
+                  onPressed: onMore,
+                  edgeInset: 16,
+                  fromRight: true,
+                ),
+              ],
             ),
           ),
         ],

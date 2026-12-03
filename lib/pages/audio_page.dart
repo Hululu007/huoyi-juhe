@@ -131,6 +131,11 @@ class AudioPage extends StatefulWidget {
   /// 内存实现后，离线命中判断不依赖真实 Hive 箱。
   final AudioDownloadStore? downloadStore;
 
+  /// 引擎听书换源：顶栏出现换源按钮，点后回调当前节目下标（与站源链
+  /// ListenModePage 的 onSwitchSource 同款；详情页传入时走详情页同一
+  /// 换源面，不传时不显示按钮）。
+  final void Function(int index)? onSwitchSource;
+
   const AudioPage({
     super.key,
     required this.bookId,
@@ -156,6 +161,7 @@ class AudioPage extends StatefulWidget {
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
+    this.onSwitchSource,
   });
 
   @override
@@ -762,6 +768,10 @@ class _AudioPageState extends State<AudioPage> {
         AudioTopBar(
           onCollapse: () => Navigator.maybePop(context),
           onMore: _showMore,
+          // 桌面版式同款换源入口：回调由 AudioPage 参数传入，见 _listeningScaffold。
+          onSwitchSource: widget.onSwitchSource == null
+              ? null
+              : () => widget.onSwitchSource!(c._index),
         ),
         Expanded(
           child: Row(
