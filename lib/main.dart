@@ -77,6 +77,7 @@ import 'services/system_proxy.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/lazy_indexed_stack.dart';
 import 'widgets/home/home_design.dart';
+import 'widgets/db_market_import_face.dart';
 import 'widgets/series_detail/moyi_detail_theme.dart';
 
 Future<void> main() async {
@@ -1157,7 +1158,9 @@ class _RootShellState extends State<RootShell> {
       // AnnotatedRegion 切走后会残留上一个页的样式。
       // 第 27 轮背景全换补漏：各页顶栏已是深底，状态栏图标一律浅色才看得清
       // （墨水屏白底除外，仍按原来的深色图标）。
-      body: AnnotatedRegion<SystemUiOverlayStyle>(
+      body: Stack(
+        children: [
+          AnnotatedRegion<SystemUiOverlayStyle>(
         value:
             (lightSystemIcons
                     ? SystemUiOverlayStyle.light
@@ -1192,6 +1195,16 @@ class _RootShellState extends State<RootShell> {
           ],
         ),
       ),
+      // 数据库市场导入的最小化小条（2026-12-03 批）：进度窗
+      // 最小化后跨页悬浮、点开还原，不最小化时自收零尺寸。
+      // 实现见 widgets/db_market_import_face.dart。
+      const Positioned(
+        left: 16,
+        right: 16,
+        bottom: 100,
+        child: DbMarketImportStrip(),
+      ),
+      ]),
       bottomNavigationBar: SafeArea(
         top: false,
         left: false,
