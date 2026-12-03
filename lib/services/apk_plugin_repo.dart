@@ -65,6 +65,7 @@ class ApkRepoEntry {
     this.stations = 0,
     this.updatedAt = '',
     this.format = 'fxp1',
+    this.category = '',
   });
 
   final String pluginId;
@@ -84,6 +85,11 @@ class ApkRepoEntry {
 
   /// 包格式登记（"fxp1"；缺省兼容同值，装载器按魔数嗅探不靠它）。
   final String format;
+
+  /// 索引登记的类目（站点包缺省空；数据包登记「数据」、数据
+  /// 库包登记「数据库」——市场面据此把数据库条目单独成组、
+  /// 单独走下载导入路，见 plugin_zone_view）。
+  final String category;
 }
 
 class ApkRepoIndex {
@@ -140,6 +146,7 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
           stations: (raw['stations'] as num?)?.toInt() ?? 0,
           updatedAt: '${raw['updatedAt'] ?? ''}',
           format: '${raw['format'] ?? 'fxp1'}',
+          category: '${raw['category'] ?? ''}'.trim(),
         ),
       );
     }
