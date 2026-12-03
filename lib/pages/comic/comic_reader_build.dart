@@ -37,6 +37,12 @@ extension _ComicReaderBuild on _ComicReaderPageState {
                   onTogglePagedMode: _togglePagedMode,
                   onReload: _reloadChapter,
                   onDirectory: _showDirectory,
+                  // 漫画换源（2026-12-03 主聊裁决「补」）：详情页传入回调
+                  // 时顶栏出现换源钮，点后回调当前章节下标、走详情页同一
+                  // 换源面；缓存续读等不传时不显示，与 PicsViewerPage 同款。
+                  onSwitchSource: widget.onSwitchSource == null
+                      ? null
+                      : () => widget.onSwitchSource!(_chapterIndex),
                   shelfAction: ValueListenableBuilder<int>(
                     valueListenable: ShelfStore.instance.listenable,
                     builder: (context, _, _) {

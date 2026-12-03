@@ -1470,7 +1470,7 @@ class _DetailPageState extends State<DetailPage> {
     await _openLastPosition();
   }
 
-  void _openSourceSwitch() {
+  void _openSourceSwitch({int? currentIndex}) {
     final types = switch (widget.item.kind) {
       'manga' => {ContentType.comic, ContentType.mixed},
       'audio' => {ContentType.audio, ContentType.mixed},
@@ -1480,7 +1480,7 @@ class _DetailPageState extends State<DetailPage> {
       showEngineSourceSwitch(
         context,
         title: widget.item.title,
-        currentIndex: _resumeIndex ?? 0,
+        currentIndex: currentIndex ?? _resumeIndex ?? 0,
         currentSiteId: '',
         types: types,
       ),
@@ -1553,6 +1553,10 @@ class _DetailPageState extends State<DetailPage> {
         startIndex: startIndex,
         // 阅读器内「加入书架」沿用它：书架 key 需要 seriesId/kind 一致（#103）。
         shelfItem: widget.item,
+        // 阅读器内换源（2026-12-03 主聊裁决「补」）：与详情页底栏同一
+        // 换源面、同一行为，点后按当前章节下标换源；站源链 PicsViewerPage
+        // 早有同款，官方宇宙这面此前没有。
+        onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
       ),
       _ => ReaderPage(
         bookId: _contentId,

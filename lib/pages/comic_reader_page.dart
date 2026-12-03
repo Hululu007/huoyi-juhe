@@ -62,6 +62,11 @@ class ComicReaderPage extends StatefulWidget {
   /// 保留作者/徽标；其他入口省略，按 [bookId]/[title]/[cover] 兜底成漫画条目。
   final MediaItem? shelfItem;
 
+  /// 引擎漫画换源：顶栏出现换源按钮，点后回调当前章节下标（与站源链
+  /// PicsViewerPage 的 onSwitchSource 同款；详情页传入时走详情页同一
+  /// 换源面，缓存续读等不传时不显示按钮）。
+  final void Function(int index)? onSwitchSource;
+
   const ComicReaderPage({
     super.key,
     required this.bookId,
@@ -75,6 +80,7 @@ class ComicReaderPage extends StatefulWidget {
     this.apiClient,
     this.cache,
     this.shelfItem,
+    this.onSwitchSource,
   });
 
   @override
