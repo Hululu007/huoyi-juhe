@@ -613,16 +613,25 @@ jobs:
       - name: Verify APK contents, signing, and 16 KiB alignment
         env:
           HAS_RELEASE_SIGNING: ${{ steps.signing.outputs.has_release_signing }}
+          HAS_ROTATION_SIGNING: ${{ steps.signing.outputs.has_rotation_signing }}
         run: |
           # Treat an unset value as a hard error rather than as "unsigned": an
           # empty value means the output was never published, and silently
           # reading that as "no signature" would quietly relax the gate on a
-          # release build.
-          case "$HAS_RELEASE_SIGNING" in
-            true)  signer_args=(--expected-signer-sha256 "$RELEASE_SIGNER_SHA256") ;;
-            false) signer_args=(--allow-unsigned) ;;
+          # release build. The signer pin follows the form the build
+          # actually produced: a rotation build is pinned to the new
+          # certificate plus the lineage that must start at the legacy
+          # one; a legacy-only build (no rotation secrets) is pinned to
+          # the legacy certificate it was really signed with.
+          case "$HAS_RELEASE_SIGNING:$HAS_ROTATION_SIGNING" in
+            true:true)
+              signer_args=(--expected-signer-sha256 "$RELEASE_SIGNER_SHA256"
+                           --expected-lineage-from-sha256 "$LEGACY_SIGNER_SHA256") ;;
+            true:false)
+              signer_args=(--expected-signer-sha256 "$LEGACY_SIGNER_SHA256") ;;
+            false:false) signer_args=(--allow-unsigned) ;;
             *)
-              echo "::error::The signing step did not report has_release_signing (got '$HAS_RELEASE_SIGNING')" >&2
+              echo "::error::The signing step did not report both signing outputs (got has_release_signing='$HAS_RELEASE_SIGNING', has_rotation_signing='$HAS_ROTATION_SIGNING')" >&2
               exit 1
               ;;
           esac
@@ -671,7 +680,14 @@ jobs:
               sha256sum "android/app/src/main/jniLibs/$abi/libfqapi_core.so"
             done
             if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
-              printf 'Release signer SHA-256: %s\n' "$RELEASE_SIGNER_SHA256"
+              if [ "$HAS_ROTATION_SIGNING" = "true" ]; then
+                printf 'Release signer SHA-256 (API 33+): %s\n' "$RELEASE_SIGNER_SHA256"
+                printf 'Release signer SHA-256 (API 24-32, lineage root): %s\n' "$LEGACY_SIGNER_SHA256"
+                printf 'Signing form: v3 key rotation (dual-signed, with lineage)\n'
+              else
+                printf 'Release signer SHA-256: %s\n' "$LEGACY_SIGNER_SHA256"
+                printf 'Signing form: pre-rotation single key\n'
+              fi
             else
               printf 'Release signer: none (UNSIGNED build -- inspection only)\n'
             fi
@@ -775,6 +791,7 @@ jobs:
         env:
           ARTIFACT_URL_ARM64: ${{ steps.artifact-arm64.outputs.artifact-url }}
           HAS_RELEASE_SIGNING: ${{ steps.signing.outputs.has_release_signing }}
+          HAS_ROTATION_SIGNING: ${{ steps.signing.outputs.has_rotation_signing }}
         run: |
           {
             printf '[下载 ARM64 APK 和校验报告](%s)\n\n' "$ARTIFACT_URL_ARM64"
@@ -788,8 +805,14 @@ jobs:
             # formal-signature fingerprint, and warn it cannot upgrade a
             # signed install.
             if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
-              printf 'Release signer SHA-256: `%s`\n\n' "$RELEASE_SIGNER_SHA256"
-              printf '使用正式 release 签名。已验证 Rust 核心库与 APK ZIP 的 16 KiB 对齐；设备播放仍需实测。\n'
+              if [ "$HAS_ROTATION_SIGNING" = "true" ]; then
+                printf 'Release signer SHA-256 (API 33+): `%s`  \n' "$RELEASE_SIGNER_SHA256"
+                printf 'Release signer SHA-256 (API 24-32, lineage root): `%s`\n\n' "$LEGACY_SIGNER_SHA256"
+                printf '使用正式 release 签名（v3 密钥轮换双签，带 lineage，可从旧签名版本覆盖安装）。已验证 Rust 核心库与 APK ZIP 的 16 KiB 对齐；设备播放仍需实测。\n'
+              else
+                printf 'Release signer SHA-256: `%s`\n\n' "$LEGACY_SIGNER_SHA256"
+                printf '使用正式 release 签名（轮换前单钥形态）。已验证 Rust 核心库与 APK ZIP 的 16 KiB 对齐；设备播放仍需实测。\n'
+              fi
             else
               printf '未签名（UNSIGNED）构建，仅供检查。\n\n'
               printf '未使用正式 release 签名，不可覆盖安装到已签名版本；如需安装请先卸载已签名版本。\n\n'
