@@ -220,3 +220,33 @@ App 不兼容」（incompatible）。这解释了为什么上架的只能是与�
 第一阶段的「研究缺口清单」仍然有效（缺口 1/2/4/5/6 与 iOS 不
 生效一条未因第二阶段改变）；第二阶段补的是安卓端的可用性接线
 与分发面，不改变这些缺口的定性。
+
+## 第三阶段：cores 条目三壳统一格式（2026-12-04，用户令）
+
+背景：共享仓 cores 段一度并存两套字段方言——本条目用
+id/version/platform/frbHash，鸿蒙影视条目用
+pluginId/coreVersion/abi/fingerprint，两边解析器互认不了对方条目
+（各自只显示自家芯）。2026-12-04 定版统一格式：**一条目同时带
+两套键**，并新增归属与最低壳版本两键：
+
+| 键 | 口径 |
+|---|---|
+| id ＋ pluginId | 同值并存（条目唯一 id） |
+| name | 核心名称（必填，卡面显示） |
+| version ＋ coreVersion | 并存：version=登记/壳侧版本，coreVersion=芯自身版本 |
+| platform ＋ abi | 并存：platform 用 android-arm64 式，abi 用 arm64-v8a 式 |
+| frbHash ＋ fingerprint | 同值并存（FRB 内容哈希） |
+| shell | 归属壳标识（fanren / hongmeng-yingshi），新增 |
+| shellCompat | 最低壳版本（如 >=2026.12.19），新增，可缺省 |
+| sha256 / size / url / updatedAt | 原样 |
+
+本树对齐（core_market.dart）：解析器两套键都认（abi 可兜底换算
+platform、fingerprint 兜底 frbHash）；`protocol` 非 frb 的条目
+（火蚁形态 FFI 芯）整条跳过。点装前置门扩为三道（全在下载前）：
+①归属门——shell 非空且非 fanren 拒「不兼容」（两线芯 FRB 桥哈希
+恰好同为 107169241，哈希本身分不出归属，必须靠此门）；
+②frbHash 门（原有）；③shellCompat 门（与鸿蒙影视侧同口径，
+无运算符=精确等值、读不懂不放行；本机版本未知时跳过此门）。
+格式三壳通读、装不装由门把关——对方芯在市场里照常显示，点装
+报「不兼容」，不是解析失败、不是不显示。规范全文与逐项对比见
+对比报告 xiuxian_hmtomato_market_core_compare_20261204/REPORT.md。
