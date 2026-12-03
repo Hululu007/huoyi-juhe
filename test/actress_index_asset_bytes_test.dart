@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/index_asset_decode.dart';
 import 'package:fqapp/actress/jav_code_meta.dart';
+import 'package:fqapp/actress/whos_json_index.dart';
 
 Uint8List gzipped(String text) =>
     Uint8List.fromList(gzip.encode(utf8.encode(text)));
@@ -55,6 +56,44 @@ void main() {
         fromGzip.metaForCode('ABP-188')!.title,
         fromPlain.metaForCode('ABP-188')!.title,
       );
+    });
+  });
+
+  group('WhosJsonIndex.fromBytes 字节入口', () {
+    // 目录行：番号||标题||封面||播放地址；映射行：番号||女优1;女优2。
+    // 视频行只留映射里有的番号（fromLines 既有口径）。
+    const catalogText = 'ABP-188||标题甲||https://pic/1.jpg||https://v/1.m3u8\n'
+        'JUR-929||标题乙||https://pic/2.jpg||https://v/2.m3u8\n'
+        'XXX-000||无映射行||https://pic/3.jpg||https://v/3.m3u8';
+    const mapText = 'ABP-188||女优甲;女优乙\nJUR-929||女优甲';
+
+    test('明文字节直喂建出索引', () {
+      final index = WhosJsonIndex.fromBytes(
+        catalogBytes: utf8.encode(catalogText),
+        mapBytes: utf8.encode(mapText),
+      );
+      expect(index.isEmpty, isFalse);
+      expect(index.codeCount, 2);
+      expect(index.actorCount, 2);
+      // 无映射的 XXX-000 不进视频索引。
+      expect(index.videoCount, 2);
+      expect(index.castForCode('ABP-188'), ['女优甲', '女优乙']);
+      expect(index.videoForCode('JUR-929')!.m3u8, 'https://v/2.m3u8');
+    });
+
+    test('gzip 字节与明文字节建出同一索引', () {
+      final fromPlain = WhosJsonIndex.fromBytes(
+        catalogBytes: utf8.encode(catalogText),
+        mapBytes: utf8.encode(mapText),
+      );
+      final fromGzip = WhosJsonIndex.fromBytes(
+        catalogBytes: gzipped(catalogText),
+        mapBytes: gzipped(mapText),
+      );
+      expect(fromGzip.codeCount, fromPlain.codeCount);
+      expect(fromGzip.actorCount, fromPlain.actorCount);
+      expect(fromGzip.videoCount, fromPlain.videoCount);
+      expect(fromGzip.codesForActor('女优甲'), ['ABP-188', 'JUR-929']);
     });
   });
 }
