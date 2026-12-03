@@ -483,6 +483,66 @@ class _FfiBatch implements Batch {
     _ops.add((sql, arguments));
   }
 
+  // insert/update/delete 按 sqflite 同语义翻成带占位符的
+  // SQL 入队（2026-12-03 whos 并入批用到 batch.insert 等，
+  // 替身缺这三件会让整批真跑在宿主上断链）。
+  String _conflictClause(ConflictAlgorithm? algorithm) => switch (algorithm) {
+    ConflictAlgorithm.replace => ' OR REPLACE',
+    ConflictAlgorithm.ignore => ' OR IGNORE',
+    ConflictAlgorithm.fail => ' OR FAIL',
+    ConflictAlgorithm.abort => ' OR ABORT',
+    ConflictAlgorithm.rollback => ' OR ROLLBACK',
+    null => '',
+  };
+
+  @override
+  void insert(
+    String table,
+    Map<String, Object?> values, {
+    String? nullColumnHack,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) {
+    final cols = values.keys.toList();
+    if (cols.isEmpty) {
+      _ops.add((
+        'INSERT${_conflictClause(conflictAlgorithm)} INTO $table '
+            '($nullColumnHack) VALUES (NULL)',
+        const [],
+      ));
+      return;
+    }
+    _ops.add((
+      'INSERT${_conflictClause(conflictAlgorithm)} INTO $table '
+          '(${cols.join(', ')}) '
+          'VALUES (${List.filled(cols.length, '?').join(', ')})',
+      values.values.toList(),
+    ));
+  }
+
+  @override
+  void update(
+    String table,
+    Map<String, Object?> values, {
+    String? where,
+    List<Object?>? whereArgs,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) {
+    final sets = values.keys.map((c) => '$c = ?').join(', ');
+    _ops.add((
+      'UPDATE${_conflictClause(conflictAlgorithm)} $table SET $sets'
+          '${where == null ? '' : ' WHERE $where'}',
+      [...values.values, ...?whereArgs],
+    ));
+  }
+
+  @override
+  void delete(String table, {String? where, List<Object?>? whereArgs}) {
+    _ops.add((
+      'DELETE FROM $table${where == null ? '' : ' WHERE $where'}',
+      whereArgs,
+    ));
+  }
+
   @override
   Future<List<Object?>> commit({
     bool? exclusive,
