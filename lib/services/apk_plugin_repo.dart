@@ -86,11 +86,174 @@ class ApkRepoEntry {
   final String format;
 }
 
+/// DS 条目在凡人里的兼容判定（用户 2026-12-03 20:47 定版：
+/// 插件市场条目带兼容标记——本 App 能用的绿点、不能用的
+/// 红点，红点点开给中文原因）。判定走载荷实质、不按条目
+/// 自称的标签：apk 型是零耦合独立应用（绿）；import/server/
+/// source 型长在 DS 的服务宿主与源桥上，凡人没有对应件
+/// （红，原因逐类写死在解析里）。
+enum DsEntryCompat { usable, blocked }
+
+/// DS 市场登记格式的应用条目（2026-12-03 DS 应用插件适配）：
+/// 共用仓 index 里混排着 DS 市场原样条目（`id + md5 + type /
+/// category` 登记，与凡人 fxp1 条目两套格式）。本模型只收
+/// `category=app` 的：apk 型解析为可用条目（点装走系统安装
+/// 器，见 DsAppInstaller）；其余类型解析为红点条目——可见、
+/// 点开只出中文原因、不出安装动作（见 [blockReason]）。
+/// env 类目（DS 引擎包）不在本批范围，照旧不解析。
+class DsMarketEntry {
+  const DsMarketEntry({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.url,
+    required this.md5,
+    required this.compat,
+    this.blockReason = '',
+    this.size = 0,
+    this.pkg,
+    this.delisted = false,
+  });
+
+  /// DS 索引里的条目 id（如 aigw、lemuroid、frp）。
+  final String id;
+  final String name;
+  final String version;
+
+  /// 已解析成绝对地址的下载 URL（口径同 ApkRepoEntry.url）。
+  final Uri url;
+
+  /// 索引登记的 md5（hex 小写）：DS 格式只有 md5 没有 sha256，
+  /// 下载后按它校验（口径如实，强度弱于 fxp1 的 sha256）。
+  final String md5;
+  final int size;
+
+  /// 安卓包名（条目声明了才有，如 dev.aigw.app）；本批只登记，
+  /// 已装感知要动清单的 queries 声明、不在本批范围。
+  final String? pkg;
+
+  /// DS 侧下架标记：下架只隐藏市场展示、条目与包保留在仓里。
+  /// 凡人市场同口径——解析保留、列表不摆（下架是 DS 自己的
+  /// 展示决定，与兼容红绿点是两回事）。
+  final bool delisted;
+
+  /// 兼容判定：usable 绿点可点装；blocked 红点只出原因。
+  final DsEntryCompat compat;
+
+  /// 红点原因（compat=blocked 时非空，点卡时原样提示）。
+  final String blockReason;
+
+  bool get usable => compat == DsEntryCompat.usable;
+}
+
+/// 按载荷实质给一条 DS app 条目定兼容与原因（纯函数口径，
+/// 与核查报告逐类结论一致）：
+/// - apk：独立安卓应用，与凡人零耦合 → 可用；
+/// - import：二进制服务，靠 DS 服务宿主拉子进程管启停探活；
+/// - server：运行时服务，除宿主外还要 Node/PHP 运行时；
+/// - source：源码/库包，靠 DS 本体的 Web 源桥或 QJS 库协议
+///   （catlib 单独点名库协议，其余按 Web 源桥）；
+/// - live 及其它未知类型：市场不直接装，给订阅口径原因。
+/// DS 索引里两条游戏资源包的条目 id（type=source 里的纯数据
+/// 包，与同类型的源码/库包按 id 逐条区分、不按 type 一刀切）。
+/// 本批第二件接入解压落盘通道后改判可用；接入前先按红点
+/// 给资源包口径的原因，不许混进源码包的 Web 源桥原因里。
+const Set<String> dsGamePackIds = {'nes-games', 'j2me-games'};
+
+({DsEntryCompat compat, String reason}) dsCompatFor({
+  required String id,
+  required String type,
+}) {
+  if (type == 'source' && dsGamePackIds.contains(id)) {
+    return (
+      compat: DsEntryCompat.blocked,
+      reason: '游戏资源包，凡人暂未接入',
+    );
+  }
+  switch (type) {
+    case 'apk':
+      return (compat: DsEntryCompat.usable, reason: '');
+    case 'import':
+      return (
+        compat: DsEntryCompat.blocked,
+        reason: '二进制服务插件，靠 DS 的服务宿主运行，凡人暂不支持',
+      );
+    case 'server':
+      return (
+        compat: DsEntryCompat.blocked,
+        reason: '服务包，靠 DS 的服务宿主和 Node/PHP 运行时，凡人暂不支持',
+      );
+    case 'source':
+      if (id == 'catlib') {
+        return (
+          compat: DsEntryCompat.blocked,
+          reason: '引擎库包，靠 DS 的 QJS 库协议运行，凡人暂不支持',
+        );
+      }
+      return (
+        compat: DsEntryCompat.blocked,
+        reason: '源码包，靠 DS 本体的 Web 源桥运行，凡人暂不支持',
+      );
+    default:
+      return (
+        compat: DsEntryCompat.blocked,
+        reason: '这类 DS 插件凡人暂不支持',
+      );
+  }
+}
+
+/// 解析一条 DS 登记条目：只收 `category=app`（env 类目不收）；
+/// id/version/url/md5 缺一回 null（不整份失败）。类型判定
+/// 走 [dsCompatFor]，不看条目自称标签之外的字段。
+DsMarketEntry? _parseDsMarketEntry(Map raw, Uri base) {
+  if ('${raw['category'] ?? ''}'.trim() != 'app') return null;
+  final id = '${raw['id'] ?? ''}'.trim();
+  final version = '${raw['version'] ?? ''}'.trim();
+  final urlText = '${raw['url'] ?? ''}'.trim();
+  final md5 = '${raw['md5'] ?? ''}'.trim().toLowerCase();
+  if (id.isEmpty || version.isEmpty || urlText.isEmpty || md5.isEmpty) {
+    return null;
+  }
+  final url = urlText.startsWith('http://') || urlText.startsWith('https://')
+      ? Uri.parse(urlText)
+      : base.resolve(urlText);
+  final pkg = '${raw['pkg'] ?? ''}'.trim();
+  final verdict = dsCompatFor(id: id, type: '${raw['type'] ?? ''}'.trim());
+  return DsMarketEntry(
+    id: id,
+    name: '${raw['name'] ?? id}',
+    version: version,
+    url: url,
+    md5: md5,
+    size: (raw['size'] as num?)?.toInt() ?? 0,
+    pkg: pkg.isEmpty ? null : pkg,
+    delisted: raw['delisted'] == true,
+    compat: verdict.compat,
+    blockReason: verdict.reason,
+  );
+}
+
+/// DS 应用条目在凡人市场实际可见的：摘掉 DS 侧已下架的，
+/// 其余全列——绿点（可装）与红点（只出原因）都在内。
+List<DsMarketEntry> visibleDsMarketEntries(List<DsMarketEntry> entries) => [
+  for (final entry in entries)
+    if (!entry.delisted) entry,
+];
+
 class ApkRepoIndex {
-  const ApkRepoIndex({required this.name, required this.entries});
+  const ApkRepoIndex({
+    required this.name,
+    required this.entries,
+    this.dsEntries = const [],
+  });
 
   final String name;
   final List<ApkRepoEntry> entries;
+
+  /// 同一索引里 DS 登记格式的应用条目（category=app 全类型，
+  /// 含红点条目），与 [entries] 分型存放；老索引没有这类
+  /// 条目时为空。
+  final List<DsMarketEntry> dsEntries;
 
   ApkRepoEntry? byPluginId(String pluginId) {
     for (final entry in entries) {
@@ -109,10 +272,19 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
   }
   final base = Uri.parse(indexUrl);
   final entries = <ApkRepoEntry>[];
+  final dsEntries = <DsMarketEntry>[];
   final rawPlugins = decoded['plugins'];
   if (rawPlugins is List) {
     for (final raw in rawPlugins) {
       if (raw is! Map) continue;
+      // DS 登记格式条目（有 id 没 pluginId）分流到 DS 应用
+      // 解析：category=app 全收（绿点可装与红点只出原因都在
+      // 内，判定见 dsCompatFor），env 类目不收。
+      if (raw['pluginId'] == null && raw['id'] != null) {
+        final dsEntry = _parseDsMarketEntry(raw, base);
+        if (dsEntry != null) dsEntries.add(dsEntry);
+        continue;
+      }
       final pluginId = '${raw['pluginId'] ?? ''}'.trim();
       final version = '${raw['version'] ?? ''}'.trim();
       final urlText = '${raw['url'] ?? ''}'.trim();
@@ -147,6 +319,7 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
   return ApkRepoIndex(
     name: '${decoded['name'] ?? apkPluginRepoLabel}',
     entries: entries,
+    dsEntries: dsEntries,
   );
 }
 
@@ -169,28 +342,41 @@ bool apkRepoEntryHiddenAfterUninstall({
       0;
 }
 
-/// 条目在凡人里是否可装（2026-12-03 瘦身步骤 2 顺手堵）：共用
-/// 仓里混着鸿蒙专用的模块包（com.fanren.plugin.module.*）与
-/// 海阔规则包（com.fanren.plugin.hiker.*），它们满足凡人索引
-/// 格式会出现在凡人市场列表里，但凡人装载器没有对应装载路，
-/// 点装必失败——市场层直接不摆。真有点装到（侧载/旧版列表），
-/// 装载器也会给明确中文原因（见 parseFxpPackage）。
+/// 条目在凡人里是否可装：共用仓里混着鸿蒙专用的模块包
+/// （com.fanren.plugin.module.*）与海阔规则包
+/// （com.fanren.plugin.hiker.*），凡人装载器没有对应装载路。
+/// 2026-12-03 20:47 用户定版后口径变更：这类条目不再从市场
+/// 列表摘掉，而是**可见＋红点**，点开给中文原因（见
+/// [fanrenBlockReasonOf]，与装载器 parseFxpPackage 的拒装
+/// 文案同口径）；本函数只答「能不能装」供标记与点装分流。
 bool apkRepoEntrySupportedInFanren(ApkRepoEntry entry) =>
     !entry.pluginId.contains('.module.') &&
     !entry.pluginId.contains('.hiker.');
 
-/// 仓库列表实际可见条目：摘「已卸载隐藏」与「凡人装不了的
-/// 鸿蒙专用包」，其余（含已装的，界面标已装态）全列。
+/// 红点原因（凡人格式条目）：可装回空串；模块包/海阔包回
+/// 与装载器拒装同口径的中文原因，市场点卡时原样提示。
+String fanrenBlockReasonOf(ApkRepoEntry entry) {
+  if (entry.pluginId.contains('.module.')) {
+    return '这是模块包，凡人影视不支持安装这种包';
+  }
+  if (entry.pluginId.contains('.hiker.')) {
+    return '这是海阔规则包，凡人影视不支持安装这种包';
+  }
+  return '';
+}
+
+/// 仓库列表实际可见条目：只摘「已卸载隐藏」，其余全列——
+/// 含已装的（界面标已装态）与装不了的鸿蒙专用包（红点＋
+/// 点开给原因，见 fanrenBlockReasonOf）。
 List<ApkRepoEntry> visibleApkRepoEntries(
   List<ApkRepoEntry> entries, {
   required Map<String, String> uninstalledVersions,
 }) => [
   for (final entry in entries)
-    if (apkRepoEntrySupportedInFanren(entry) &&
-        !apkRepoEntryHiddenAfterUninstall(
-          indexVersion: entry.version,
-          uninstalledVersion: uninstalledVersions[entry.pluginId],
-        ))
+    if (!apkRepoEntryHiddenAfterUninstall(
+      indexVersion: entry.version,
+      uninstalledVersion: uninstalledVersions[entry.pluginId],
+    ))
       entry,
 ];
 

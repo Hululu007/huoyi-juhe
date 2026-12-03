@@ -283,7 +283,9 @@ void main() {
       );
     });
 
-    test('市场可见条目滤掉 module/hiker 条目、留数据包与站点包', () {
+    test('市场可见条目全列（module/hiker 改红点可见）、可装判定与原因钉死', () {
+      // 2026-12-03 20:47 定版：装不了的条目不再摘掉，改可见
+      // ＋红点、点开给中文原因（fanrenBlockReasonOf）。
       ApkRepoEntry entry(String pluginId) => ApkRepoEntry(
         pluginId: pluginId,
         name: pluginId,
@@ -291,22 +293,28 @@ void main() {
         url: Uri.parse('https://example.com/x.exe'),
         sha256: 'ab',
       );
+      final all = [
+        entry('com.fanren.plugin.module.actress'),
+        entry('com.fanren.plugin.module.hiker'),
+        entry('com.fanren.plugin.hiker.huangguo'),
+        entry('com.fanren.plugin.py.chaoliu'),
+        entry(ActressIndexDataStore.packageId),
+        entry('com.fanren.plugin.live.zhubo'),
+      ];
       final visible = visibleApkRepoEntries(
-        [
-          entry('com.fanren.plugin.module.actress'),
-          entry('com.fanren.plugin.module.hiker'),
-          entry('com.fanren.plugin.hiker.huangguo'),
-          entry('com.fanren.plugin.py.chaoliu'),
-          entry(ActressIndexDataStore.packageId),
-          entry('com.fanren.plugin.live.zhubo'),
-        ],
+        all,
         uninstalledVersions: const {},
       );
-      expect(visible.map((e) => e.pluginId), [
-        'com.fanren.plugin.py.chaoliu',
-        ActressIndexDataStore.packageId,
-        'com.fanren.plugin.live.zhubo',
-      ]);
+      expect(visible.map((e) => e.pluginId), all.map((e) => e.pluginId));
+      expect(
+        apkRepoEntrySupportedInFanren(all[0]),
+        isFalse,
+      );
+      expect(fanrenBlockReasonOf(all[0]), contains('模块包，凡人影视不支持安装'));
+      expect(fanrenBlockReasonOf(all[2]), contains('海阔规则包，凡人影视不支持安装'));
+      expect(apkRepoEntrySupportedInFanren(all[3]), isTrue);
+      expect(fanrenBlockReasonOf(all[3]), isEmpty);
+      expect(apkRepoEntrySupportedInFanren(all[4]), isTrue);
     });
   });
 
