@@ -723,6 +723,8 @@ enum WhosCrawlMode { full, category, actress }
 /// 径，全部持久化，XP 窗口打开就是上次的样子。
 class WhosCrawlSettings {
   const WhosCrawlSettings({
+    this.siteId = 'whos',
+    this.siteCats = const {},
     this.mode = WhosCrawlMode.full,
     this.includeVideos = true,
     this.rankingSubs = const {'frame', 'video', 'actress'},
@@ -753,6 +755,16 @@ class WhosCrawlSettings {
     this.topicPageLimit = 0,
     this.saveDir = '',
   });
+
+  /// 当前站点 id（拉选清单 crawlSiteCatalog 的条目；站点
+  /// 维度 2026-12-03 23:22 用户令）。'whos' = 内置第一家；
+  /// 其余是苹果CMS 资源站。
+  final String siteId;
+
+  /// 苹果CMS 站按分类模式勾选的分类 type_id 集（字符串形
+  /// 态）；空集 = 全部类别。只对 maccms 站有意义，按站切
+  /// 换时整表替换（存在设置里、随站 id 一起进作用域）。
+  final Set<String> siteCats;
 
   final WhosCrawlMode mode;
 
@@ -791,6 +803,8 @@ class WhosCrawlSettings {
   final String saveDir;
 
   WhosCrawlSettings copyWith({
+    String? siteId,
+    Set<String>? siteCats,
     WhosCrawlMode? mode,
     bool? includeVideos,
     Set<String>? rankingSubs,
@@ -807,6 +821,8 @@ class WhosCrawlSettings {
     String? saveDir,
   }) {
     return WhosCrawlSettings(
+      siteId: siteId ?? this.siteId,
+      siteCats: siteCats ?? this.siteCats,
       mode: mode ?? this.mode,
       includeVideos: includeVideos ?? this.includeVideos,
       rankingSubs: rankingSubs ?? this.rankingSubs,
@@ -832,6 +848,8 @@ class WhosCrawlSettings {
   /// （它只决定累积库落哪，不决定爬什么）。
   String get scopeId {
     final canonical = jsonEncode({
+      'site': siteId,
+      'siteCats': siteCats.toList()..sort(),
       'mode': mode.name,
       'videos': includeVideos,
       'ranking': rankingSubs.toList()..sort(),
@@ -850,6 +868,8 @@ class WhosCrawlSettings {
   }
 
   Map<String, Object?> toJson() => {
+    'siteId': siteId,
+    'siteCats': siteCats.toList()..sort(),
     'mode': mode.name,
     'includeVideos': includeVideos,
     'rankingSubs': rankingSubs.toList()..sort(),
@@ -877,6 +897,8 @@ class WhosCrawlSettings {
         (json[key] as num?)?.toInt() ?? fallback;
     const defaults = WhosCrawlSettings();
     return WhosCrawlSettings(
+      siteId: '${json['siteId'] ?? 'whos'}',
+      siteCats: setOf('siteCats', defaults.siteCats),
       mode: WhosCrawlMode.values.asNameMap()[json['mode']] ??
           WhosCrawlMode.full,
       includeVideos: json['includeVideos'] != false,
