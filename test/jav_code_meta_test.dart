@@ -2,13 +2,28 @@
 // worktree after the user gives the go-ahead; see REPORT.md).
 //
 // 三站番号元数据加载器 + 详情页智能匹配区测试。
-// 单元测试用 fromLines（不读资源）；资源实测用内置 jav_code_meta.txt.gz。
+// 单元测试用 fromLines（不读资源）；资源实测用仓库 jav_code_meta.txtgz。
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/code_meta_section.dart';
 import 'package:fqapp/actress/jav_code_meta.dart';
 
 void main() {
+  // 2026-12-03 瘦身步骤 2 起索引不再内置：实测组经资产路接缝直读
+  // 仓库文件本体（数据包的源，与装入后的载荷逐字节同），钉的
+  // 仍是同一份真数据的条数与字段。
+  JavCodeMeta.debugAssetBytesLoader = (name) async {
+    // 接缝收到的是完整资产键（assets/jav_code_meta.txtgz），
+    // 仓库根即测试工作目录，直读同名文件。
+    final file = File(name);
+    if (!file.existsSync()) {
+      throw StateError('missing repo asset $name');
+    }
+    final bytes = file.readAsBytesSync();
+    return bytes.buffer.asByteData();
+  };
   group('JavCodeMeta 解析（紧凑行格式）', () {
     // 字段：番号||标题||别名（／）||年份||导演||厂商||女优（;）||男优（;）
     // （字面量由生成脚本拼出并验过 8 字段对齐，勿手改分隔符个数。）

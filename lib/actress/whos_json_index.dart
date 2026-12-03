@@ -1,9 +1,9 @@
 // who's.json 内置索引（懒加载单例）。
 //
 // 数据来源（只读，不写盘、不改库、不联网）：
-//   assets/whos_video_catalog.txt.gz —— 视频目录，339,526 行，紧凑格式
+//   assets/whos_video_catalog.txtgz —— 视频目录，339,526 行，紧凑格式
 //     `番号||标题||封面||播放地址`（播放地址已去掉 `正片$` 前缀）。
-//   assets/whos_actress_map.txt.gz —— 番号→女优，431,165 行，紧凑格式
+//   assets/whos_actress_map.txtgz —— 番号→女优，431,165 行，紧凑格式
 //     `番号||女优1;女优2`（2026-11-24 合并版：who's pairs + 名册 + 三站 +
 //     v3 素人归属；`素人`行仍在文件里，解析时过滤——归到真女优名下的
 //     番号已挂真名不受影响，剩下的素人番号走数据库的人物关联）。
@@ -19,12 +19,11 @@
 // 内存：只常驻两张索引 + 演员映射里有的视频行（244,336 个番号，约 50MB 级）。
 //   全量 339,526 行视频不常驻——没有女优的视频走演员索引本来也到不了，
 //   封面/标题由数据库兜底。以后要全量再放开（资源已内置，只改加载范围）。
-import 'dart:convert';
-
-import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 
 import 'actress_models.dart';
+import 'index_asset_decode.dart';
+import 'index_data_store.dart';
 
 /// who's 视频目录里的一行（只保留演员映射里有的番号）。
 class WhosVideo {
@@ -129,27 +128,72 @@ class WhosJsonIndex {
     return WhosJsonIndex._(codeToActors, actorToCodes, codeToVideo);
   }
 
-  static const catalogAsset = 'assets/whos_video_catalog.txt.gz';
-  static const mapAsset = 'assets/whos_actress_map.txt.gz';
+  // 扩展名用 .txtgz 而非 .txt.gz：aapt 会把 .gz 资产解压改存为
+  // .txt 明文、清单键却仍是 .gz 名，按旧名寻址必败（2026-12-03
+  // 审计定案）；.txtgz 不是 aapt 的特殊后缀，包内实存名与清单键
+  // 一致。解码走魔数嗅探（decodeIndexAssetText），明文字节也能直用。
+  static const catalogAsset = 'assets/whos_video_catalog.txtgz';
+  static const mapAsset = 'assets/whos_actress_map.txtgz';
 
+  /// 测试接缝：非 null 时用注入的读取代替 rootBundle（资产路）。
+  static Future<ByteData> Function(String asset)? debugAssetBytesLoader;
+
+  /// 清掉单例缓存：数据包装/卸后由装载器调，下次取索引重走
+  /// 双路加载（不然本会话会一直端着装包前的空/旧索引）。
+  static void invalidateCache() {
+    _instance = null;
+  }
+
+  /// 测试专用重置：清掉单例缓存。生产代码不调。
+  static void debugResetForTest() => invalidateCache();
+
+  /// 双路加载（2026-12-03 瘦身步骤 1）：已装数据包优先（落盘
+  /// 文件逐件 sha 校验过才用，见 ActressIndexDataStore），数据
+  /// 路没有/不过校验回落包内资产路；两路皆败回空索引（调用方
+  /// 回落纯数据库模式），绝不抛错挡页面。
   static Future<WhosJsonIndex> _load() async {
     try {
-      final catalogBytes = await rootBundle.load(catalogAsset);
-      final mapBytes = await rootBundle.load(mapAsset);
-      final catalogText = utf8.decode(
-        const GZipDecoder().decodeBytes(catalogBytes.buffer.asUint8List()),
-      );
-      final mapText = utf8.decode(
-        const GZipDecoder().decodeBytes(mapBytes.buffer.asUint8List()),
-      );
-      return WhosJsonIndex.fromLines(
-        catalogLines: catalogText.split('\n'),
-        mapLines: mapText.split('\n'),
+      final fromData = await ActressIndexDataStore.readWhosBytes();
+      if (fromData != null) {
+        return fromBytes(catalogBytes: fromData.catalog, mapBytes: fromData.map);
+      }
+    } catch (_) {
+      // 数据路异常只弃数据路，继续走资产路。
+    }
+    try {
+      final loader = debugAssetBytesLoader;
+      final catalogData = loader != null
+          ? await loader(catalogAsset)
+          : await rootBundle.load(catalogAsset);
+      final mapData = loader != null
+          ? await loader(mapAsset)
+          : await rootBundle.load(mapAsset);
+      return fromBytes(
+        catalogBytes: catalogData.buffer.asUint8List(
+          catalogData.offsetInBytes,
+          catalogData.lengthInBytes,
+        ),
+        mapBytes: mapData.buffer.asUint8List(
+          mapData.offsetInBytes,
+          mapData.lengthInBytes,
+        ),
       );
     } catch (_) {
       // 资源缺失/损坏：空索引，调用方回落到纯数据库模式。
       return WhosJsonIndex._({}, {}, {});
     }
+  }
+
+  /// 从两件资产的字节建索引（gzip 或明文均可，见 index_asset_decode）。
+  /// 测试直喂字节走此入口，不经 rootBundle。
+  static WhosJsonIndex fromBytes({
+    required Uint8List catalogBytes,
+    required Uint8List mapBytes,
+  }) {
+    return WhosJsonIndex.fromLines(
+      catalogLines: decodeIndexAssetText(catalogBytes).split('\n'),
+      mapLines: decodeIndexAssetText(mapBytes).split('\n'),
+    );
   }
 
   final Map<String, List<String>> _codeToActors;

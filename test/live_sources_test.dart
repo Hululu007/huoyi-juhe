@@ -7,10 +7,12 @@ import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
 
 void main() {
-  // 2026-11-30 内置站改版：26 个内置直播源改由 BuiltinStations
+  // 2026-11-30 内置站改版：内置直播源改由 BuiltinStations
   // 读 manifest 组装进 LiveSources.manifestSources。本文件验的是
   // 装载后的完整源表，故先经接缝真装载一次（资产从盘上读、
-  // 落盘到临时目录），用完还原。
+  // 落盘到临时目录），用完还原。2026-12-03 瘦身步骤 3 后
+  // manifest 只剩 3 个平台行，23 个清单源改走直播插件包
+  // （组装进 pluginSources，见 apk_plugin_data_live 测试）。
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final supportDir = await Directory.systemTemp.createTemp(
@@ -52,49 +54,17 @@ notaurl
     expect(channels.last.title, '地方台');
   });
 
-  test('内置源：秀果、欲火聚合与百年直播为成人直播，用户 m3u 为内置频道表', () {
+  test('内置源：平台三源为成人直播，清单源已摘走插件包', () {
     expect(
       LiveSources.builtin.map((source) => source.id),
-      [
-        'whos_lib',
-        'xiuguo',
-        'maiyoux',
-        'bnzb',
-        'user_m3u',
-        'm3u_zhubo',
-        'm3u_luanlun',
-        'm3u_huayu',
-        'm3u_guochan',
-        'm3u_xuesheng',
-        'm3u_tanhua',
-        'm3u_riben',
-        'm3u_oumei',
-        'm3u_heilian',
-        'm3u_community10',
-        'm3u_community11',
-        'm3u_wuma',
-        'm3u_wanghong',
-        'm3u_xingba',
-        'm3u_chengtou',
-        'm3u_zhifu',
-        'm3u_qunjiao',
-        'm3u_mingxing',
-        'm3u_zipai',
-        'm3u_avxiongdi',
-        'm3u_guochanse',
-        'm3u_riben2',
-        'bilibili',
-      ],
+      ['whos_lib', 'xiuguo', 'maiyoux', 'bnzb', 'bilibili'],
     );
-    final userM3u = LiveSources.byId('user_m3u')!;
-    // 改版后 m3u 端点是 manifest 资产落盘后的本地文件路径。
-    expect(userM3u.endpoint.endsWith('user_m3u.m3u'), isTrue);
-    expect(File(userM3u.endpoint).existsSync(), isTrue);
-    expect(userM3u.adult, true);
+    expect(LiveSources.byId('user_m3u'), isNull);
     expect(LiveSources.byId('xiuguo')!.paginated, false);
     expect(LiveSources.byId('bnzb')!.adult, true);
     expect(LiveSources.byId('bnzb')!.paginated, false);
-    expect(userM3u.paginated, true);
+    // 全新未装态默认源＝第一个平台源，直播区不是死区。
+    expect(LiveSources.defaultSource.id, 'xiuguo');
   });
 
   test('聚合分类解析：失效分类剔除、计数取大', () {

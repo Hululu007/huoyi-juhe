@@ -629,9 +629,10 @@ class LiveSources {
 
   /// 原生直播行：whos_lib 读用户外置女优库、没有包内定义可搬；
   /// bilibili 走 Dart 专用接口代码（live_api.dart），同样搬不动。
-  /// 23 个 m3u 清单源（含 user_m3u）与 3 个平台源（秀果/欲火聚合/
-  /// 百年直播）由新内置站 manifest 供数（manifestSources，见
-  /// services/builtin_stations.dart），本表不保留那 26 行字面定义。
+  /// 3 个平台源（秀果/欲火聚合/百年直播）由内置站 manifest 供数
+  /// （manifestSources，见 services/builtin_stations.dart）；
+  /// 23 个 m3u 清单源 2026-12-03 瘦身步骤 3 起改走直播插件包
+  /// （pluginSources），本表不保留字面定义。
   static const _nativeBuiltin = <LiveSource>[
     // 内置片库（2026-11-24 与魔蚁对齐，登记表第 1 项）：优先读本地
     // 数据库 MYTV/db/女优库.db（34 万+，全是 m3u8 直链），没库才读
@@ -666,12 +667,19 @@ class LiveSources {
   /// ext JSON 还原。未装载时为空表。
   static List<LiveSource> manifestSources = <LiveSource>[];
 
-  /// 全部内置直播源＝原生行＋manifest 行。顺序保持出厂序：
-  /// 内置片库第一、manifest 供数的 26 源居中、哔哩哔哩殿后——
-  /// 默认源（第一个非片库源）与选择器排布都不因改造变样。
+  /// 已装直播插件包组装的直播源（ApkPluginStations 装/卸/对账
+  /// 时组装，见 refreshPluginLiveSources）：端点是落盘清单文件
+  /// 路径或远程直链。未装任何直播包时为空表。
+  static List<LiveSource> pluginSources = <LiveSource>[];
+
+  /// 全部内置直播源＝原生行＋manifest 行＋插件包行。顺序：
+  /// 内置片库第一、manifest 源居中、插件包源随后、哔哩哔哩
+  /// 殿后——默认源（第一个非片库源）与选择器排布都不因改造
+  /// 变样。
   static List<LiveSource> get builtin => [
     if (_nativeBuiltin.isNotEmpty) _nativeBuiltin.first,
     ...manifestSources,
+    ...pluginSources,
     ..._nativeBuiltin.skip(1),
   ];
 
