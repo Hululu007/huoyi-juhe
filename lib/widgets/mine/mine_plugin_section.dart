@@ -8,6 +8,7 @@ import '../../services/fxp_intake.dart';
 import '../../services/idj_plugin_store.dart';
 import '../../services/source_registry.dart';
 import '../apk_install_wizard.dart';
+import '../engine_plugin_section.dart';
 import '../home/home_shelf.dart';
 import '../plugin_zone_view.dart';
 import '../series_detail/moyi_detail_theme.dart';
@@ -488,6 +489,26 @@ class _MinePluginSectionState extends State<MinePluginSection> {
                     onChanged: () => unawaited(_reloadApkAccounts()),
                   ),
                 ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                '引擎插件',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'Python、MPV 这类重引擎做成独立安装包：装上多一份能力，不装也不占主体大小；没装时用到对应功能的地方会告诉你来这里装。',
+                  style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                ),
+              ),
+              const SizedBox(height: 8),
+              EnginePluginSection(
+                onChanged: () => unawaited(_loadInstalled()),
               ),
             ],
           ),

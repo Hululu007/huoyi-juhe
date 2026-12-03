@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import '../models/media_item.dart';
@@ -14,6 +16,7 @@ import '../services/player_load_diagnostics.dart';
 import '../services/player_preferences.dart';
 import '../widgets/player/playlet_danmaku_loader.dart';
 import 'mdk_player_page.dart';
+import 'mpv_engine_gate.dart';
 import 'mpv_player_page.dart';
 import 'player_page.dart';
 
@@ -179,7 +182,7 @@ class KernelPlayerPage extends StatelessWidget {
         ? effectivePlaybackKernel(forceKernel!)
         : effectivePlaybackKernel(PlayerPreferences.kernel.value);
     if (kernel == PlaybackKernel.mpv) {
-      return MpvPlayerPage(
+      final mpvPage = MpvPlayerPage(
         bookId: bookId,
         kind: kind,
         title: title,
@@ -205,6 +208,22 @@ class KernelPlayerPage extends StatelessWidget {
           forceExo: false,
         ),
       );
+      // 引擎外置第 1 步：安卓上 MPV 已外置成本立引擎包，进页前
+      // 先过引擎门（对账＋跨包加载）；不可用时以八因文案提示并
+      // 回退 EXO 本次播放，不让用户对着黑屏。非安卓的 media_kit
+      // 用自带库，不经此门、行为与此前一致。
+      if (Platform.isAndroid) {
+        return MpvEngineGate(
+          onUnavailable: (status) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(status.message)),
+            );
+            _replaceWith(context, startIndex, startPosition, forceExo: true);
+          },
+          child: mpvPage,
+        );
+      }
+      return mpvPage;
     }
     if (kernel == PlaybackKernel.mdk) {
       return MdkPlayerPage(

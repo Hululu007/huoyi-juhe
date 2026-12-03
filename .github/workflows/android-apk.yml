@@ -40,6 +40,15 @@ on:
     # unrelated PRs from running the full build.
     paths: *app_paths
   workflow_dispatch:
+    inputs:
+      engine_proto:
+        description: '额外跑引擎原型构建验证（tools/engine_proto），常规出包不受影响'
+        type: boolean
+        default: false
+      engine_mpv:
+        description: '额外构建 MPV 生产引擎包（tools/engine_mpv，需签名材料），常规出包不受影响'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -759,3 +768,114 @@ jobs:
       - name: Test
         run: >-
           flutter test --no-pub --concurrency=4 --reporter compact
+
+  # 引擎外置第 0 步验证门：仅手动 dispatch 且勾选 engine_proto 时跑。
+  # 研究批 Android 工程原型（:engine 引擎插件包 + :host 宿主包）在 CI
+  # 出包，验「APK 型引擎插件包能构建＋AIDL/Chaquopy 装配成立」。
+  # 与 engine-proto.yml 同内容；借道本文件是因为新 workflow 文件在
+  # 合入 main 前无法被 dispatch，合入后以 engine-proto.yml 为准。
+  engine-proto:
+    if: inputs.engine_proto == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Build engine + host APKs
+        working-directory: tools/engine_proto
+        run: gradle :engine:assembleDebug :host:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-proto-apks
+          path: |
+            tools/engine_proto/engine/build/outputs/apk/debug/*.apk
+            tools/engine_proto/host/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  # 引擎外置第 1 步生产门：仅手动 dispatch 且勾选 engine_mpv 时跑。
+  # tools/engine_mpv 出 com.fanren.engine.mpv 生产引擎包（与主包
+  # 同钥签＋验签＋验内容）。与 engine-mpv.yml 同内容；借道本文件
+  # 是因为新 workflow 文件在合入 main 前无法被 dispatch，合入后
+  # 以 engine-mpv.yml 为准。签名材料缺失在此是硬失败：引擎包的
+  # 信任锚就是宿主签名者证书，未签名/异签名包在宿主侧一律拒绝
+  # 使用，出这种包没有用途、只有误分发风险。
+  engine-mpv:
+    if: inputs.engine_mpv == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Restore the release signing identity (same key as the host app)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Engine package requires the release signing secrets (missing: ${missing[*]}); an unsigned engine package can never pass the host trust check." >&2
+            exit 1
+          fi
+          umask 077
+          signing_path="$RUNNER_TEMP/fqapp-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_path"
+          actual_signer="$(keytool -exportcert -keystore "$signing_path" \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
+          if [[ "$actual_signer" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo 'The signing secret does not contain the expected release certificate.' >&2
+            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer" >&2
+            exit 1
+          fi
+          {
+            printf 'RELEASE_KEYSTORE_FILE=%s\n' "$signing_path"
+            printf 'RELEASE_STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
+            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          printf 'Verified release signing certificate: %s\n' "$actual_signer"
+      - name: Build engine package (release, signed)
+        working-directory: tools/engine_mpv
+        run: gradle :app:assembleRelease --stacktrace
+      - name: Verify engine package (signer, contents, identity)
+        run: |
+          apk="tools/engine_mpv/app/build/outputs/apk/release/app-release.apk"
+          test -f "$apk"
+          apksigner_path="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner_path" verify --print-certs "$apk" | tee /tmp/engine-certs.txt
+          signer="$(grep -i 'certificate SHA-256 digest' /tmp/engine-certs.txt | head -1 | sed 's/.*: //' | tr -d ':' | tr 'A-F' 'a-f')"
+          if [[ "$signer" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo "::error::Engine package signer $signer != expected $RELEASE_SIGNER_SHA256" >&2
+            exit 1
+          fi
+          unzip -l "$apk"
+          unzip -l "$apk" | grep -F 'lib/arm64-v8a/libmpv.so'
+          if unzip -l "$apk" | grep -F 'libmediakitandroidhelper'; then
+            echo '::error::libmediakitandroidhelper.so must stay in the host, not in the engine package.' >&2
+            exit 1
+          fi
+          aapt_path="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)"
+          "$aapt_path" dump badging "$apk" | head -3
+          "$aapt_path" dump badging "$apk" | grep -F "package: name='com.fanren.engine.mpv'"
+          ls -l "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fanren-engine-mpv-apk
+          path: tools/engine_mpv/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
