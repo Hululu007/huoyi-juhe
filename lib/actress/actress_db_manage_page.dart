@@ -909,7 +909,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'whos 一键爬取',
+            '一键爬取',
             style: TextStyle(
               color: Neon.text,
               fontSize: 15,
@@ -918,8 +918,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
           ),
           const SizedBox(height: 4),
           const Text(
-            '把 whos 全站（影片库、详情、演员、排行、帧、专题）爬下来，'
-            '攒成一个越爬越全的库文件。whos 是翻墙线，爬的时候要开梯子。',
+            '在窗口里选一家已有爬法的站（whos 全站，或苹果CMS 资源站），'
+            '爬下来攒进同一个越爬越全的库文件。whos 是翻墙线，爬的时候要开梯子。',
             style: TextStyle(color: Neon.textDim, fontSize: 12),
           ),
           FutureBuilder<WhosCrawlSettings>(
