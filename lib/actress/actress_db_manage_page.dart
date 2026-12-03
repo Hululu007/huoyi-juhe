@@ -22,6 +22,9 @@ import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
 import 'actress_storage_access.dart';
 import 'unified_import_page.dart';
+import 'whos_crawl.dart';
+import 'whos_crawl_service.dart';
+import '../widgets/whos_crawl_face.dart';
 
 /// 统一数据库管理页（2026-11-27 双库批，全树唯一一份）：两个
 /// 入口共用——「我的」页的「数据库导入」行、演员库顶栏数据库
@@ -730,6 +733,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             _importSection(),
+            const SizedBox(height: 10),
+            _whosCrawlEntry(),
             if (_lastFailure != null) ...[
               const SizedBox(height: 10),
               _failureCard(_lastFailure!),
@@ -884,6 +889,73 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
         '磁力已随数据库生效：${_magnetLibraries.length} 个分类 · '
         '登记作品 $works 部（磁力链接在演员库作品详情里看）',
         style: const TextStyle(color: Neon.textDim, fontSize: 12),
+      ),
+    );
+  }
+
+  /// whos 一键爬取入口（2026-12-03 用户令）：点开就是 XP
+  /// 爬取窗口（设置/进度/日志全在窗里），本页只摆入口与当
+  /// 前保存路径（与窗口里同一个持久化值、两处同账）。
+  Widget _whosCrawlEntry() {
+    return Container(
+      key: const ValueKey('whos-oneclick-section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Neon.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Neon.violet.withValues(alpha: .45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'whos 一键爬取',
+            style: TextStyle(
+              color: Neon.text,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '把 whos 全站（影片库、详情、演员、排行、帧、专题）爬下来，'
+            '攒成一个越爬越全的库文件。whos 是翻墙线，爬的时候要开梯子。',
+            style: TextStyle(color: Neon.textDim, fontSize: 12),
+          ),
+          FutureBuilder<WhosCrawlSettings>(
+            future: WhosCrawlSettingsStore.load(),
+            builder: (context, snapshot) {
+              final settings = snapshot.data;
+              if (settings == null) return const SizedBox.shrink();
+              return FutureBuilder<String>(
+                future: WhosCrawlSettingsStore.effectiveSaveDir(settings),
+                builder: (context, dirSnapshot) {
+                  final dir = dirSnapshot.data;
+                  if (dir == null) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '保存到：$dir',
+                      style: const TextStyle(
+                        color: Neon.textDim,
+                        fontSize: 12,
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const ValueKey('whos-oneclick-button'),
+              onPressed: () => showWhosCrawlWindow(context),
+              icon: const Icon(Icons.cloud_download_rounded, size: 18),
+              label: const Text('一键爬取'),
+            ),
+          ),
+        ],
       ),
     );
   }

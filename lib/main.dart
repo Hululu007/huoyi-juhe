@@ -76,6 +76,7 @@ import 'services/local_proxy_route.dart';
 import 'services/system_proxy.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/lazy_indexed_stack.dart';
+import 'widgets/whos_crawl_face.dart';
 import 'widgets/home/home_design.dart';
 import 'widgets/series_detail/moyi_detail_theme.dart';
 
@@ -1157,40 +1158,55 @@ class _RootShellState extends State<RootShell> {
       // AnnotatedRegion 切走后会残留上一个页的样式。
       // 第 27 轮背景全换补漏：各页顶栏已是深底，状态栏图标一律浅色才看得清
       // （墨水屏白底除外，仍按原来的深色图标）。
-      body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value:
-            (lightSystemIcons
-                    ? SystemUiOverlayStyle.light
-                    : SystemUiOverlayStyle.dark)
-                .copyWith(
-                  systemNavigationBarColor: dramaOnVideo
-                      ? Colors.black
-                      : (eink ? palette.canvas : moyiSheetFill),
-                  systemNavigationBarDividerColor: dramaOnVideo
-                      ? Colors.black
-                      : (eink ? palette.canvas : moyiSheetFill),
-                  systemNavigationBarIconBrightness: lightSystemIcons
-                      ? Brightness.light
-                      : Brightness.dark,
+      body: Stack(
+        children: [
+          AnnotatedRegion<SystemUiOverlayStyle>(
+            value:
+                (lightSystemIcons
+                        ? SystemUiOverlayStyle.light
+                        : SystemUiOverlayStyle.dark)
+                    .copyWith(
+                      systemNavigationBarColor: dramaOnVideo
+                          ? Colors.black
+                          : (eink ? palette.canvas : moyiSheetFill),
+                      systemNavigationBarDividerColor: dramaOnVideo
+                          ? Colors.black
+                          : (eink ? palette.canvas : moyiSheetFill),
+                      systemNavigationBarIconBrightness: lightSystemIcons
+                          ? Brightness.light
+                          : Brightness.dark,
+                    ),
+            child: LazyIndexedStack(
+              index: _index,
+              children: [
+                HomePage(
+                  scrollController: _homeScroll,
                 ),
-        child: LazyIndexedStack(
-          index: _index,
-          children: [
-            HomePage(
-              scrollController: _homeScroll,
+                const DramaPage(),
+                _actressLibraryTab(),
+                const LivePage(),
+                // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
+                // 切到短剧 tab。
+                LibraryPage(
+                  onBrowse: () => setState(() => _index = 0),
+                  onFindDrama: () => setState(() => _index = 1),
+                ),
+                const MinePage(),
+              ],
             ),
-            const DramaPage(),
-            _actressLibraryTab(),
-            const LivePage(),
-            // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
-            // 切到短剧 tab。
-            LibraryPage(
-              onBrowse: () => setState(() => _index = 0),
-              onFindDrama: () => setState(() => _index = 1),
-            ),
-            const MinePage(),
-          ],
-        ),
+          ),
+          // whos 一键爬取的最小化小条（2026-12-03 批）：XP 窗
+          // 口最小化后跨页悬浮、点开还原，不最小化时自收零尺
+          // 寸。实现见 widgets/whos_crawl_face.dart。注意：数据
+          // 库市场导入批在同一 Stack 里加自家小条（同位置），
+          // 两批合流时这一段要并排共存。
+          const Positioned(
+            left: 16,
+            right: 16,
+            bottom: 100,
+            child: WhosCrawlStrip(),
+          ),
+        ],
       ),
       bottomNavigationBar: SafeArea(
         top: false,
