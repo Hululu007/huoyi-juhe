@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../services/apk_plugin_stations.dart';
+import '../../services/ds_resource_packs.dart';
 import '../../services/fxp_intake.dart';
 import '../../services/idj_plugin_store.dart';
 import '../../services/source_registry.dart';
@@ -44,6 +45,10 @@ class _MinePluginSectionState extends State<MinePluginSection> {
   /// 仓库区段重挂载重拉）。
   List<ApkPluginAccount> _apkAccounts = const [];
   int _apkEpoch = 0;
+
+  /// 已装 DS 游戏资源包账目（资源包自家一本账，与站点包
+  /// 账目分开，见 DsResourcePackStore）。
+  List<DsResourcePackRecord> _resourcePacks = const [];
   bool _inboxScanned = false;
 
   /// 投放夹（MYTV/plugins）待装条目（待装 + 无法识别两类；
@@ -55,6 +60,49 @@ class _MinePluginSectionState extends State<MinePluginSection> {
     super.initState();
     unawaited(_loadInstalled());
     unawaited(_loadApkAccounts());
+    unawaited(_reloadResourcePacks());
+  }
+
+  Future<void> _reloadResourcePacks() async {
+    try {
+      final records = await DsResourcePackStore.instance.listInstalled();
+      if (!mounted) return;
+      setState(() => _resourcePacks = records);
+    } catch (error) {
+      debugPrint('已装资源包列表加载失败：$error');
+    }
+  }
+
+  Future<void> _uninstallResourcePack(DsResourcePackRecord record) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('卸载「${record.name}」？'),
+        content: const Text('会删掉已解压到 MYTV/game 的游戏文件。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('卸载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await DsResourcePackStore.instance.uninstall(record.id);
+    } catch (error) {
+      debugPrint('卸载资源包失败（${record.id}）：$error');
+      _showSnack('卸载失败，请稍后重试');
+      return;
+    }
+    await _reloadResourcePacks();
+    // 仓库区段重挂载，让市场卡的已装态同步销掉。
+    setState(() => _apkEpoch++);
+    _showSnack('已卸载「${record.name}」');
   }
 
   /// 进插件管理面：先补显文件关联装入的结果（冷启时由启动向导
@@ -393,7 +441,10 @@ class _MinePluginSectionState extends State<MinePluginSection> {
               const SizedBox(height: 8),
               ApkPluginRepoSection(
                 key: ValueKey('apk-repo-section-$_apkEpoch'),
-                onChanged: () => unawaited(_reloadApkAccounts()),
+                onChanged: () {
+                  unawaited(_reloadApkAccounts());
+                  unawaited(_reloadResourcePacks());
+                },
               ),
               if (_apkAccounts.isNotEmpty) ...[
                 const SizedBox(height: 16),
@@ -408,6 +459,21 @@ class _MinePluginSectionState extends State<MinePluginSection> {
                 ApkPluginInstalledList(
                   accounts: _apkAccounts,
                   onUninstall: _uninstallApkPackage,
+                ),
+              ],
+              if (_resourcePacks.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  '已装资源包',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                DsResourcePackInstalledList(
+                  records: _resourcePacks,
+                  onUninstall: _uninstallResourcePack,
                 ),
               ],
               const SizedBox(height: 8),

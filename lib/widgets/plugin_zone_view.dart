@@ -8,6 +8,8 @@ import '../services/apk_plugin_repo.dart';
 import '../services/apk_plugin_stations.dart';
 import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
+import '../services/ds_app_installer.dart';
+import '../services/ds_resource_packs.dart';
 import 'apk_install_wizard.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_grid_dialog.dart';
@@ -874,10 +876,24 @@ String _formatApkPluginSize(int bytes) {
 /// 卸载过的包按记录隐藏（见 visibleApkRepoEntries）。已装
 /// 条目长按可卸载。
 class ApkPluginRepoSection extends StatefulWidget {
-  const ApkPluginRepoSection({super.key, this.repo, required this.onChanged});
+  const ApkPluginRepoSection({
+    super.key,
+    this.repo,
+    this.dsInstaller,
+    this.resourceStore,
+    required this.onChanged,
+  });
 
   /// 仓库客户端注入缝：不传用内置仓库地址的缺省实例。
   final ApkPluginRepo? repo;
+
+  /// DS 独立应用安装器注入缝：不传用缺省单例（测试注入假
+  /// 下载/假安装桥，不真联网、不真调安装器）。
+  final DsAppInstaller? dsInstaller;
+
+  /// DS 游戏资源包装卸注入缝：不传用缺省单例（测试注入假
+  /// 下载与临时落盘根，不真联网、不碰公共目录）。
+  final DsResourcePackStore? resourceStore;
 
   /// 装/卸变化后通知插件管理区段刷新已装列表。
   final VoidCallback onChanged;
@@ -889,6 +905,8 @@ class ApkPluginRepoSection extends StatefulWidget {
 class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   ApkPluginRepo get _repo => widget.repo ?? ApkPluginRepo();
   ApkPluginStations get _stations => ApkPluginStations.instance;
+  DsResourcePackStore get _resourceStore =>
+      widget.resourceStore ?? DsResourcePackStore.instance;
 
   ApkRepoIndex? _index;
   List<ApkPluginAccount> _accounts = const [];
@@ -896,6 +914,20 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   String? _error;
   bool _loading = true;
   final Set<String> _busy = {};
+
+  /// DS 独立应用点装中的条目 id（与站点包的 _busy 分开记：
+  /// 两条链互不阻塞）。
+  final Set<String> _dsBusy = {};
+
+  /// 本会话已调起过系统安装器的 DS 应用 id：卡面状态显
+  /// 「已打开安装器」——只是会话回显，不冒充系统侧已装状态
+  /// （装没装由系统安装器与用户决定，凡人不建账）。
+  final Set<String> _dsLaunched = {};
+
+  /// DS 游戏资源包点装中的条目 id 与已装账目（资源包有自家
+  /// 账，与站点包账目两本，见 DsResourcePackStore）。
+  final Set<String> _dsPackBusy = {};
+  Map<String, DsResourcePackRecord> _dsPackRecords = const {};
 
   /// 静默装新版进行时的行内阶段文案（不弹窗、不用「更新」字样：
   /// 只显当前阶段，如「潮流AV：解包落盘」），装完即清。
@@ -933,11 +965,15 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
       }
       final accounts = await _stations.listInstalled();
       final uninstalled = await _stations.readUninstalledVersions();
+      final packRecords = await _resourceStore.listInstalled();
       if (!mounted) return;
       setState(() {
         _index = index;
         _accounts = accounts;
         _uninstalled = uninstalled;
+        _dsPackRecords = {
+          for (final record in packRecords) record.id: record,
+        };
         _error = null;
         _loading = false;
       });
@@ -990,6 +1026,105 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     }
   }
 
+  /// DS 独立应用点装：下载 → md5 校验 → 调系统安装器，全程
+  /// 在卡上显忙态；桥侧回错（含 install_permission 已跳设置
+  /// 页授权）原样中文提示，不走站点包安装向导。
+  Future<void> _installDsApp(DsMarketEntry entry) async {
+    if (_dsBusy.contains(entry.id)) return;
+    setState(() => _dsBusy.add(entry.id));
+    try {
+      final installer = widget.dsInstaller ?? DsAppInstaller.instance;
+      final failure = await installer.downloadAndLaunchInstall(entry);
+      if (!mounted) return;
+      if (failure == null) {
+        setState(() => _dsLaunched.add(entry.id));
+        _showSnack(context, '已打开系统安装器，请按提示完成「${entry.name}」的安装');
+      } else {
+        _showSnack(context, failure.message);
+      }
+    } catch (error) {
+      debugPrint('DS 独立应用点装失败（${entry.id}）：$error');
+      if (!mounted) return;
+      _showSnack(
+        context,
+        error is FormatException ? error.message : '下载失败，请稍后重试',
+      );
+    } finally {
+      if (mounted) setState(() => _dsBusy.remove(entry.id));
+    }
+  }
+
+  /// DS 游戏资源包点装：下载→md5 校验→解压落盘→记账（全程
+  /// 在 DsResourcePackStore 里），装完卡面显已装态并通知
+  /// 管理面刷新；失败原样给中文原因。
+  Future<void> _installResourcePack(DsMarketEntry entry) async {
+    if (_dsPackBusy.contains(entry.id)) return;
+    setState(() => _dsPackBusy.add(entry.id));
+    try {
+      final record = await _resourceStore.install(entry);
+      if (!mounted) return;
+      setState(() {
+        _dsPackRecords = {..._dsPackRecords, entry.id: record};
+      });
+      widget.onChanged();
+      _showSnack(
+        context,
+        '「${entry.name}」已装入（${record.fileCount} 个文件）',
+      );
+    } catch (error) {
+      if (!mounted) return;
+      _showSnack(
+        context,
+        error is FormatException ? error.message : '资源包安装失败，请稍后重试',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _dsPackBusy.remove(entry.id));
+      }
+    }
+  }
+
+  /// DS 游戏资源包卸载确认＋执行（市场卡长按触发；管理面行
+  /// 钮走同一 store 卸载、确认在管理面）。
+  Future<void> _uninstallResourcePack(DsMarketEntry entry) async {
+    final record = _dsPackRecords[entry.id];
+    if (record == null || _dsPackBusy.contains(entry.id)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('卸载「${entry.name}」？'),
+        content: const Text('会删掉已解压到 MYTV/game 的游戏文件。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('卸载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _dsPackBusy.add(entry.id));
+    try {
+      await _resourceStore.uninstall(entry.id);
+      if (!mounted) return;
+      setState(() {
+        _dsPackRecords = {..._dsPackRecords}..remove(entry.id);
+      });
+      widget.onChanged();
+      _showSnack(context, '「${entry.name}」已卸载');
+    } catch (_) {
+      if (mounted) _showSnack(context, '卸载失败，请稍后重试');
+    } finally {
+      if (mounted) {
+        setState(() => _dsPackBusy.remove(entry.id));
+      }
+    }
+  }
+
   Future<void> _uninstallAccount(ApkPluginAccount account) async {
     final confirmed = await confirmUninstallApkPluginPackage(
       context,
@@ -1017,6 +1152,9 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
             index.entries,
             uninstalledVersions: _uninstalled,
           );
+    final dsVisible = index == null
+        ? const <DsMarketEntry>[]
+        : visibleDsMarketEntries(index.dsEntries);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1067,7 +1205,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
               style: const TextStyle(fontSize: 13, color: Colors.redAccent),
             ),
           ),
-        if (index != null && visible.isEmpty)
+        if (index != null && visible.isEmpty && dsVisible.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Text(
@@ -1076,6 +1214,24 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
             ),
           ),
         if (visible.isNotEmpty) _repoEntryGrid(visible),
+        if (dsVisible.isNotEmpty) ...[
+          const Padding(
+            padding: EdgeInsets.only(top: 16, bottom: 2),
+            child: Text(
+              'DS 应用',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+          ),
+          const Text(
+            '绿点是凡人能用的（独立应用点装后跳系统安装器），红点不能用、点开看原因。',
+            style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+          ),
+          _dsAppGrid(dsVisible),
+        ],
       ],
     );
   }
@@ -1118,11 +1274,17 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     final installed = account != null &&
         IdjPluginManifest.compareVersions(account.version, entry.version) >= 0;
     final busy = _busy.contains(entry.pluginId);
+    // 兼容标记（2026-12-03 20:47 定版）：能装的绿点；鸿蒙
+    // 专用包（模块包/海阔包）红点——可见、点开只给中文原因，
+    // 不出安装动作。
+    final supported = apkRepoEntrySupportedInFanren(entry);
     // 状态小字一行：已装显「已安装」；未装显版本·大小；下载中
-    // 显「安装中…」。原单列行的「站数」不进卡面（别把一整行
-    // 信息硬塞进卡，任务口径）。
+    // 显「安装中…」；不支持显「不支持」。原单列行的「站数」
+    // 不进卡面（别把一整行信息硬塞进卡，任务口径）。
     final String status;
-    if (busy) {
+    if (!supported) {
+      status = '不支持';
+    } else if (busy) {
       status = '安装中…';
     } else if (installed) {
       status = '已安装';
@@ -1164,14 +1326,22 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  status,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: moyiMutedOnDark,
-                  ),
+                Row(
+                  children: [
+                    _CompatDot(usable: supported),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: moyiMutedOnDark,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1182,14 +1352,173 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     // 行为与原单列行一致，只是承载手势换到整卡：未装点卡安装
     // （原行尾「安装」钮的同一条 _installEntry 链）；有账目时长
     // 按卸载（与已装列表同一确认框）。两手势可并存：装了旧版
-    // 时点按装新版、长按也能卸。
+    // 时点按装新版、长按也能卸。红点条目点卡只出原因。
     return GestureDetector(
-      key: installed ? null : ValueKey('apk-repo-install-${entry.pluginId}'),
-      onTap: installed || busy ? null : () => unawaited(_installEntry(entry)),
+      key: !supported
+          ? ValueKey('apk-repo-blocked-${entry.pluginId}')
+          : installed
+          ? null
+          : ValueKey('apk-repo-install-${entry.pluginId}'),
+      onTap: !supported
+          ? () => _showSnack(context, fanrenBlockReasonOf(entry))
+          : installed || busy
+          ? null
+          : () => unawaited(_installEntry(entry)),
       onLongPress: account == null
           ? null
           : () => unawaited(_uninstallAccount(account)),
       child: card,
+    );
+  }
+
+  /// DS 应用网格：与站点包网格同几何同卡形，卡面状态行带
+  /// 红绿点。绿点点卡走点装（下载→校验→系统安装器）；红点
+  /// 点卡只出中文原因、不出安装动作。
+  Widget _dsAppGrid(List<DsMarketEntry> entries) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final columns = width >= 500 ? 4 : 3;
+          const spacing = 8.0;
+          final tileWidth = (width - spacing * (columns - 1)) / columns;
+          final extent = tileWidth * 9 / 16 + 70;
+          return GridView.builder(
+            key: const ValueKey('ds-app-grid'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: spacing,
+              mainAxisExtent: extent,
+            ),
+            itemCount: entries.length,
+            itemBuilder: (context, index) => _dsAppCard(entries[index]),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _dsAppCard(DsMarketEntry entry) {
+    // 三路分流：红点（只出原因）／独立应用（系统安装器）／
+    // 游戏资源包（解压落盘＋自家账，长按卸载）。
+    final packRecord = entry.isGamePack ? _dsPackRecords[entry.id] : null;
+    final busy = entry.isGamePack
+        ? _dsPackBusy.contains(entry.id)
+        : _dsBusy.contains(entry.id);
+    final launched = _dsLaunched.contains(entry.id);
+    final String status;
+    if (!entry.usable) {
+      status = '不支持';
+    } else if (busy) {
+      status = '安装中…';
+    } else if (packRecord != null) {
+      status = '已安装 · ${packRecord.fileCount} 个文件';
+    } else if (!entry.isGamePack && launched) {
+      status = '已打开安装器';
+    } else {
+      final size = _formatApkPluginSize(entry.size);
+      status = size.isEmpty
+          ? 'v${entry.version}'
+          : 'v${entry.version} · $size';
+    }
+    final card = Container(
+      key: ValueKey('ds-app-row-${entry.id}'),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: moyiDarkCardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Container(
+              color: moyiDarkCardFill,
+              alignment: Alignment.center,
+              child: const ApkPluginFileMark(),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Colors.white,
+                    height: 1.25,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    _CompatDot(usable: entry.usable),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: moyiMutedOnDark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    return GestureDetector(
+      key: !entry.usable
+          ? ValueKey('ds-app-blocked-${entry.id}')
+          : ValueKey('ds-app-install-${entry.id}'),
+      onTap: busy
+          ? null
+          : !entry.usable
+          ? () => _showSnack(context, entry.blockReason)
+          : entry.isGamePack
+          ? packRecord != null
+                ? () => _showSnack(context, '「${entry.name}」已安装，长按可卸载')
+                : () => unawaited(_installResourcePack(entry))
+          : () => unawaited(_installDsApp(entry)),
+      onLongPress: entry.isGamePack && packRecord != null && !busy
+          ? () => unawaited(_uninstallResourcePack(entry))
+          : null,
+      child: card,
+    );
+  }
+}
+
+/// 兼容标记点（用户 2026-12-03 20:47 定版）：绿点＝本 App
+/// 能用、红点＝不能用（点开给中文原因）。
+class _CompatDot extends StatelessWidget {
+  const _CompatDot({required this.usable});
+
+  final bool usable;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: usable ? const Color(0xFF66BB6A) : const Color(0xFFEF5350),
+      ),
     );
   }
 }
@@ -1266,6 +1595,90 @@ class ApkPluginInstalledList extends StatelessWidget {
                     ),
                     padding: EdgeInsets.zero,
                     onPressed: () => unawaited(onUninstall(account)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 已装 DS 游戏资源包列表（「我的」插件管理面）：名/版本/
+/// 文件数 + 行尾卸载按钮，整行长按同样卸载。与站点包列表
+/// 同形，账目是资源包自家的一本（DsResourcePackStore）。
+class DsResourcePackInstalledList extends StatelessWidget {
+  const DsResourcePackInstalledList({
+    super.key,
+    required this.records,
+    required this.onUninstall,
+  });
+
+  final List<DsResourcePackRecord> records;
+  final Future<void> Function(DsResourcePackRecord record) onUninstall;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final record in records)
+          GestureDetector(
+            onLongPress: () => unawaited(onUninstall(record)),
+            child: Container(
+              key: ValueKey('ds-pack-row-${record.id}'),
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: moyiDarkCardBorder),
+              ),
+              child: Row(
+                children: [
+                  const ApkPluginFileMark(),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          record.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'v${record.version} · ${record.fileCount} 个文件 · '
+                          '${_formatApkPluginSize(record.totalBytes)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: moyiMutedOnDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: ValueKey('ds-pack-uninstall-${record.id}'),
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: moyiMutedOnDark,
+                      size: 20,
+                    ),
+                    tooltip: '卸载资源包',
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => unawaited(onUninstall(record)),
                   ),
                 ],
               ),
