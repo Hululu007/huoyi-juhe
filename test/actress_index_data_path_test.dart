@@ -186,7 +186,14 @@ void main() {
   });
 
   group('统一分类双路', () {
-    test('数据包在位且校验过 → 走数据路', () async {
+    // 资产路用注入假 bundle（site_count 555）：步骤 2 摘掉包内
+    // 资产后本组不依赖资产实存，仍能分辨走的是哪一路。
+    const assetCategoriesText =
+        '{"categories":{"资产分类":[{"siteId":"s2","path":"/c2"}]},'
+        '"tags":{},"sites_without_categories":[],"site_count":555,'
+        '"total_site_count":556}';
+
+    test('数据包在位且校验过 → 走数据路（优先于资产）', () async {
       await writeDataPackage(
         files: {
           ActressIndexDataStore.categoriesFileName: utf8.encode(
@@ -194,12 +201,14 @@ void main() {
           ),
         },
       );
-      final data = await loadUnifiedVideoCategories();
+      final data = await loadUnifiedVideoCategories(
+        bundle: _FakeBundle(assetCategoriesText),
+      );
       expect(data.siteCount, 999);
       expect(data.sitesFor('数据分类').single.siteId, 's1');
     });
 
-    test('数据包 sha 不过校验 → 回落包内资产', () async {
+    test('数据包 sha 不过校验 → 回落资产路', () async {
       await writeDataPackage(
         files: {
           ActressIndexDataStore.categoriesFileName: utf8.encode(
@@ -208,15 +217,34 @@ void main() {
         },
         corrupt: ActressIndexDataStore.categoriesFileName,
       );
-      final data = await loadUnifiedVideoCategories();
-      expect(data.siteCount, isNot(999));
-      expect(data.totalSiteCount, greaterThan(0));
+      final data = await loadUnifiedVideoCategories(
+        bundle: _FakeBundle(assetCategoriesText),
+      );
+      expect(data.siteCount, 555);
+      expect(data.sitesFor('资产分类').single.siteId, 's2');
     });
 
-    test('没装数据包 → 走包内资产', () async {
-      final data = await loadUnifiedVideoCategories();
-      expect(data.totalSiteCount, greaterThan(0));
-      expect(data.siteCount, isNot(999));
+    test('没装数据包 → 走资产路', () async {
+      final data = await loadUnifiedVideoCategories(
+        bundle: _FakeBundle(assetCategoriesText),
+      );
+      expect(data.siteCount, 555);
     });
   });
+}
+
+class _FakeBundle extends AssetBundle {
+  _FakeBundle(this.text);
+
+  final String text;
+
+  @override
+  Future<ByteData> load(String key) async =>
+      ByteData.sublistView(utf8.encode(text));
+
+  @override
+  Future<T> loadStructuredData<T>(
+    String key,
+    Future<T> Function(String value) parser,
+  ) async => parser(text);
 }

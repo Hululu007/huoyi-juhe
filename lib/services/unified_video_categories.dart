@@ -229,17 +229,15 @@ UnifiedVideoCategories parseUnifiedVideoCategories(String jsonText) {
 Future<UnifiedVideoCategories> loadUnifiedVideoCategories({
   AssetBundle? bundle,
 }) async {
-  if (bundle == null) {
-    try {
-      final fromData = await ActressIndexDataStore.readFileBytes(
-        ActressIndexDataStore.categoriesFileName,
-      );
-      if (fromData != null) {
-        return parseUnifiedVideoCategories(utf8.decode(fromData));
-      }
-    } catch (_) {
-      // 数据路异常只弃数据路，继续走资产路。
+  try {
+    final fromData = await ActressIndexDataStore.readFileBytes(
+      ActressIndexDataStore.categoriesFileName,
+    );
+    if (fromData != null) {
+      return parseUnifiedVideoCategories(utf8.decode(fromData));
     }
+  } catch (_) {
+    // 数据路异常只弃数据路，继续走资产路。
   }
   try {
     final text = await (bundle ?? rootBundle).loadString(
