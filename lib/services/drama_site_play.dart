@@ -29,6 +29,7 @@ import 'episode_source_cache.dart';
 import 'local_media_proxy.dart';
 import 'nonvideo_play.dart';
 import 'shelf_store.dart';
+import 'site_health_tracking_client.dart';
 import 'source_registry.dart';
 
 /// 外站剧集的详情与播放入口：只用原始站点的详情页与播放页。
@@ -448,6 +449,12 @@ Future<void> openDramaSitePlayback(
   // 未登记的站按当前内容定（视频 video、音频 audio）。
   String shelfKind(String fallback) =>
       entry == null ? fallback : engineShelfKindFor(entry.contentType);
+  // 声明类型感知分流（2026-12-03）：阅读站（核心站与登记的第三
+  // 方源同口径）的取流形态由站类型定，不只看地址后缀——听书站
+  // 回 m3u8/无扩展名直链、小说站回 http 正文、漫画站回图片列时，
+  // 只看地址会被判成 video 送进视频播放器，原生阅读/播放面进
+  // 不去。判定单点见 readingKindForSite。
+  final declaredKind = readingKindForSite(siteId, entry, client: client);
   DramaSiteDetail? cachedDetail;
   Future<DramaSiteDetail> loadSiteDetail() async {
     cachedDetail ??= await client.detail(seriesId);
@@ -567,7 +574,7 @@ Future<void> openDramaSitePlayback(
     return;
   }
   if (!context.mounted) return;
-  switch (classifyPlayUrl(first.url)) {
+  switch (classifyPlayForDeclaredKind(first.url, declaredKind)) {
     case PlayUrlKind.novel:
       final engineBookId = 'engine:$siteId:$seriesId';
       var readerStart = safeIndex;
@@ -596,8 +603,11 @@ Future<void> openDramaSitePlayback(
             chapters: chapters,
             startIndex: readerStart,
             localOnly: true,
+            // 正文取数：novel:// 契约形态直解（既有主路）；声明小说
+            // 站回 http 正文页/纯文本时由 novelChapterText 取回归一，
+            // 不再因地址形态不对被甩去视频播放器。
             chapterLoader: (chapter) async =>
-                parseNovelPayload((await resolveSource(chapter)).url).content,
+                novelChapterText((await resolveSource(chapter)).url),
             shelfItem: MediaItem(
               id: engineBookId,
               title: title,
@@ -641,8 +651,18 @@ Future<void> openDramaSitePlayback(
             seriesTitle: title,
             episodes: chapters,
             startIndex: safeIndex,
-            resolve: (chapter) async =>
-                parsePicsUrls((await resolveSource(chapter)).url),
+            // 图片列取数：pics:// 契约形态走既有解析；声明漫画站
+            // 回 JSON 数组/&& 拼接/单图地址时由 picsUrlsForChapter
+            // 归一，归一为空（网页地址等不猜图）给诚实报错。
+            resolve: (chapter) async {
+              final urls = picsUrlsForChapter(
+                (await resolveSource(chapter)).url,
+              );
+              if (urls.isEmpty) {
+                throw StateError('该章节图片地址为空或格式不支持');
+              }
+              return urls;
+            },
             onIndexChanged: saveIndex,
             onAddToShelf: () => addToShelf(kind: 'manga'),
             onSwitchSource: (index) => showEngineSourceSwitch(
@@ -720,6 +740,37 @@ Future<void> openDramaSitePlayback(
         ),
       );
   }
+}
+
+/// 站的阅读类型判定（'novel'/'comic'/'audio'，非阅读站回 null）。
+/// 身份认已解析出的客户端与登记行，不认裸 id：核心阅读站的客户端
+/// （[CoreReadingContentClient]，健康打点包装层先剥掉）认核心表；
+/// 其余站有登记行时只认登记的 contentType（登记即该站的身份）。
+/// 裸 id 查核心表会把 hongguo 这类撞 id 的短剧站误判成听书站
+/// （同名核心听书站存在、但本次解析出的是视频客户端），故不查。
+/// 播放分流（声明类型感知）与详情漏斗（阅读站不走影视风味）
+/// 共用这一处判定。
+String? readingKindForSite(
+  String siteId,
+  SourceEntry? entry, {
+  DramaSiteContentClient? client,
+}) {
+  var resolved = client;
+  while (resolved is SiteHealthTrackingClient) {
+    resolved = resolved.inner;
+  }
+  if (resolved is CoreReadingContentClient) {
+    return coreReadingKinds[siteId];
+  }
+  if (entry != null) {
+    return switch (entry.contentType) {
+      ContentType.novel => 'novel',
+      ContentType.comic => 'comic',
+      ContentType.audio => 'audio',
+      _ => null,
+    };
+  }
+  return null;
 }
 
 String engineShelfKindFor(ContentType type) {
@@ -856,6 +907,11 @@ Future<void> openDramaSiteItem(
     return;
   }
   final entry = SourceRegistry.instance.customById(siteId);
+  // 阅读类型判定（与播放分流共用单点）：小说/漫画/听书站（含核
+  // 心站与登记的第三方源）详情不走影视风味——见下方
+  // siteDetailLoader 处的门。music 等其余类型不算阅读站，
+  // 保持现状。
+  final siteReadingKind = readingKindForSite(siteId, entry, client: client);
   // 阅读站（小说/漫画/听书）详情 extra 是空的，相关推荐没有分类
   // 信号，兜底等于白抓两次上游；影视站保持老行为。
   final isReadingSite = entry == null
@@ -917,14 +973,23 @@ Future<void> openDramaSiteItem(
         },
         // 影视区详情三区（简介 / 线路 / 剧照）的数据源：与目录加载器共用
         // 同一份缓存站详情，不多请求一次。
-        siteDetailLoader: (id) async {
-          final loaded = await loadSiteDetail();
-          return FilmSiteDetail(
-            synopsis: loaded.synopsis,
-            extra: loaded.extra,
-            stills: loaded.stills,
-          );
-        },
+        // 阅读站（小说/漫画/听书，核心站与第三方源同口径）不传：
+        // siteDetailLoader 非空即影视风味——顶部钉视频内联播放器、
+        // 选集走内联播，章节载荷被当视频播必然失败，原生阅读器/
+        // 漫画查看器/听书播放页从详情页进不去（2026-12-03 三区第
+        // 三方源适配定案）。不传时详情页走既有非影视风味：底栏播
+        // 放钮＋选集经 onPlaySelection 回到 openDramaSitePlayback，
+        // 按站类型进对应原生面。影视站行为逐字不变。
+        siteDetailLoader: siteReadingKind != null
+            ? null
+            : (id) async {
+                final loaded = await loadSiteDetail();
+                return FilmSiteDetail(
+                  synopsis: loaded.synopsis,
+                  extra: loaded.extra,
+                  stills: loaded.stills,
+                );
+              },
         commentLoader: (_) async => const PlayletCommentPage(),
         // 影视区非 JAV 回填：同站同名搜索（详情页提不出番号时按
         // 标题在本站搜同名条目补空缺资料）。
