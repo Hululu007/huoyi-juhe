@@ -309,16 +309,18 @@ class MaccmsListItem {
     'play_from': playFrom,
   };
 
+  /// 接口原键（vod_name/vod_pic/…）与自家 toJson 键都认：
+  /// 解析回包走接口键、断点账回读走自家键。
   factory MaccmsListItem.fromJson(Map<String, Object?> json) => MaccmsListItem(
     vodId: (json['vod_id'] as num?)?.toInt() ?? 0,
-    name: '${json['name'] ?? ''}',
+    name: '${json['vod_name'] ?? json['name'] ?? ''}',
     typeId: (json['type_id'] as num?)?.toInt() ?? 0,
     typeName: '${json['type_name'] ?? ''}',
-    pic: '${json['pic'] ?? ''}',
-    remarks: '${json['remarks'] ?? ''}',
-    year: '${json['year'] ?? ''}',
-    area: '${json['area'] ?? ''}',
-    playFrom: '${json['play_from'] ?? ''}',
+    pic: '${json['vod_pic'] ?? json['pic'] ?? ''}',
+    remarks: '${json['vod_remarks'] ?? json['remarks'] ?? ''}',
+    year: '${json['vod_year'] ?? json['year'] ?? ''}',
+    area: '${json['vod_area'] ?? json['area'] ?? ''}',
+    playFrom: '${json['vod_play_from'] ?? json['play_from'] ?? ''}',
   );
 }
 

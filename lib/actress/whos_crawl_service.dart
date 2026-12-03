@@ -198,6 +198,29 @@ class WhosCrawlStore {
   }
 }
 
+/// 累积库的 whos 区表结构（女优库主表 + whos 扩展表）。
+/// 站点跑批器并入时也整套建齐：不管先爬哪家站，累积库
+/// 文件永远是完整 slim 形态。
+const whosCrawlDdl = <String>[
+    'CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS actresses(cate_id TEXT PRIMARY KEY, name TEXT, avatar TEXT, sex TEXT)',
+    'CREATE TABLE IF NOT EXISTS videos(vod_id TEXT PRIMARY KEY, title TEXT, pic_url TEXT, category TEXT, tags TEXT, stills TEXT)',
+    'CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)',
+    'CREATE TABLE IF NOT EXISTS video_play_urls(vod_id TEXT NOT NULL, play_url TEXT NOT NULL, play_from TEXT NOT NULL DEFAULT \'\', PRIMARY KEY(vod_id, play_url))',
+    'CREATE TABLE IF NOT EXISTS video_actress(vod_id TEXT NOT NULL, cate_id TEXT NOT NULL, PRIMARY KEY(vod_id, cate_id))',
+    'CREATE INDEX IF NOT EXISTS idx_va_cate ON video_actress(cate_id)',
+    'CREATE TABLE IF NOT EXISTS tags(tag_name TEXT PRIMARY KEY)',
+    // whos 扩展表（现行库表原样不动，六面里排行/帧/专题/
+    // 详情细项按性质另表存，读库层不认的表不影响主表）。
+    'CREATE TABLE IF NOT EXISTS whos_video_detail(vod_id TEXT PRIMARY KEY, code TEXT, pubdate TEXT, year TEXT, rating TEXT, duration TEXT)',
+    'CREATE TABLE IF NOT EXISTS whos_actress_extra(name TEXT PRIMARY KEY, works INTEGER, rating TEXT)',
+    'CREATE TABLE IF NOT EXISTS whos_ranking(sub TEXT, period TEXT, rank_no INTEGER, kind TEXT, code TEXT, name TEXT, pic TEXT, frame_id TEXT, PRIMARY KEY(sub, period, rank_no))',
+    'CREATE TABLE IF NOT EXISTS whos_frames(frame_id TEXT, dim_slug TEXT, dim TEXT, img TEXT, time_sec INTEGER, caption TEXT, code TEXT, PRIMARY KEY(frame_id, dim_slug))',
+    'CREATE TABLE IF NOT EXISTS whos_frame_tags(dim_slug TEXT, tag_name TEXT, PRIMARY KEY(dim_slug, tag_name))',
+    'CREATE TABLE IF NOT EXISTS whos_topics(topic_id TEXT PRIMARY KEY, category TEXT, title TEXT, pic TEXT)',
+    'CREATE TABLE IF NOT EXISTS whos_topic_videos(topic_id TEXT, code TEXT, PRIMARY KEY(topic_id, code))',
+  ];
+
 /// 一键爬取跑批器。由 [WhosCrawlJob.start] 挂到
 /// ImportJobService 上执行；直接构造供测试。
 class WhosCrawlRunner {
@@ -1023,25 +1046,7 @@ class WhosCrawlRunner {
   // 注：主表不带 WITHOUT ROWID——现行 .sql 导出器按 rowid
   // 分页读表，WITHOUT ROWID 表会让导出断链；瘦身格式门只
   // 查表与列、不查 rowid 形态，去掉不影响当外置库用。
-  static const _ddl = <String>[
-    'CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS actresses(cate_id TEXT PRIMARY KEY, name TEXT, avatar TEXT, sex TEXT)',
-    'CREATE TABLE IF NOT EXISTS videos(vod_id TEXT PRIMARY KEY, title TEXT, pic_url TEXT, category TEXT, tags TEXT, stills TEXT)',
-    'CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)',
-    'CREATE TABLE IF NOT EXISTS video_play_urls(vod_id TEXT NOT NULL, play_url TEXT NOT NULL, play_from TEXT NOT NULL DEFAULT \'\', PRIMARY KEY(vod_id, play_url))',
-    'CREATE TABLE IF NOT EXISTS video_actress(vod_id TEXT NOT NULL, cate_id TEXT NOT NULL, PRIMARY KEY(vod_id, cate_id))',
-    'CREATE INDEX IF NOT EXISTS idx_va_cate ON video_actress(cate_id)',
-    'CREATE TABLE IF NOT EXISTS tags(tag_name TEXT PRIMARY KEY)',
-    // whos 扩展表（现行库表原样不动，六面里排行/帧/专题/
-    // 详情细项按性质另表存，读库层不认的表不影响主表）。
-    'CREATE TABLE IF NOT EXISTS whos_video_detail(vod_id TEXT PRIMARY KEY, code TEXT, pubdate TEXT, year TEXT, rating TEXT, duration TEXT)',
-    'CREATE TABLE IF NOT EXISTS whos_actress_extra(name TEXT PRIMARY KEY, works INTEGER, rating TEXT)',
-    'CREATE TABLE IF NOT EXISTS whos_ranking(sub TEXT, period TEXT, rank_no INTEGER, kind TEXT, code TEXT, name TEXT, pic TEXT, frame_id TEXT, PRIMARY KEY(sub, period, rank_no))',
-    'CREATE TABLE IF NOT EXISTS whos_frames(frame_id TEXT, dim_slug TEXT, dim TEXT, img TEXT, time_sec INTEGER, caption TEXT, code TEXT, PRIMARY KEY(frame_id, dim_slug))',
-    'CREATE TABLE IF NOT EXISTS whos_frame_tags(dim_slug TEXT, tag_name TEXT, PRIMARY KEY(dim_slug, tag_name))',
-    'CREATE TABLE IF NOT EXISTS whos_topics(topic_id TEXT PRIMARY KEY, category TEXT, title TEXT, pic TEXT)',
-    'CREATE TABLE IF NOT EXISTS whos_topic_videos(topic_id TEXT, code TEXT, PRIMARY KEY(topic_id, code))',
-  ];
+  static const _ddl = whosCrawlDdl;
 
   String _cateIdFor(String actressName) =>
       'whos_${md5.convert(utf8.encode(actressName)).toString().substring(0, 24)}';

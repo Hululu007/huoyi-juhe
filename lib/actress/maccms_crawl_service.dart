@@ -433,9 +433,11 @@ class MaccmsCrawlRunner {
     }
     final db = await dbOpener(stagingPath);
     try {
-      await db.execute(
-        'CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-      );
+      // whos 区与站点区两套表都建齐：不管先爬哪家站，累
+      // 积库文件永远是完整 slim 形态（主表空着也算在位）。
+      for (final ddl in whosCrawlDdl) {
+        await db.execute(ddl);
+      }
       for (final ddl in siteCrawlDdl) {
         await db.execute(ddl);
       }
