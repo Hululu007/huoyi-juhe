@@ -1123,9 +1123,11 @@ class _AudioPlaybackController extends ChangeNotifier
         _position.value = _boundedPosition(position, _duration);
         _publishReadAlong();
         // 片尾跳过：进入尾部区间就按「本章播完」处理，复用同一条完成路径，
-        // 用 _skipOutroFired 挡住重复触发。
+        // 用 _skipOutroFired 挡住重复触发。只在播放/缓冲态判（与鸿蒙线
+        // 同口径）：暂停时手动拖进片尾区不触发跳章，恢复播放后才判。
         if (!_completed &&
             !_skipOutroFired &&
+            (player.playing || player.buffering) &&
             _skipPoints.atOutro(_position.value, _duration)) {
           _skipOutroFired = true;
           _handleChapterCompleted(this, player, generation);

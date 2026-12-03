@@ -16,6 +16,7 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/listen_mode_page.dart';
+import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
 
@@ -209,6 +210,28 @@ void main() {
       expect(player.calls, contains('seek:15000ms'));
     });
 
+    testWidgets('P7 片尾播放态门：暂停拖进片尾区不跳、恢复播放才判', (tester) async {
+      SharedPreferences.setMockInitialValues({'audio_skip_outro_book': 20});
+      AudioPreferences.instance.resetForTest();
+      final probe = _Probe();
+      await mount(tester, probe);
+      final player = probe.players.single;
+      // 暂停态把位置推到片尾区（120 秒总长、片尾 20 秒）：不切章。
+      await player.pause();
+      player.emitPosition(const Duration(seconds: 101));
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 5));
+      await _flush(tester);
+      expect(probe.requests, isNot(contains('2')));
+      // 恢复播放后位置仍在片尾区：到点切下一章。
+      await player.play();
+      player.emitPosition(const Duration(seconds: 102));
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 5));
+      await _flush(tester);
+      expect(probe.requests, contains('2'));
+    });
+
     testWidgets('P5 续听优先：续听位置在片头区间内时不被片头跳点覆盖', (tester) async {
       SharedPreferences.setMockInitialValues({'audio_skip_intro_book': 15});
       AudioPreferences.instance.resetForTest();
@@ -225,6 +248,36 @@ void main() {
       // 续听落点 10 秒（在 15 秒片头区间内）：只 seek 到续听点。
       expect(player.calls, contains('seek:10000ms'));
       expect(player.calls, isNot(contains('seek:15000ms')));
+    });
+  });
+
+  group('判定防呆（AudioSkipPoints，两链共用）', () {
+    test('片尾不小于总时长不判；正常片尾照判', () {
+      const points = AudioSkipPoints(outroSeconds: 180);
+      // 总长 120 秒、片尾设 180：任何位置都不判（防短章误设跳空）。
+      expect(
+        points.atOutro(const Duration(seconds: 119), const Duration(seconds: 120)),
+        isFalse,
+      );
+      expect(
+        points.atOutro(const Duration(seconds: 1), const Duration(seconds: 120)),
+        isFalse,
+      );
+      const normal = AudioSkipPoints(outroSeconds: 20);
+      expect(
+        normal.atOutro(const Duration(seconds: 101), const Duration(seconds: 120)),
+        isTrue,
+      );
+      expect(
+        normal.atOutro(const Duration(seconds: 50), const Duration(seconds: 120)),
+        isFalse,
+      );
+      // 片尾恰等于总时长同样不判。
+      const equal = AudioSkipPoints(outroSeconds: 120);
+      expect(
+        equal.atOutro(const Duration(seconds: 60), const Duration(seconds: 120)),
+        isFalse,
+      );
     });
   });
 
@@ -318,6 +371,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(created.length, 1);
       expect(created.single.calls, contains('pause'));
+    });
+
+    testWidgets('L5 片尾播放态门：暂停拖进片尾区不跳、恢复播放才判', (tester) async {
+      final created = await pumpListen(
+        tester,
+        seed: {'audio_skip_outro_engine:site1:series1': 20},
+      );
+      final fake = created.single;
+      await fake.pause();
+      fake.positions.add(const Duration(seconds: 101));
+      await tester.pumpAndSettle();
+      expect(created.length, 1);
+      await fake.play();
+      fake.positions.add(const Duration(seconds: 102));
+      await tester.pumpAndSettle();
+      expect(created.length, 2);
     });
 
     testWidgets('L4 设置入口：能打开播放设置、选片头秒数并落盘', (tester) async {

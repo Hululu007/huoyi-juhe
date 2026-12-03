@@ -310,8 +310,12 @@ class _ListenModePageState extends State<ListenModePage>
   /// 片尾跳过（判定与官方链共用 [AudioSkipPoints.atOutro]）：
   /// 进入尾部区间按「本集播完」处理——非末集接下一集，末集
   /// 暂停停住。一集只触发一次；面板里改了设置会重置重入闸。
+  /// 只在播放/缓冲态判（与鸿蒙线同口径）：暂停时手动拖进片尾
+  /// 区不触发跳集，恢复播放后才判。
   void _checkOutro(Duration position) {
     if (_outroFired) return;
+    final player = _player;
+    if (player == null || (!player.playing && !player.buffering)) return;
     if (!_skipPoints.atOutro(position, _duration.value)) return;
     _outroFired = true;
     if (_index + 1 < widget.episodes.length) {

@@ -56,8 +56,12 @@ class AudioSkipPoints {
   }
 
   /// 是否已进入片尾跳过区间（距离结束不足 [outroSeconds]）。
+  ///
+  /// 防呆（与鸿蒙线同口径）：片尾秒数不小于总时长时不判——短章
+  /// 误设大片尾不会一开播就被判完。
   bool atOutro(Duration position, Duration duration) {
     if (outroSeconds <= 0 || duration <= Duration.zero) return false;
+    if (Duration(seconds: outroSeconds) >= duration) return false;
     if (position <= Duration.zero) return false;
     return duration - position <= Duration(seconds: outroSeconds);
   }
