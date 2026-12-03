@@ -1,0 +1,37 @@
+name: Engine Proto Build
+
+# 引擎外置第 0 步的 CI 验证门：研究批的 Android 工程原型
+# （tools/engine_proto：:engine 引擎插件包 + :host 宿主包）在
+# 本机因 Gradle daemon 回环被拦截建不出来，改在 CI 出包验证
+# 「APK 型引擎插件包能构建」这一项。只手动触发，不随发版跑。
+# 原型 ABI 为 x86_64（模拟器口径）；生产引擎包目标 arm64-v8a，
+# 出包后在此只验构建链与 AIDL/Chaquopy 装配，不验真机行为。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Build engine + host APKs
+        working-directory: tools/engine_proto
+        run: gradle :engine:assembleDebug :host:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-proto-apks
+          path: |
+            tools/engine_proto/engine/build/outputs/apk/debug/*.apk
+            tools/engine_proto/host/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
