@@ -2,7 +2,7 @@
 // worktree after the user gives the go-ahead; see REPORT.md).
 //
 // 三站番号元数据加载器 + 详情页智能匹配区测试。
-// 单元测试用 fromLines（不读资源）；资源实测用内置 jav_code_meta.txt.gz。
+// 单元测试用 fromLines（不读资源）；资源实测用内置 jav_code_meta.txtgz。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/code_meta_section.dart';
