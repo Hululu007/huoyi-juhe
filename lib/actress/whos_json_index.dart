@@ -23,6 +23,7 @@ import 'package:flutter/services.dart';
 
 import 'actress_models.dart';
 import 'index_asset_decode.dart';
+import 'index_data_store.dart';
 
 /// who's 视频目录里的一行（只保留演员映射里有的番号）。
 class WhosVideo {
@@ -134,13 +135,44 @@ class WhosJsonIndex {
   static const catalogAsset = 'assets/whos_video_catalog.txtgz';
   static const mapAsset = 'assets/whos_actress_map.txtgz';
 
+  /// 测试接缝：非 null 时用注入的读取代替 rootBundle（资产路）。
+  static Future<ByteData> Function(String asset)? debugAssetBytesLoader;
+
+  /// 测试专用重置：清掉单例缓存。生产代码不调。
+  static void debugResetForTest() {
+    _instance = null;
+  }
+
+  /// 双路加载（2026-12-03 瘦身步骤 1）：已装数据包优先（落盘
+  /// 文件逐件 sha 校验过才用，见 ActressIndexDataStore），数据
+  /// 路没有/不过校验回落包内资产路；两路皆败回空索引（调用方
+  /// 回落纯数据库模式），绝不抛错挡页面。
   static Future<WhosJsonIndex> _load() async {
     try {
-      final catalogData = await rootBundle.load(catalogAsset);
-      final mapData = await rootBundle.load(mapAsset);
+      final fromData = await ActressIndexDataStore.readWhosBytes();
+      if (fromData != null) {
+        return fromBytes(catalogBytes: fromData.catalog, mapBytes: fromData.map);
+      }
+    } catch (_) {
+      // 数据路异常只弃数据路，继续走资产路。
+    }
+    try {
+      final loader = debugAssetBytesLoader;
+      final catalogData = loader != null
+          ? await loader(catalogAsset)
+          : await rootBundle.load(catalogAsset);
+      final mapData = loader != null
+          ? await loader(mapAsset)
+          : await rootBundle.load(mapAsset);
       return fromBytes(
-        catalogBytes: catalogData.buffer.asUint8List(),
-        mapBytes: mapData.buffer.asUint8List(),
+        catalogBytes: catalogData.buffer.asUint8List(
+          catalogData.offsetInBytes,
+          catalogData.lengthInBytes,
+        ),
+        mapBytes: mapData.buffer.asUint8List(
+          mapData.offsetInBytes,
+          mapData.lengthInBytes,
+        ),
       );
     } catch (_) {
       // 资源缺失/损坏：空索引，调用方回落到纯数据库模式。

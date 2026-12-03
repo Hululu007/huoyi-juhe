@@ -19,6 +19,7 @@ import 'package:flutter/services.dart';
 import 'actress_crosssite_probe.dart';
 import 'actress_models.dart';
 import 'index_asset_decode.dart';
+import 'index_data_store.dart';
 
 /// 一条番号的三站元数据（已去重、已归一；缺失字段为空，不编值）。
 class CodeMeta {
@@ -148,9 +149,34 @@ class JavCodeMeta {
   // 一致。解码走魔数嗅探（decodeIndexAssetText），明文字节也能直用。
   static const assetPath = 'assets/jav_code_meta.txtgz';
 
+  /// 测试接缝：非 null 时用注入的读取代替 rootBundle（资产路）。
+  static Future<ByteData> Function(String asset)? debugAssetBytesLoader;
+
+  /// 测试专用重置：清掉单例缓存。生产代码不调。
+  static void debugResetForTest() {
+    _instance = null;
+  }
+
+  /// 双路加载（2026-12-03 瘦身步骤 1）：已装数据包优先（落盘
+  /// 文件 sha 校验过才用，见 ActressIndexDataStore），数据路
+  /// 没有/不过校验回落包内资产路；资产路失败沿旧口径抛给调用
+  /// 方（code_meta_section 的 try/catch 回 null）。
   static Future<JavCodeMeta> _load() async {
-    final data = await rootBundle.load(assetPath);
-    return fromBytes(data.buffer.asUint8List());
+    try {
+      final fromData = await ActressIndexDataStore.readFileBytes(
+        ActressIndexDataStore.codeMetaFileName,
+      );
+      if (fromData != null) return fromBytes(fromData);
+    } catch (_) {
+      // 数据路异常只弃数据路，继续走资产路。
+    }
+    final loader = debugAssetBytesLoader;
+    final data = loader != null
+        ? await loader(assetPath)
+        : await rootBundle.load(assetPath);
+    return fromBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
   }
 
   /// 从资产字节建索引（gzip 或明文均可，见 index_asset_decode）。

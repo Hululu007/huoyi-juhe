@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import '../actress/index_data_store.dart';
+
 /// 统一分类浏览页数据：201 核心视频站的静态分类按名归并。
 ///
 /// 数据来自 `assets/unified_video_categories.json`（由
@@ -220,11 +222,25 @@ UnifiedVideoCategories parseUnifiedVideoCategories(String jsonText) {
   );
 }
 
-/// 读统一分类资产（生产默认 rootBundle；测试可注入假 bundle）。
-/// 读不到/解析失败返回空数据，不抛错。
+/// 读统一分类数据（生产默认 rootBundle；测试可注入假 bundle）。
+/// 双路（2026-12-03 瘦身步骤 1）：已装数据包优先（落盘文件
+/// sha 校验过才用，见 ActressIndexDataStore），数据路没有/
+/// 不过校验回落包内资产路；读不到/解析失败返回空数据，不抛错。
 Future<UnifiedVideoCategories> loadUnifiedVideoCategories({
   AssetBundle? bundle,
 }) async {
+  if (bundle == null) {
+    try {
+      final fromData = await ActressIndexDataStore.readFileBytes(
+        ActressIndexDataStore.categoriesFileName,
+      );
+      if (fromData != null) {
+        return parseUnifiedVideoCategories(utf8.decode(fromData));
+      }
+    } catch (_) {
+      // 数据路异常只弃数据路，继续走资产路。
+    }
+  }
   try {
     final text = await (bundle ?? rootBundle).loadString(
       unifiedVideoCategoriesAsset,
