@@ -9,7 +9,6 @@ import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
 import 'package:fqapp/actress/crawl_site.dart';
-import 'package:fqapp/actress/import_job_service.dart';
 import 'package:fqapp/actress/maccms_crawl_service.dart';
 import 'package:fqapp/actress/whos_crawl.dart';
 import 'package:fqapp/actress/whos_crawl_service.dart';
