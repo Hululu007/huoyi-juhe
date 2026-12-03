@@ -72,6 +72,7 @@ void main() {
       showReadingInfo: false,
       followSystemBrightness: false,
       brightness: 0.3,
+      negativeBrightness: 0.45,
       fontPath: '/private/reader-fonts/test.font',
       fontName: '测试宋体.ttf',
       pageMode: ReaderPageMode.scroll,
@@ -95,6 +96,7 @@ void main() {
     expect(restored.showReadingInfo, isFalse);
     expect(restored.followSystemBrightness, isFalse);
     expect(restored.brightness, 0.3);
+    expect(restored.negativeBrightness, 0.45);
     expect(restored.fontPath, '/private/reader-fonts/test.font');
     expect(restored.fontName, '测试宋体.ttf');
     expect(restored.pageMode, ReaderPageMode.scroll);
@@ -117,6 +119,7 @@ void main() {
       'reader_show_reading_info': 'no',
       'reader_follow_system_brightness': 3,
       'reader_brightness': 0,
+      'reader_negative_brightness': 1,
       'reader_page_mode': 'unknown',
       'reader_continuous_reading': 'yes',
       'reader_show_paragraph_bubbles': 'yes',
@@ -137,6 +140,7 @@ void main() {
     expect(restored.showReadingInfo, isTrue);
     expect(restored.followSystemBrightness, isTrue);
     expect(restored.brightness, 0.02);
+    expect(restored.negativeBrightness, 0.75);
     expect(restored.pageMode, ReaderPageMode.paged);
     // A wrong-typed stored value falls back to the default (on).
     expect(restored.continuousReading, isTrue);

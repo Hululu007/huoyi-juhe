@@ -241,6 +241,7 @@ class _ReaderAppearanceSheetState
       scrollKey: const ValueKey('reader-appearance-scroll'),
       children: [
         if (widget.deviceAvailable) _brightnessRow(),
+        _negativeBrightnessRow(),
         _fontSizeRow(),
         _backgroundRow(preset),
         if (_backgroundLocked) _backgroundLockNotice(preset),
@@ -289,6 +290,20 @@ class _ReaderAppearanceSheetState
           ],
         );
       },
+    ),
+  );
+
+  Widget _negativeBrightnessRow() => ReaderSettingsRow(
+    label: '正文压暗',
+    child: Slider(
+      key: const ValueKey('reader-negative-brightness'),
+      value: value.negativeBrightness,
+      min: ReaderPreferences.minNegativeBrightness,
+      max: ReaderPreferences.maxNegativeBrightness,
+      divisions: 30,
+      onChanged: (level) =>
+          _apply((current) => current.copyWith(negativeBrightness: level)),
+      semanticFormatterCallback: (level) => '正文压暗 ${(level * 100).round()}%',
     ),
   );
 

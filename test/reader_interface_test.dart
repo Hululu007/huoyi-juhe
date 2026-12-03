@@ -132,6 +132,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(device.calls, contains('brightness:false:0.3'));
     expect((await ReaderPreferences.load()).followSystemBrightness, isFalse);
+    final negativeSlider = tester.widget<Slider>(
+      find.byKey(const ValueKey('reader-negative-brightness')),
+    );
+    negativeSlider.onChanged!(0.45);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ImageFiltered>(
+            find.byKey(const ValueKey('reader-negative-brightness-filter')),
+          )
+          .enabled,
+      isTrue,
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     expect(device.calls.last, 'suspend');
@@ -145,6 +158,7 @@ void main() {
     await tester.pump();
     expect(device.calls.last, 'close');
     expect((await ReaderPreferences.load()).followSystemBrightness, isTrue);
+    expect((await ReaderPreferences.load()).negativeBrightness, 0.45);
   });
 
   testWidgets(
