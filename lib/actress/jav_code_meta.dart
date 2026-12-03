@@ -152,10 +152,14 @@ class JavCodeMeta {
   /// 测试接缝：非 null 时用注入的读取代替 rootBundle（资产路）。
   static Future<ByteData> Function(String asset)? debugAssetBytesLoader;
 
-  /// 测试专用重置：清掉单例缓存。生产代码不调。
-  static void debugResetForTest() {
+  /// 清掉单例缓存：数据包装/卸后由装载器调，下次取元数据重走
+  /// 双路加载（不然本会话会一直端着装包前的空/旧数据）。
+  static void invalidateCache() {
     _instance = null;
   }
+
+  /// 测试专用重置：清掉单例缓存。生产代码不调。
+  static void debugResetForTest() => invalidateCache();
 
   /// 双路加载（2026-12-03 瘦身步骤 1）：已装数据包优先（落盘
   /// 文件 sha 校验过才用，见 ActressIndexDataStore），数据路

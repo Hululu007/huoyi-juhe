@@ -169,17 +169,28 @@ bool apkRepoEntryHiddenAfterUninstall({
       0;
 }
 
-/// 仓库列表实际可见条目：只摘「已卸载隐藏」的，其余（含已装的，
-/// 界面标已装态）全列。
+/// 条目在凡人里是否可装（2026-12-03 瘦身步骤 2 顺手堵）：共用
+/// 仓里混着鸿蒙专用的模块包（com.fanren.plugin.module.*）与
+/// 海阔规则包（com.fanren.plugin.hiker.*），它们满足凡人索引
+/// 格式会出现在凡人市场列表里，但凡人装载器没有对应装载路，
+/// 点装必失败——市场层直接不摆。真有点装到（侧载/旧版列表），
+/// 装载器也会给明确中文原因（见 parseFxpPackage）。
+bool apkRepoEntrySupportedInFanren(ApkRepoEntry entry) =>
+    !entry.pluginId.contains('.module.') &&
+    !entry.pluginId.contains('.hiker.');
+
+/// 仓库列表实际可见条目：摘「已卸载隐藏」与「凡人装不了的
+/// 鸿蒙专用包」，其余（含已装的，界面标已装态）全列。
 List<ApkRepoEntry> visibleApkRepoEntries(
   List<ApkRepoEntry> entries, {
   required Map<String, String> uninstalledVersions,
 }) => [
   for (final entry in entries)
-    if (!apkRepoEntryHiddenAfterUninstall(
-      indexVersion: entry.version,
-      uninstalledVersion: uninstalledVersions[entry.pluginId],
-    ))
+    if (apkRepoEntrySupportedInFanren(entry) &&
+        !apkRepoEntryHiddenAfterUninstall(
+          indexVersion: entry.version,
+          uninstalledVersion: uninstalledVersions[entry.pluginId],
+        ))
       entry,
 ];
 

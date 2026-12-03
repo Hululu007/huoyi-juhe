@@ -666,12 +666,19 @@ class LiveSources {
   /// ext JSON 还原。未装载时为空表。
   static List<LiveSource> manifestSources = <LiveSource>[];
 
-  /// 全部内置直播源＝原生行＋manifest 行。顺序保持出厂序：
-  /// 内置片库第一、manifest 供数的 26 源居中、哔哩哔哩殿后——
-  /// 默认源（第一个非片库源）与选择器排布都不因改造变样。
+  /// 已装直播插件包组装的直播源（ApkPluginStations 装/卸/对账
+  /// 时组装，见 refreshPluginLiveSources）：端点是落盘清单文件
+  /// 路径或远程直链。未装任何直播包时为空表。
+  static List<LiveSource> pluginSources = <LiveSource>[];
+
+  /// 全部内置直播源＝原生行＋manifest 行＋插件包行。顺序：
+  /// 内置片库第一、manifest 源居中、插件包源随后、哔哩哔哩
+  /// 殿后——默认源（第一个非片库源）与选择器排布都不因改造
+  /// 变样。
   static List<LiveSource> get builtin => [
     if (_nativeBuiltin.isNotEmpty) _nativeBuiltin.first,
     ...manifestSources,
+    ...pluginSources,
     ..._nativeBuiltin.skip(1),
   ];
 

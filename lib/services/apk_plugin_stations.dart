@@ -7,8 +7,12 @@ import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../actress/index_data_store.dart';
+import '../actress/jav_code_meta.dart';
+import '../actress/whos_json_index.dart';
 import 'app_log.dart';
 import 'idj_plugin_store.dart';
+import 'live_sources.dart';
 import 'public_folder.dart';
 import 'routed_file_import.dart';
 import 'source_registry.dart';
@@ -66,6 +70,12 @@ import 'source_registry.dart';
 /// 的 idjUninstalledPrefsKey 同性质、互不共用。
 const String apkPluginUninstalledPrefsKey = 'xiuxian_apk_plugin_uninstalled';
 
+/// 已知数据包白名单（2026-12-03 插件化瘦身步骤 2）：带 data 载荷
+/// 的包只有名单内的 pluginId 能装，名单外一律拒装给中文原因——
+/// 防任意包冒充数据包往女优库数据目录里塞文件。数据包只落文件、
+/// 不建站行，落盘约定见 ActressIndexDataStore。
+const Set<String> kKnownDataPackageIds = {ActressIndexDataStore.packageId};
+
 /// 插件包清单顶层。
 class ApkPluginManifest {
   const ApkPluginManifest({
@@ -75,6 +85,7 @@ class ApkPluginManifest {
     required this.stations,
     this.filesSha256 = const {},
     this.idjBundles = const [],
+    this.dataFiles = const [],
   });
 
   /// 插件专用 id（一站一包口径：com.fanren.plugin.<形态>.<canon>）。
@@ -92,6 +103,20 @@ class ApkPluginManifest {
   /// idj 区段登记：每个 .idjplugin 文件名 + 其 sha256（与
   /// filesSha256 同纪律：包内 idj 文件未登记或哈希不符拒装整包）。
   final List<ApkIdjBundleRef> idjBundles;
+
+  /// 数据区段登记（2026-12-03 瘦身步骤 2）：数据包的文件名 +
+  /// sha256（与 idjBundles 同纪律：包内 data 文件未登记或哈希
+  /// 不符拒装整包）。只有白名单内的数据包能带此区段（见
+  /// kKnownDataPackageIds），落盘只落文件、不建站行。
+  final List<ApkDataFileRef> dataFiles;
+}
+
+/// 清单数据区段一行：文件名（相对 assets/data/）+ sha256。
+class ApkDataFileRef {
+  const ApkDataFileRef({required this.file, required this.sha256});
+
+  final String file;
+  final String sha256;
 }
 
 /// 清单 idj 区段一行：文件名（相对 assets/stations/idj/）+ sha256。
@@ -133,7 +158,9 @@ class ApkStationRow {
   final bool adult;
   final int sort;
 
-  /// pyImport | jarImport（JS 插件不走 stations 行，走 idj 区段）。
+  /// pyImport | jarImport | liveM3u（JS 插件不走 stations 行，
+  /// 走 idj 区段；liveM3u 行不建登记行，装后组装成直播源，见
+  /// ApkPluginStations.refreshPluginLiveSources）。
   final String kind;
 
   /// py 文件名（相对 assets/stations/py/）。
@@ -160,7 +187,7 @@ class ApkStationRow {
 
 /// 解析插件清单文本（纯函数）：顶层对象
 /// {pluginId, name, version, filesSha256:{...}, stations:[...],
-///  idjBundles:[{file, sha256}]}。
+///  idjBundles:[{file, sha256}], dataFiles:[{file, sha256}]}。
 /// 坏站行跳过；pluginId/version 缺失整份判无效（抛 FormatException）。
 ApkPluginManifest parseApkPluginManifest(String text) {
   final decoded = jsonDecode(text);
@@ -193,6 +220,21 @@ ApkPluginManifest parseApkPluginManifest(String text) {
       );
     }
   }
+  final dataFiles = <ApkDataFileRef>[];
+  final rawData = decoded['dataFiles'];
+  if (rawData is List) {
+    for (final raw in rawData) {
+      if (raw is! Map) continue;
+      final file = '${raw['file'] ?? ''}'.trim();
+      if (file.isEmpty) continue;
+      dataFiles.add(
+        ApkDataFileRef(
+          file: file,
+          sha256: '${raw['sha256'] ?? ''}'.trim().toLowerCase(),
+        ),
+      );
+    }
+  }
   final stations = <ApkStationRow>[];
   final rawStations = decoded['stations'];
   if (rawStations is List) {
@@ -200,7 +242,8 @@ ApkPluginManifest parseApkPluginManifest(String text) {
       if (raw is! Map) continue;
       final id = '${raw['id'] ?? ''}'.trim();
       final kind = '${raw['kind'] ?? ''}'.trim();
-      if (id.isEmpty || (kind != 'pyImport' && kind != 'jarImport')) {
+      if (id.isEmpty ||
+          (kind != 'pyImport' && kind != 'jarImport' && kind != 'liveM3u')) {
         continue;
       }
       final adultRaw = raw['adult'];
@@ -239,6 +282,7 @@ ApkPluginManifest parseApkPluginManifest(String text) {
     stations: stations,
     filesSha256: filesSha256,
     idjBundles: idjBundles,
+    dataFiles: dataFiles,
   );
 }
 
@@ -304,8 +348,17 @@ const int fxpFormatVersion = 1;
   final files = <String, List<int>>{};
   final filesSha256 = <String, String>{};
   final idjBundles = <Map<String, String>>[];
+  final dataFiles = <Map<String, String>>[];
   final rawPayloads = header['payloads'];
-  if (rawPayloads is! List || rawPayloads.isEmpty) {
+  if (rawPayloads is! List) {
+    throw const FormatException('插件包没有任何载荷');
+  }
+  // 载荷可为空的唯一形态：直播包的远程清单行（stations 行带
+  // homeUrl 直链、包里不带文件，见在架的斗果/音果等包）。其余
+  // 包没有载荷就是空包，照旧拒。
+  final rawStations = header['stations'];
+  if (rawPayloads.isEmpty &&
+      (rawStations is! List || rawStations.isEmpty)) {
     throw const FormatException('插件包没有任何载荷');
   }
   var iconPayloads = 0;
@@ -318,10 +371,22 @@ const int fxpFormatVersion = 1;
     final offset = (raw['offset'] as num?)?.toInt() ?? -1;
     final length = (raw['length'] as num?)?.toInt() ?? -1;
     final sha = '${raw['sha256'] ?? ''}'.trim().toLowerCase();
+    // 鸿蒙专用包形态：共用仓里与凡人包同列，但凡人装载器没有
+    // 对应装载路——给明确中文原因，不让用户对着技术报错猜。
+    if (type == 'module') {
+      throw const FormatException('这是模块包，凡人影视不支持安装这种包');
+    }
+    if (type == 'hiker') {
+      throw const FormatException('这是海阔规则包，凡人影视不支持安装这种包');
+    }
     final rel = switch (type) {
       'py' => '$pyDirOfFxp/$name',
       'jar' => 'assets/stations/jars/$name',
       'idj' => 'assets/stations/idj/$name',
+      // 直播清单文件（直播包）：落盘后组装成直播源端点。
+      'm3u' => 'assets/stations/live/$name',
+      // 数据文件（数据包）：只落盘供加载器读，不建站行。
+      'data' => 'assets/data/$name',
       // 站点出列图标（可选、至多一段）：stations 行的 icon 字段
       // 指向它，落盘后路径写进登记行 extra['iconPath']。与插件
       // 管理里的凡人软件图标识别图严格分开。
@@ -349,7 +414,10 @@ const int fxpFormatVersion = 1;
     files[rel] = payload;
     if (type == 'idj') {
       idjBundles.add({'file': name, 'sha256': sha});
-    } else if (type == 'py' || type == 'jar') {
+    } else if (type == 'data') {
+      dataFiles.add({'file': name, 'sha256': sha});
+      filesSha256[rel] = sha;
+    } else if (type == 'py' || type == 'jar' || type == 'm3u') {
       filesSha256[rel] = sha;
     }
   }
@@ -361,6 +429,7 @@ const int fxpFormatVersion = 1;
       'filesSha256': filesSha256,
       'stations': header['stations'] ?? const [],
       'idjBundles': idjBundles,
+      'dataFiles': dataFiles,
     }),
   );
   return (manifest: manifest, files: files);
@@ -636,6 +705,51 @@ class _InstallRun {
   }
 }
 
+/// 一个直播包行组装出的直播源登记（installed.json 的 liveSources
+/// 段）：直播包不建站点登记行，靠这份登记在重启后把直播源组装
+/// 回 LiveSources.pluginSources（见 refreshPluginLiveSources）。
+class ApkLiveSourceRecord {
+  const ApkLiveSourceRecord({
+    required this.id,
+    required this.name,
+    required this.adult,
+    this.fileName = '',
+    this.url = '',
+  });
+
+  /// 直播源 id（包内 stations 行 id，如 m3u_zhubo）。
+  final String id;
+  final String name;
+  final bool adult;
+
+  /// 包内 m3u 文件名（落盘在插件目录 live/ 下）；远程行为空。
+  final String fileName;
+
+  /// 远程清单直链（stations 行 homeUrl）；本地文件行为空。
+  final String url;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'adult': adult,
+    'file': fileName,
+    'url': url,
+  };
+
+  static ApkLiveSourceRecord? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = '${raw['id'] ?? ''}'.trim();
+    if (id.isEmpty) return null;
+    return ApkLiveSourceRecord(
+      id: id,
+      name: '${raw['name'] ?? id}',
+      adult: raw['adult'] == true,
+      fileName: '${raw['file'] ?? ''}'.trim(),
+      url: '${raw['url'] ?? ''}'.trim(),
+    );
+  }
+}
+
 /// 一个已装插件包的安装结果/账目（installed.json 的内存形态）。
 class ApkPluginInstall {
   const ApkPluginInstall({
@@ -645,6 +759,7 @@ class ApkPluginInstall {
     this.jarSha256s = const [],
     this.idjResults = const [],
     this.packageSha256 = '',
+    this.liveRecords = const [],
   });
 
   final ApkPluginManifest manifest;
@@ -656,6 +771,9 @@ class ApkPluginInstall {
 
   /// 本包引用的 jar 内容哈希（内容寻址共享落盘的引用登记）。
   final List<String> jarSha256s;
+
+  /// 本包带入的直播源登记（liveM3u 行组装，卸载/重启组装用）。
+  final List<ApkLiveSourceRecord> liveRecords;
 
   /// idj 区段逐个转交结果（本次安装产生；从磁盘账恢复时为空）。
   final List<ApkIdjTransferResult> idjResults;
@@ -678,6 +796,8 @@ class ApkPluginAccount {
     this.idjBroughtIn = const [],
     this.idjPreExisting = const [],
     this.packageSha256 = '',
+    this.dataFiles = const [],
+    this.liveSources = const [],
   });
 
   final String pluginId;
@@ -685,6 +805,12 @@ class ApkPluginAccount {
   final String version;
   final List<String> stationIds;
   final List<String> jarSha256s;
+
+  /// 数据包落盘的文件名清单（数据包账目；站点包为空）。
+  final List<String> dataFiles;
+
+  /// 直播包的直播源登记（直播包账目；其余包为空）。
+  final List<ApkLiveSourceRecord> liveSources;
 
   /// 装入时那个包文件的 sha256（安装账对账用：投放夹扫描防重复
   /// 列出、文件关联防重复装，见 scanDropFolder / FxpIntake）。
@@ -709,6 +835,8 @@ class ApkPluginStations {
   static const jarDir = 'assets/stations/jars';
   static const idjDir = 'assets/stations/idj';
   static const iconDir = 'assets/stations/icons';
+  static const liveDir = 'assets/stations/live';
+  static const dataDir = 'assets/data';
   static const jarsRootName = '_jars';
 
   /// 测试接缝：非 null 时用注入的支持目录代替 path_provider。
@@ -805,6 +933,11 @@ class ApkPluginStations {
       List<String> strings(String key) => [
         for (final v in (decoded[key] as List? ?? const [])) '$v',
       ];
+      final liveSources = <ApkLiveSourceRecord>[];
+      for (final v in (decoded['liveSources'] as List? ?? const [])) {
+        final record = ApkLiveSourceRecord.fromJson(v);
+        if (record != null) liveSources.add(record);
+      }
       return ApkPluginAccount(
         pluginId: pluginId,
         name: '${decoded['name'] ?? pluginId}',
@@ -814,6 +947,8 @@ class ApkPluginStations {
         idjBroughtIn: strings('idjBroughtIn'),
         idjPreExisting: strings('idjPreExisting'),
         packageSha256: '${decoded['packageSha256'] ?? ''}',
+        dataFiles: strings('dataFiles'),
+        liveSources: liveSources,
       );
     } catch (_) {
       return null;
@@ -832,6 +967,8 @@ class ApkPluginStations {
         stationIds: [for (final e in install.entries) e.id],
         jarSha256s: install.jarSha256s,
         packageSha256: install.packageSha256,
+        dataFiles: [for (final ref in install.manifest.dataFiles) ref.file],
+        liveSources: install.liveRecords,
         idjBroughtIn: install.idjBroughtIn,
         idjPreExisting: [
           for (final r in install.idjResults)
@@ -1071,20 +1208,27 @@ class ApkPluginStations {
   }) async {
     final r = run ?? _InstallRun(null, null);
     await _ensureAccountsLoaded();
-    if (manifest.stations.isEmpty && manifest.idjBundles.isEmpty) {
+    if (manifest.stations.isEmpty &&
+        manifest.idjBundles.isEmpty &&
+        manifest.dataFiles.isEmpty) {
       throw const FormatException('插件清单没有任何可装的站');
     }
-    // 完整性校验一：清单行引用的每个 py/jar 文件必须在包内、且在
-    // filesSha256 里登记并逐字节对得上（未登记视为打包方漏写、拒装）。
+    // 完整性校验一：清单行引用的每个 py/jar/直播清单文件必须在
+    // 包内、且在 filesSha256 里登记并逐字节对得上（未登记视为
+    // 打包方漏写、拒装）。直播远程行（无 file、只有 homeUrl
+    // 直链）不落文件，不进本表。
     final wanted = <String, String>{}; // 站 id → 包内路径
     for (final row in manifest.stations) {
-      final rel = row.kind == 'pyImport'
-          ? (row.file == null ? null : '$pyDir/${row.file}')
-          : (row.jarFile == null ? null : '$jarDir/${row.jarFile}');
-      if (rel == null) {
+      final rel = switch (row.kind) {
+        'pyImport' => row.file == null ? null : '$pyDir/${row.file}',
+        'jarImport' => row.jarFile == null ? null : '$jarDir/${row.jarFile}',
+        'liveM3u' => row.file == null ? '' : '$liveDir/${row.file}',
+        _ => null,
+      };
+      if (rel == null || (rel.isEmpty && row.homeUrl.isEmpty)) {
         throw FormatException('站 ${row.id} 缺少文件字段');
       }
-      wanted[row.id] = rel;
+      if (rel.isNotEmpty) wanted[row.id] = rel;
     }
     for (final rel in {...wanted.values}) {
       final file = byPath[rel];
@@ -1125,6 +1269,37 @@ class ApkPluginStations {
         throw FormatException('插件包缺少 JS 插件文件：${ref.file}');
       }
     }
+    // 完整性校验三：数据区段——白名单先行（带 data 文件/登记的
+    // 包 pluginId 不在已知数据包名单内一律拒装，防冒充数据包
+    // 往数据目录塞文件），再按 idj 同纪律逐文件对登记与哈希。
+    final dataInPackage = <String, List<int>>{
+      for (final e in byPath.entries)
+        if (e.key.startsWith('$dataDir/'))
+          e.key.substring(dataDir.length + 1): e.value,
+    };
+    if (manifest.dataFiles.isNotEmpty || dataInPackage.isNotEmpty) {
+      if (!kKnownDataPackageIds.contains(manifest.pluginId)) {
+        throw const FormatException('这是数据包，但不在已知数据包名单内，不能安装');
+      }
+    }
+    final dataRefs = <String, ApkDataFileRef>{
+      for (final ref in manifest.dataFiles) ref.file: ref,
+    };
+    for (final name in dataInPackage.keys) {
+      final ref = dataRefs[name];
+      if (ref == null || ref.sha256.isEmpty) {
+        throw FormatException('插件清单未登记数据文件哈希：$name');
+      }
+      final actual = sha256.convert(dataInPackage[name]!).toString();
+      if (actual != ref.sha256) {
+        throw FormatException('数据文件哈希不符：$name');
+      }
+    }
+    for (final ref in manifest.dataFiles) {
+      if (!dataInPackage.containsKey(ref.file)) {
+        throw FormatException('插件包缺少数据文件：${ref.file}');
+      }
+    }
 
     r.checkCancelled();
     r.emit(ApkInstallPhase.unpacking);
@@ -1159,10 +1334,37 @@ class ApkPluginStations {
         if (rel.startsWith('$jarDir/')) continue;
         final file = byPath[rel]!;
         final name = rel.split('/').last;
-        final target = File('${staging.path}/py/$name');
+        // py 落 py/、直播清单落 live/（组装直播源端点用）。
+        final sub = rel.startsWith('$liveDir/') ? 'live' : 'py';
+        final target = File('${staging.path}/$sub/$name');
         await target.parent.create(recursive: true);
         await target.writeAsBytes(file, flush: true);
-        filePaths[entry.key] = '${dir.path}/py/$name';
+        filePaths[entry.key] = '${dir.path}/$sub/$name';
+      }
+      // 数据区段落盘：文件进 data/ 子目录，随附数据清单（逐文件
+      // sha 登记）——加载器双路的数据路靠它验文件（见
+      // ActressIndexDataStore）。与包目录同 staging、改名时一起
+      // 就位，取消/失败不留半套。
+      for (final entry in dataInPackage.entries) {
+        final target = File('${staging.path}/data/${entry.key}');
+        await target.parent.create(recursive: true);
+        await target.writeAsBytes(entry.value, flush: true);
+      }
+      if (manifest.dataFiles.isNotEmpty) {
+        final dataManifest = File(
+          '${staging.path}/data/${ActressIndexDataStore.manifestFileName}',
+        );
+        await dataManifest.parent.create(recursive: true);
+        await dataManifest.writeAsString(
+          ActressIndexDataStore.buildManifestJson(
+            pluginId: manifest.pluginId,
+            version: manifest.version,
+            fileSha256: {
+              for (final ref in manifest.dataFiles) ref.file: ref.sha256,
+            },
+          ),
+          flush: true,
+        );
       }
       // 图标可选：有就落盘，没有不拦。
       for (final row in manifest.stations) {
@@ -1190,6 +1392,19 @@ class ApkPluginStations {
       rethrow;
     }
 
+    // 直播行组装成直播源登记（不建站点登记行）：本地文件行记
+    // 文件名（端点在组装时按落盘目录拼），远程行记直链。
+    final liveRecords = <ApkLiveSourceRecord>[
+      for (final row in manifest.stations)
+        if (row.kind == 'liveM3u')
+          ApkLiveSourceRecord(
+            id: row.id,
+            name: row.name,
+            adult: row.adult,
+            fileName: row.file ?? '',
+            url: row.file == null ? row.homeUrl : '',
+          ),
+    ];
     final entries = buildApkPluginEntries(manifest, filePaths: filePaths);
     // 站点出列图标：清单行声明了 icon 且包里真有该图标文件（已随
     // 落盘进本包目录 icons/），把落盘路径写进登记行 extra 备消费
@@ -1213,6 +1428,7 @@ class ApkPluginStations {
       entries: entries,
       jarSha256s: jarSha256s,
       packageSha256: packageSha256,
+      liveRecords: liveRecords,
     );
     _installed[manifest.pluginId] = install;
     _accounts[manifest.pluginId] = ApkPluginAccount(
@@ -1222,6 +1438,8 @@ class ApkPluginStations {
       stationIds: [for (final e in entries) e.id],
       jarSha256s: jarSha256s,
       packageSha256: packageSha256,
+      dataFiles: [for (final ref in manifest.dataFiles) ref.file],
+      liveSources: liveRecords,
     );
     r.emit(ApkInstallPhase.registering);
     await syncIntoRegistry();
@@ -1240,6 +1458,7 @@ class ApkPluginStations {
       jarSha256s: jarSha256s,
       idjResults: idjResults,
       packageSha256: packageSha256,
+      liveRecords: liveRecords,
     );
     _installed[manifest.pluginId] = install;
     _accounts[manifest.pluginId] = ApkPluginAccount(
@@ -1249,6 +1468,8 @@ class ApkPluginStations {
       stationIds: [for (final e in entries) e.id],
       jarSha256s: jarSha256s,
       packageSha256: packageSha256,
+      dataFiles: [for (final ref in manifest.dataFiles) ref.file],
+      liveSources: liveRecords,
       idjBroughtIn: install.idjBroughtIn,
       idjPreExisting: [
         for (final r in idjResults)
@@ -1265,6 +1486,12 @@ class ApkPluginStations {
       }
     }
     await _clearUninstalledRecord(manifest.pluginId);
+    if (manifest.dataFiles.isNotEmpty) {
+      // 数据包刚落盘：让索引单例失效，本会话下次取索引即走
+      // 数据路，不必等重启。
+      WhosJsonIndex.invalidateCache();
+      JavCodeMeta.invalidateCache();
+    }
     r.emit(ApkInstallPhase.done);
     return install;
   }
@@ -1283,6 +1510,8 @@ class ApkPluginStations {
         'stations': [for (final row in manifest.stations) row.id],
         'jarSha256s': install.jarSha256s,
         'packageSha256': install.packageSha256,
+        'dataFiles': [for (final ref in manifest.dataFiles) ref.file],
+        'liveSources': [for (final r in install.liveRecords) r.toJson()],
         'idjBroughtIn': install.idjBroughtIn,
         'idjPreExisting': [
           for (final r in install.idjResults)
@@ -1375,6 +1604,71 @@ class ApkPluginStations {
           entry,
       ...wantedById.values,
     ]);
+    // 直播包不走登记表，顺带把直播源组装刷新（启动对账、装包
+    // 都会走到这里；卸载走 uninstall 里的显式刷新）。
+    await refreshPluginLiveSources();
+  }
+
+  /// 组装已装直播包的直播源进 [LiveSources.pluginSources]：
+  /// 本会话装过的包用内存账、只剩磁盘账的包按安装目录拼端点。
+  /// 直播页选源弹窗读 LiveSources.builtin（原生＋manifest＋
+  /// 插件＋哔哩哔哩），组装完即出列，不新增界面。
+  Future<void> refreshPluginLiveSources() async {
+    await _ensureAccountsLoaded();
+    final packages =
+        <({String name, String dirPath, List<ApkLiveSourceRecord> records})>[];
+    final seen = <String>{};
+    for (final install in _installed.values) {
+      if (install.liveRecords.isEmpty) continue;
+      seen.add(install.manifest.pluginId);
+      packages.add((
+        name: install.manifest.name,
+        dirPath: install.installDir.path,
+        records: install.liveRecords,
+      ));
+    }
+    for (final account in _accounts.values) {
+      if (account.liveSources.isEmpty || seen.contains(account.pluginId)) {
+        continue;
+      }
+      final dir = await pluginDir(account.pluginId);
+      packages.add((
+        name: account.name,
+        dirPath: dir.path,
+        records: account.liveSources,
+      ));
+    }
+    LiveSources.pluginSources = buildPluginLiveSources(packages);
+  }
+
+  /// 纯函数：直播包登记 → 直播源。本地文件行端点＝落盘路径、
+  /// 远程行端点＝直链，两种都由 LiveSources.loadBuiltinListChannels
+  /// 现行取数路消费；端点拼不出的行跳过。
+  static List<LiveSource> buildPluginLiveSources(
+    List<({String name, String dirPath, List<ApkLiveSourceRecord> records})>
+    packages,
+  ) {
+    final sources = <LiveSource>[];
+    for (final pkg in packages) {
+      for (final record in pkg.records) {
+        final endpoint = record.fileName.isNotEmpty
+            ? '${pkg.dirPath}/live/${record.fileName}'
+            : record.url;
+        if (endpoint.isEmpty) continue;
+        sources.add(
+          LiveSource(
+            id: record.id,
+            name: record.name,
+            description: '直播插件包 · ${pkg.name}',
+            protocol: LiveProtocol.list,
+            endpoints: [endpoint],
+            group: record.name,
+            adult: record.adult,
+          ),
+        );
+      }
+    }
+    return sources;
   }
 
   // ---------- 卸载 ----------
@@ -1402,6 +1696,16 @@ class ApkPluginStations {
     ]);
     final dir = await pluginDir(pluginId);
     if (await dir.exists()) await dir.delete(recursive: true);
+    // 直播包/数据包的文件都在安装目录内，删目录即清干净；直播
+    // 源组装随账刷新（本包的源就此消失）。
+    await refreshPluginLiveSources();
+    final hadDataFiles = (account?.dataFiles.isNotEmpty ?? false) ||
+        (install?.manifest.dataFiles.isNotEmpty ?? false);
+    if (hadDataFiles) {
+      // 数据包已卸：索引单例失效，下次取索引回落资产路/空索引。
+      WhosJsonIndex.invalidateCache();
+      JavCodeMeta.invalidateCache();
+    }
 
     // 连带卸载随包带入的 idj 插件：逐个走 IdjPluginStore.uninstall，
     // 其 onInstalledChanged 会触发 idj 登记对账；这里再显式对账一次
