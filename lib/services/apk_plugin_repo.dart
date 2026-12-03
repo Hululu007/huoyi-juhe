@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'apk_plugin_stations.dart';
+import 'core_market.dart';
 import 'idj_plugin_store.dart';
 
 /// APK 站点插件远程仓库（用户 2026-11-30 20:14 定版：插件走远程
@@ -87,10 +88,18 @@ class ApkRepoEntry {
 }
 
 class ApkRepoIndex {
-  const ApkRepoIndex({required this.name, required this.entries});
+  const ApkRepoIndex({
+    required this.name,
+    required this.entries,
+    this.cores = const [],
+  });
 
   final String name;
   final List<ApkRepoEntry> entries;
+
+  /// 顶层 `cores` 段的核心条目（imported core 上市场）。旧版壳的
+  /// 解析器没有这一段，天然不可见；解析与点装见 core_market.dart。
+  final List<CoreRepoEntry> cores;
 
   ApkRepoEntry? byPluginId(String pluginId) {
     for (final entry in entries) {
@@ -147,6 +156,7 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
   return ApkRepoIndex(
     name: '${decoded['name'] ?? apkPluginRepoLabel}',
     entries: entries,
+    cores: parseCoreRepoEntries(decoded['cores'], indexUrl: indexUrl),
   );
 }
 
