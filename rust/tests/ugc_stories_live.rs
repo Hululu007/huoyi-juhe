@@ -65,7 +65,9 @@ async fn live_ugc_stories_feed_and_detail() {
     for post in posts.iter().take(5) {
         println!(
             "  post_id={} title={} book={} item={} author={}",
-            post.get("post_id").map(|v| v.to_string()).unwrap_or_default(),
+            post.get("post_id")
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
             post.get("title").and_then(|v| v.as_str()).unwrap_or(""),
             post.get("relate_book_id")
                 .map(|v| v.to_string())
@@ -116,7 +118,10 @@ async fn live_ugc_stories_feed_and_detail() {
             .map(|v| v.to_string())
             .unwrap_or_default();
         assert_ne!(
-            posts[0].get("post_id").map(|v| v.to_string()).unwrap_or_default(),
+            posts[0]
+                .get("post_id")
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
             second_first,
             "second page must not repeat the first card"
         );
