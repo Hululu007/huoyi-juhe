@@ -192,6 +192,44 @@ void main() {
       expect(await manager.recordOf('com.fanren.engine.python'), isNull);
     });
 
+    test('refreshStates 对账：建账→收口→占名包拦截全程', () async {
+      final own = 'cd' * 32;
+      final host = _FakeHost({}, own);
+      final manager = EnginePluginManager(host: host);
+      Future<EngineState> pythonState() async => (await manager
+              .refreshStates(index: null, hostVersion: '2026.12.2'))
+          .firstWhere((s) => s.spec.kind == 'python');
+      // 未装：无账。
+      expect((await pythonState()).record, isNull);
+      // 装上（同证书）：自动建账、来源 local、状态 current。
+      host.infos['com.fanren.engine.python'] = EnginePackageInfo(
+        packageName: 'com.fanren.engine.python',
+        installed: true,
+        versionName: '1.0.0',
+        certSha256: own,
+      );
+      final installed = await pythonState();
+      expect(installed.negotiation, EngineNegotiation.current);
+      expect(installed.record, isNotNull);
+      expect(installed.record!.source, 'local');
+      expect(await manager.recordOf('com.fanren.engine.python'), isNotNull);
+      // 系统侧卸载：账目自动收口。
+      host.infos.clear();
+      expect((await pythonState()).record, isNull);
+      expect(await manager.recordOf('com.fanren.engine.python'), isNull);
+      // 占名外来包（证书不符）：判 untrustedInstalled 且不建账。
+      host.infos['com.fanren.engine.python'] = EnginePackageInfo(
+        packageName: 'com.fanren.engine.python',
+        installed: true,
+        versionName: '1.0.0',
+        certSha256: 'ef' * 32,
+      );
+      final rogue = await pythonState();
+      expect(rogue.negotiation, EngineNegotiation.untrustedInstalled);
+      expect(rogue.record, isNull);
+      expect(await manager.recordOf('com.fanren.engine.python'), isNull);
+    });
+
     test('记录 JSON 往返不丢字段', () {
       const record = EngineInstallRecord(
         packageName: 'com.fanren.engine.mpv',
@@ -210,4 +248,19 @@ void main() {
       expect(back.installedAtMs, 123);
     });
   });
+}
+
+/// 假原生通道：按表回包登记值，表可变以模拟装/卸变化。
+class _FakeHost extends EnginePluginHost {
+  _FakeHost(this.infos, this.cert);
+
+  final Map<String, EnginePackageInfo> infos;
+  final String? cert;
+
+  @override
+  Future<String?> ownCertSha256() async => cert;
+
+  @override
+  Future<EnginePackageInfo> packageInfo(String packageName) async =>
+      infos[packageName] ?? EnginePackageInfo(packageName: packageName);
 }

@@ -265,19 +265,36 @@ class EnginePluginManager {
         recordsChanged = true;
       }
       final entry = index?.byPackage(spec.packageName);
+      final negotiation = negotiateEngine(
+        entry: entry,
+        installed: info,
+        ownCertSha256: ownCert,
+        hostVersion: hostVersion,
+        abi: abi,
+      );
+      // 已装却无账（本地文件装的、或装完没走确认链）：按系统
+      // 真相自动建账，让启停开关与来源登记有着落；验签不过的
+      // 占名包不建账（它不是资产是风险，只报状态）。
+      if (info.installed &&
+          record == null &&
+          negotiation != EngineNegotiation.untrustedInstalled) {
+        record = EngineInstallRecord(
+          packageName: spec.packageName,
+          indexId: entry?.id ?? '',
+          pluginVersion: info.versionName,
+          source: entry != null ? 'market' : 'local',
+          installedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        records[spec.packageName] = record;
+        recordsChanged = true;
+      }
       states.add(
         EngineState(
           spec: spec,
           entry: entry,
           record: record,
           packageInfo: info,
-          negotiation: negotiateEngine(
-            entry: entry,
-            installed: info,
-            ownCertSha256: ownCert,
-            hostVersion: hostVersion,
-            abi: abi,
-          ),
+          negotiation: negotiation,
         ),
       );
     }
