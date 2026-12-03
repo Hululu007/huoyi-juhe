@@ -154,15 +154,24 @@ class WhosCrawlStore {
 
   final Directory dir;
 
+  /// append 串行链：取页是 2 路并发，两个 worker 同时往同
+  /// 一个 JSONL 追加会互相踩掉记录（宿主实测丢过页）——所
+  /// 有追加排成一条链逐个落盘。
+  Future<void> _appendTail = Future.value();
+
   File _file(String name) => File('${dir.path}/$name');
 
-  Future<void> append(String name, Map<String, Object?> record) async {
-    await dir.create(recursive: true);
-    await _file(name).writeAsString(
-      '${jsonEncode(record)}\n',
-      mode: FileMode.append,
-      flush: true,
-    );
+  Future<void> append(String name, Map<String, Object?> record) {
+    final task = _appendTail.then((_) async {
+      await dir.create(recursive: true);
+      await _file(name).writeAsString(
+        '${jsonEncode(record)}\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    });
+    _appendTail = task.catchError((_) {});
+    return task;
   }
 
   Future<List<Map<String, Object?>>> readAll(String name) async {
@@ -328,7 +337,10 @@ class WhosCrawlRunner {
           await _stageDetails();
         }
       }
-      if (_fetchedPages == 0 && !_cancelled) {
+      // 一页都没取到才算翻墙线失败——但断点账里已有记录
+      // （上轮爬过、本轮全是已完成页）不算失败：照常并入
+      // 并报完成，不许拿「需要梯子」误导用户。
+      if (_fetchedPages == 0 && !_cancelled && !await _storeHasRecords()) {
         _log('一页都没取到：whos 是翻墙线，请确认网络/梯子可用');
         return const ImportJobOutcome(
           ok: false,
@@ -352,15 +364,33 @@ class WhosCrawlRunner {
       );
       return ImportJobOutcome(
         ok: true,
-        message:
-            'whos 爬取完成：作品 ${merged.videos} 部、演员 ${merged.actresses} 位'
-            '（库在 $saveDir/$whosLibraryBaseName.db 与 .sql）',
+        message: _cancelled
+            ? 'whos 爬取已取消：已爬到的先并入库了'
+                  '（作品 ${merged.videos} 部、演员 ${merged.actresses} 位），'
+                  '下次开始会接着爬'
+            : 'whos 爬取完成：作品 ${merged.videos} 部、演员 ${merged.actresses} 位'
+                  '（库在 $saveDir/$whosLibraryBaseName.db 与 .sql）',
         needsRefresh: false,
       );
     } catch (e) {
       _log('爬取出错：$e');
       return ImportJobOutcome(ok: false, error: '爬取失败：$e');
     }
+  }
+
+  /// 断点账里有没有任何已爬记录（任一 JSONL 非空）。
+  Future<bool> _storeHasRecords() async {
+    try {
+      if (!await store.dir.exists()) return false;
+      await for (final entity in store.dir.list()) {
+        if (entity is File &&
+            entity.path.endsWith('.jsonl') &&
+            await entity.length() > 0) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
   }
 
   String _modeLabel() => switch (settings.mode) {
@@ -985,13 +1015,16 @@ class WhosCrawlRunner {
 
   // ---------- 阶段 8：并入累积库 ----------
 
+  // 注：主表不带 WITHOUT ROWID——现行 .sql 导出器按 rowid
+  // 分页读表，WITHOUT ROWID 表会让导出断链；瘦身格式门只
+  // 查表与列、不查 rowid 形态，去掉不影响当外置库用。
   static const _ddl = <String>[
     'CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS actresses(cate_id TEXT PRIMARY KEY, name TEXT, avatar TEXT, sex TEXT) WITHOUT ROWID',
-    'CREATE TABLE IF NOT EXISTS videos(vod_id TEXT PRIMARY KEY, title TEXT, pic_url TEXT, category TEXT, tags TEXT, stills TEXT) WITHOUT ROWID',
+    'CREATE TABLE IF NOT EXISTS actresses(cate_id TEXT PRIMARY KEY, name TEXT, avatar TEXT, sex TEXT)',
+    'CREATE TABLE IF NOT EXISTS videos(vod_id TEXT PRIMARY KEY, title TEXT, pic_url TEXT, category TEXT, tags TEXT, stills TEXT)',
     'CREATE INDEX IF NOT EXISTS idx_videos_category ON videos(category)',
-    'CREATE TABLE IF NOT EXISTS video_play_urls(vod_id TEXT NOT NULL, play_url TEXT NOT NULL, play_from TEXT NOT NULL DEFAULT \'\', PRIMARY KEY(vod_id, play_url)) WITHOUT ROWID',
-    'CREATE TABLE IF NOT EXISTS video_actress(vod_id TEXT NOT NULL, cate_id TEXT NOT NULL, PRIMARY KEY(vod_id, cate_id)) WITHOUT ROWID',
+    'CREATE TABLE IF NOT EXISTS video_play_urls(vod_id TEXT NOT NULL, play_url TEXT NOT NULL, play_from TEXT NOT NULL DEFAULT \'\', PRIMARY KEY(vod_id, play_url))',
+    'CREATE TABLE IF NOT EXISTS video_actress(vod_id TEXT NOT NULL, cate_id TEXT NOT NULL, PRIMARY KEY(vod_id, cate_id))',
     'CREATE INDEX IF NOT EXISTS idx_va_cate ON video_actress(cate_id)',
     'CREATE TABLE IF NOT EXISTS tags(tag_name TEXT PRIMARY KEY)',
     // whos 扩展表（现行库表原样不动，六面里排行/帧/专题/
