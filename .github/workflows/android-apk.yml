@@ -553,6 +553,59 @@ jobs:
             cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           fi
 
+      # Key rotation (2026-12-03 ruling): Gradle signs with the legacy key
+      # only -- its signing DSL cannot attach a v3 lineage -- so the
+      # release APK is re-signed here with both keys. The lineage is
+      # generated in-runner from the two keystore secrets and never
+      # leaves the runner: it is a public proof structure (the two keys
+      # sign it on the spot), and it can be read back from any shipped
+      # APK with `apksigner lineage --print-certs`. The legacy key's
+      # private half therefore never exists outside CI Secrets. See
+      # docs/release-signing.md for the material route and its fallback.
+      - name: Re-sign the release APK with the rotation lineage
+        env:
+          HAS_ROTATION_SIGNING: ${{ steps.signing.outputs.has_rotation_signing }}
+        run: |
+          case "$HAS_ROTATION_SIGNING" in
+            true) ;;
+            false)
+              echo '::warning::Rotation key was not restored; the APK keeps the pre-rotation single-key signature. A rotation release must not ship from this build.'
+              exit 0
+              ;;
+            *)
+              echo "::error::The signing step did not report has_rotation_signing (got '$HAS_ROTATION_SIGNING')" >&2
+              exit 1
+              ;;
+          esac
+          apksigner="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+          apk_path='build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'
+          lineage_path="$RUNNER_TEMP/fqapp-rotation-lineage.bin"
+          "$apksigner" rotate --out "$lineage_path" \
+            --old-signer --ks "$RELEASE_KEYSTORE_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --new-signer --ks "$RELEASE_KEYSTORE_V2_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD_V2 --key-pass env:RELEASE_KEY_PASSWORD_V2 \
+              --ks-key-alias "$RELEASE_KEY_ALIAS_V2"
+          rotated="$RUNNER_TEMP/app-arm64-v8a-release-rotated.apk"
+          "$apksigner" sign \
+            --ks "$RELEASE_KEYSTORE_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --next-signer --ks "$RELEASE_KEYSTORE_V2_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD_V2 --key-pass env:RELEASE_KEY_PASSWORD_V2 \
+              --ks-key-alias "$RELEASE_KEY_ALIAS_V2" \
+            --lineage "$lineage_path" \
+            --out "$rotated" "$apk_path"
+          cp "$rotated" "$apk_path"
+          cp "$rotated.idsig" "$apk_path.idsig"
+          rm -f "$rotated" "$rotated.idsig"
+          # Coarse self-check only; the verifier step below asserts the
+          # schemes, the lineage contents, and both certificates properly.
+          "$apksigner" verify --verbose "$apk_path" | grep -q 'Verified using v3.1 scheme (APK Signature Scheme v3.1): true'
+          printf 'Re-signed %s with the rotation lineage (legacy %s -> current %s).\n' \
+            "$apk_path" "$LEGACY_SIGNER_SHA256" "$RELEASE_SIGNER_SHA256"
+
       - name: Test Android runtime boundaries
         working-directory: app/android
         run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
