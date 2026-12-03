@@ -255,6 +255,7 @@ class _AudioPlaybackController extends ChangeNotifier
 
   Future<void> _prepareSettings({String? forceToneId}) async {
     final generation = ++_settingsGeneration;
+    await AudioPreferences.instance.load();
     final history = _history.load(_bookId).catchError((Object _) => null);
     final voices = () async {
       try {
@@ -299,6 +300,7 @@ class _AudioPlaybackController extends ChangeNotifier
       if (resolved != null) _extras = resolved;
       _voices = List.unmodifiable(byId.values);
       if (generation == 1) {
+        _rate = AudioPreferences.instance.defaultRate.value;
         if (savedTone is String && byId.containsKey(savedTone)) {
           _toneId = savedTone;
         }

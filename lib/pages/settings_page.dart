@@ -113,6 +113,7 @@ class SettingsPage extends StatelessWidget {
         subtitle: '后台播放、通知栏控制与系统朗读',
         items: [
           _backgroundAudioItem(),
+          _defaultRateItem(),
           if (!isWindowsDesktop) _audioCapsuleItem(),
           if (!isWindowsDesktop) _audioRateEngineItem(),
           SettingsItem(
@@ -829,6 +830,75 @@ class SettingsPage extends StatelessWidget {
       unawaited(AudioPreferences.instance.setBackgroundPlayback(!current));
     },
   );
+
+  /// 听书默认倍速：下次听书起播的倍速，已存倍速或指定倍速优先。
+  /// 选档照抄听书变速引擎的弹窗写法（SimpleDialog + RadioListTile）。
+  SettingsItem _defaultRateItem() => SettingsItem(
+    icon: LucideIcons.gauge,
+    title: '默认倍速',
+    subtitle: '下次听书起播的倍速，已存倍速或指定倍速优先',
+    trailingBuilder: (context) => ValueListenableBuilder<double>(
+      valueListenable: AudioPreferences.instance.defaultRate,
+      builder: (context, value, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${value}x',
+            style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
+          ),
+          const SizedBox(width: 4),
+          Icon(LucideIcons.chevron_right, size: 18, color: moyiMutedOnDark),
+        ],
+      ),
+    ),
+    onTap: (context, setState) => _showDefaultRateDialog(context, setState),
+  );
+
+  Future<void> _showDefaultRateDialog(
+    BuildContext context,
+    StateSetter refresh,
+  ) async {
+    final current = AudioPreferences.instance.defaultRate.value;
+    final selected = await showDialog<double>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        backgroundColor: moyiSheetFill,
+        title: const Text('默认倍速', style: TextStyle(color: Colors.white)),
+        children: [
+          RadioGroup<double>(
+            groupValue: current,
+            onChanged: (v) {
+              if (v != null) Navigator.pop(c, v);
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final rate in AudioPreferences.playbackRates)
+                  RadioListTile<double>(
+                    value: rate,
+                    title: Text(
+                      '${rate}x',
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (selected == null || !context.mounted) return;
+    try {
+      await AudioPreferences.instance.setDefaultRate(selected);
+      refresh(() {});
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('默认倍速保存失败，请重试')),
+        );
+      }
+    }
+  }
 
   /// 切后台且听书在播时在桌面显示灵动岛胶囊（封面 + 标题 + 播放/暂停
   /// + 关闭），点胶囊回听书页，回前台自动收起；悬浮窗权限拿不到时
