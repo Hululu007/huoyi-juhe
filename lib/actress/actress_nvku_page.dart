@@ -24,6 +24,7 @@ import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
 import 'mounted_library.dart';
 import 'mounted_library_detail_page.dart';
+import 'mounted_library_home_page.dart';
 import 'javdb_api.dart';
 import 'javdb_view.dart';
 import 'whos_fallback.dart';
@@ -1551,8 +1552,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 快捷入口行（2026-11-26 照 AvPlay 首页入口排的摆法）：
-  /// 白色圆角方块（浅边）里图标在上、文字在下，一排四个：
-  /// 全部 / 女优 / 排行榜 / 收藏。AvPlay 那排第四个是「磁力」，
+  /// 白色圆角方块（浅边）里图标在上、文字在下，一排五个：
+  /// 全部 / 女优 / 排行榜 / 本地数据库 / 收藏（本地数据库是
+  /// 2026-12-03 持久化批按用户令加在排行榜旁边的，落点是已
+  /// 挂载本地 .db 的列表页）。AvPlay 那排第四个是「磁力」，
   /// 我们没有磁力功能，不编——换成排行榜（与女优页签内工具栏
   /// 奖杯钮打开的是同一个页）；「全部」回首页最新上架。
   /// 2026-11-29 再缩小一档（用户令「框框还要缩小」）：内边
@@ -1637,6 +1640,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           ),
           const SizedBox(width: 10),
           item(
+            keyName: 'nvku-entrance-localdb',
+            iconSlot: iconOf(Icons.storage_rounded),
+            label: '本地数据库',
+            onTap: _openLocalDb,
+          ),
+          const SizedBox(width: 10),
+          item(
             keyName: 'nvku-entrance-fav',
             iconSlot: iconOf(Icons.star_border_rounded),
             label: '收藏',
@@ -1711,6 +1721,22 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           repository: widget.repository,
           store: widget.store,
           database: widget.database ?? SqfliteActressDatabase.instance,
+        ),
+      ),
+    );
+  }
+
+  /// 本地数据库页（排行榜旁边的新入口，2026-12-03 持久化
+  /// 批）：已挂载的本地 .db 都在这里，打开过的按打开档案
+  /// 直接接上、不用重新加载；添加/取消挂载在页内跳数据库
+  /// 管理页同一套。
+  void _openLocalDb() {
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MountedLibraryHomePage(
+          repository: widget.repository,
+          store: widget.store,
         ),
       ),
     );
