@@ -140,9 +140,9 @@ class _EnginePluginSectionState extends State<EnginePluginSection> {
   Widget build(BuildContext context) {
     final states = _states;
     if (_error != null) {
-      return _line(_error!, action: '重试', onAction: () => unawaited(_load()));
+      return _StatusLine(_error!, action: '重试', onAction: () => unawaited(_load()));
     }
-    if (states == null) return const _line('正在读取引擎状态…');
+    if (states == null) return const _StatusLine('正在读取引擎状态…');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -260,8 +260,8 @@ class _EnginePluginSectionState extends State<EnginePluginSection> {
 }
 
 /// 单行状态（加载中 / 失败重试）。
-class _line extends StatelessWidget {
-  const _line(this.text, {this.action, this.onAction});
+class _StatusLine extends StatelessWidget {
+  const _StatusLine(this.text, {this.action, this.onAction});
 
   final String text;
   final String? action;

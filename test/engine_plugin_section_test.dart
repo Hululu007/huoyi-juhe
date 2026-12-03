@@ -88,9 +88,8 @@ void main() {
 }
 
 class _FakeHost extends EnginePluginHost {
-  _FakeHost({this.archive, required this.cert, this.infos = const {}});
+  _FakeHost({required this.cert, this.infos = const {}});
 
-  final EnginePackageInfo? archive;
   final String? cert;
   final Map<String, EnginePackageInfo> infos;
 
@@ -100,9 +99,6 @@ class _FakeHost extends EnginePluginHost {
   @override
   Future<EnginePackageInfo> packageInfo(String packageName) async =>
       infos[packageName] ?? EnginePackageInfo(packageName: packageName);
-
-  @override
-  Future<EnginePackageInfo?> archiveInfo(String path) async => archive;
 }
 
 /// 假仓库：fetchIndex 回固定索引文本，install 记一笔直接成功。
