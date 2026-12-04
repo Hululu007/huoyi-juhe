@@ -14,11 +14,22 @@ import '../actress/whos_json_index.dart';
 import '../services/public_folder.dart';
 
 /// whos 一键爬取的 XP 窗口（2026-12-03 用户定版）：点入口
-/// 直接弹这个窗口，不另做设置页。窗口内上下两区——上面设
-/// 置区（模式/勾选/页数/女优/保存路径，持久化、打开就是
-/// 上次的样子），下面白底黑字日志框（一行一条、自动滚到
-/// 底）；进度（绿色分段条 + 页数百分比 + 剩余时间）在设置
-/// 区与日志框之间。爬取中设置区置灰锁定，停下解锁。
+/// 直接弹这个窗口，不另做设置页。未爬时是设置形态：设置区
+/// （模式/勾选/页数/女优/保存路径，持久化、打开就是上次
+/// 的样子）是唯一可滚的区域，下面接着白底黑字日志框（一
+/// 行一条、自动滚到底）。
+///
+/// 2026-12-05 两报修复（用户在鸿蒙影视同款窗口实报，与鸿
+/// 蒙影视线自修同口径对齐）：旧形态把表单→进度→日志排进
+/// 一整块纵向滚动区，手机高度只装得下表单上半截、日志被
+/// 挤到看不见，且爬取中表单本就锁定不可改还白占可视区。
+/// 改后：①爬取一开始整块表单收起成一行摘要（目标站·模
+/// 式），日志框加高到 250 拿主要可视区；停下后表单原样恢
+/// 复（输入值在控制器里、勾选在设置账里，都不丢）；②进
+/// 度区（绿色分段条 + 页数百分比 + 剩余时间）移出滚动
+/// 区、固定在按钮行下方常驻；③按钮行删掉文字「最小化」
+/// 「关闭」两颗——与标题栏 — / ✕ 重复，最小化/关闭只走
+/// 标题栏（同一个动作方法）。
 ///
 /// 任务本体走 [ImportJobService]（与数据库导入/市场导入
 /// 同一台后台任务机），窗口只是订阅面：最小化缩成悬浮小
@@ -527,31 +538,102 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
           children: [
             _titleBar(context),
             Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                child: ValueListenableBuilder<ImportJobState>(
-                  valueListenable: ImportJobService.instance.state,
-                  builder: (context, jobState, _) {
-                    final running = jobState.running && _isWhosJob(jobState);
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _settingsArea(running),
-                        const SizedBox(height: 10),
-                        _progressArea(jobState, running),
-                        const SizedBox(height: 8),
-                        _logBox(),
-                        const SizedBox(height: 10),
-                        _buttonRow(jobState, running),
-                      ],
-                    );
-                  },
-                ),
+              child: ValueListenableBuilder<ImportJobState>(
+                valueListenable: ImportJobService.instance.state,
+                builder: (context, jobState, _) {
+                  final running = jobState.running && _isWhosJob(jobState);
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 唯一可滚的区域：未爬时是全长设置表单；
+                      // 爬取中收起成一行摘要（表单数据在控制器
+                      // 与设置账里，停下切回时原样恢复）。
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                          child: running ? _runSummaryLine() : _settingsArea(),
+                        ),
+                      ),
+                      // 日志框固定在表单区下方、永不被滚出可视
+                      // 区；爬取中加高到 250 拿主要可视区。
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                        child: _logBox(height: running ? 250 : 170),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                        child: _buttonRow(running),
+                      ),
+                      // 进度区移出滚动区、固定在按钮行下方常驻：
+                      // 爬到哪了一直看得见，不被表单/日志顶走。
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                        child: _progressArea(jobState, running),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  /// 最小化（标题栏 — 的唯一动作）：缩成悬浮小条、任务照
+  /// 跑，点小条还原窗口。旧文字「最小化」钮调的就是这一
+  /// 个，已删（2026-12-05 用户报按钮重复）。
+  void _minimizeWindow(BuildContext context) {
+    WhosCrawlFace.minimized.value = true;
+    Navigator.of(context).pop();
+  }
+
+  /// 关窗（标题栏 ✕ 的唯一动作）：本任务的终局结果先销账
+  /// 再关，免得下次打开还摆着上一轮结果；爬取中关窗任务
+  /// 照跑（销账对运行态本就空转），小条可重开。旧文字
+  /// 「关闭」钮调的就是这一套，已删（同上）。
+  void _closeWindow(BuildContext context) {
+    final state = ImportJobService.instance.state.value;
+    if (_isWhosJob(state) &&
+        (state.phase == ImportJobPhase.succeeded ||
+            state.phase == ImportJobPhase.failed)) {
+      ImportJobService.instance.dismissResult();
+    }
+    Navigator.of(context).pop();
+  }
+
+  // ---------- 运行态摘要行（表单收起后的一行） ----------
+
+  String get _modeText => switch (_settings.mode) {
+    WhosCrawlMode.full => '整站全量',
+    WhosCrawlMode.category => '按分类爬',
+    WhosCrawlMode.actress => '按女优爬',
+  };
+
+  /// 爬取中表单收起成一行：目标站 · 模式（按女优带女优
+  /// 名）。表单本体只是不再绘制——输入值在各控制器里、勾
+  /// 选在 _settings 里，停下切回设置形态时原样恢复。
+  Widget _runSummaryLine() {
+    final actress =
+        _settings.mode == WhosCrawlMode.actress &&
+            _settings.actressName.trim().isNotEmpty
+        ? ' · ${_settings.actressName.trim()}'
+        : '';
+    return Row(
+      key: const ValueKey('whos-crawl-run-summary'),
+      children: [
+        const Icon(Icons.settings, size: 15, color: Color(0xFF555555)),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            '${_site.name} · $_modeText$actress（设置已收起，停下后恢复）',
+            style: const TextStyle(fontSize: 12.5, color: Color(0xFF333333)),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
     );
   }
 
@@ -580,16 +662,15 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
             ),
           ),
           _windowButton(
+            key: const ValueKey('whos-crawl-title-minimize'),
             label: '—',
-            onTap: () {
-              WhosCrawlFace.minimized.value = true;
-              Navigator.of(context).pop();
-            },
+            onTap: () => _minimizeWindow(context),
           ),
           const SizedBox(width: 4),
           _windowButton(
+            key: const ValueKey('whos-crawl-title-close'),
             label: '✕',
-            onTap: () => Navigator.of(context).pop(),
+            onTap: () => _closeWindow(context),
             closeStyle: true,
           ),
           const SizedBox(width: 6),
@@ -599,11 +680,13 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
   }
 
   Widget _windowButton({
+    Key? key,
     required String label,
     required VoidCallback onTap,
     bool closeStyle = false,
   }) {
     return InkWell(
+      key: key,
       onTap: onTap,
       child: Container(
         width: 22,
@@ -622,55 +705,46 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
     );
   }
 
-  // ---------- 设置区（爬取中置灰锁定） ----------
+  // ---------- 设置区（只在未爬时出现；爬取中收起成摘要行） ----------
 
-  Widget _settingsArea(bool running) {
-    return Opacity(
-      opacity: running ? 0.55 : 1,
-      child: IgnorePointer(
-        ignoring: running,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _settingsArea() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _siteRow(),
+        const SizedBox(height: 6),
+        Row(
           children: [
-            _siteRow(),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                _modeOption(WhosCrawlMode.full, '整站全量'),
-                _modeOption(WhosCrawlMode.category, '按分类爬'),
-                // 「按女优」是 whos 专属模式：选了影视站不出现。
-                if (!_isMaccms) _modeOption(WhosCrawlMode.actress, '按女优爬'),
-              ],
-            ),
-            if (_settings.mode == WhosCrawlMode.full)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  _isMaccms ? '这个站的全部类别都爬，详情页逐个取播放线路' : '全部数据面、全部类别都爬，详情页逐个补全',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF555555),
-                  ),
-                ),
-              ),
-            if (_settings.mode == WhosCrawlMode.category)
-              _isMaccms ? _siteCategoryGroup() : _categoryGroups(),
-            if (_settings.mode == WhosCrawlMode.actress) _actressPicker(),
-            const SizedBox(height: 6),
-            _pageFields(),
-            const SizedBox(height: 6),
-            _saveDirRow(),
-            if (_formError != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                _formError!,
-                key: const ValueKey('whos-crawl-form-error'),
-                style: const TextStyle(fontSize: 12, color: Color(0xFFC00000)),
-              ),
-            ],
+            _modeOption(WhosCrawlMode.full, '整站全量'),
+            _modeOption(WhosCrawlMode.category, '按分类爬'),
+            // 「按女优」是 whos 专属模式：选了影视站不出现。
+            if (!_isMaccms) _modeOption(WhosCrawlMode.actress, '按女优爬'),
           ],
         ),
-      ),
+        if (_settings.mode == WhosCrawlMode.full)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              _isMaccms ? '这个站的全部类别都爬，详情页逐个取播放线路' : '全部数据面、全部类别都爬，详情页逐个补全',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF555555)),
+            ),
+          ),
+        if (_settings.mode == WhosCrawlMode.category)
+          _isMaccms ? _siteCategoryGroup() : _categoryGroups(),
+        if (_settings.mode == WhosCrawlMode.actress) _actressPicker(),
+        const SizedBox(height: 6),
+        _pageFields(),
+        const SizedBox(height: 6),
+        _saveDirRow(),
+        if (_formError != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            _formError!,
+            key: const ValueKey('whos-crawl-form-error'),
+            style: const TextStyle(fontSize: 12, color: Color(0xFFC00000)),
+          ),
+        ],
+      ],
     );
   }
 
@@ -1098,10 +1172,13 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
   }
 
   // ---------- 日志框（白底黑字、自动滚到底） ----------
+  // 固定在表单区下方、不进滚动区：未爬 170、爬取中 250
+  // （拿主要可视区——2026-12-05 两报修复）。
 
-  Widget _logBox() {
+  Widget _logBox({required double height}) {
     return Container(
-      height: 170,
+      key: const ValueKey('whos-crawl-log-box'),
+      height: height,
       decoration: BoxDecoration(
         color: Colors.white,
         border: Border.all(color: const Color(0xFF7F7F7F)),
@@ -1138,9 +1215,11 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
   }
 
   // ---------- 按钮行 ----------
+  // 只留开始/取消：最小化与关闭只走标题栏 — / ✕（文字钮
+  // 与标题栏重复，2026-12-05 用户报后删除；两边调的是同
+  // 一个动作方法 _minimizeWindow / _closeWindow）。
 
-  Widget _buttonRow(ImportJobState jobState, bool running) {
-    final ours = _isWhosJob(jobState);
+  Widget _buttonRow(bool running) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
@@ -1154,28 +1233,8 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
           ElevatedButton(
             key: const ValueKey('whos-crawl-cancel'),
             onPressed: () => ImportJobService.instance.cancel(),
-            child: const Text('取消'),
+            child: const Text('取消爬取'),
           ),
-        const SizedBox(width: 8),
-        OutlinedButton(
-          onPressed: () {
-            WhosCrawlFace.minimized.value = true;
-            Navigator.of(context).pop();
-          },
-          child: const Text('最小化'),
-        ),
-        const SizedBox(width: 8),
-        OutlinedButton(
-          onPressed: () {
-            if (ours &&
-                (jobState.phase == ImportJobPhase.succeeded ||
-                    jobState.phase == ImportJobPhase.failed)) {
-              ImportJobService.instance.dismissResult();
-            }
-            Navigator.of(context).pop();
-          },
-          child: const Text('关闭'),
-        ),
       ],
     );
   }

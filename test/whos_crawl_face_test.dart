@@ -1,6 +1,8 @@
 /// whos 一键爬取 XP 窗口测试：设置全长在窗口里（模式切换
-/// 显隐分组）、上设置下日志、设置持久化恢复、爬取中设置区
-/// 置灰＋日志逐条出现＋页数百分比、最小化小条与终局解锁。
+/// 显隐分组）、上设置下日志、设置持久化恢复、爬取中表单
+/// 收起成摘要行＋日志框加高＋页数百分比、标题栏最小化小
+/// 条与终局恢复（2026-12-05 两报修复：日志看不见＋按钮
+/// 重复，与鸿蒙影视线自修同口径）。
 ///
 /// 注：爬取中一态用状态注入驱动——testWidgets 的假时钟区
 /// 里发起的真实文件 IO 永不完成，ImportJobService 真跑在
@@ -33,12 +35,10 @@ Future<void> _pumpHost(WidgetTester tester) async {
   );
 }
 
-bool _settingsLocked(WidgetTester tester) {
-  final dialog = find.byKey(const ValueKey('whos-crawl-dialog'));
-  final locks = tester.widgetList<IgnorePointer>(
-    find.descendant(of: dialog, matching: find.byType(IgnorePointer)),
-  );
-  return locks.any((l) => l.ignoring);
+double _logBoxHeight(WidgetTester tester) {
+  return tester
+      .getSize(find.byKey(const ValueKey('whos-crawl-log-box')))
+      .height;
 }
 
 void main() {
@@ -149,7 +149,7 @@ void main() {
     expect(find.text('实际保存到：/storage/emulated/0/MYTV/db'), findsOneWidget);
   });
 
-  testWidgets('爬取中：设置区置灰、日志逐条、百分比、最小化与解锁', (tester) async {
+  testWidgets('爬取中：表单收起成摘要、日志加高、百分比、标题栏最小化与终局恢复', (tester) async {
     // 注入「爬取中」状态（见文件头注）。
     ImportJobService.instance.state.value = const ImportJobState(
       phase: ImportJobPhase.running,
@@ -177,15 +177,28 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.byKey(const ValueKey('whos-crawl-dialog')), findsOneWidget);
-    expect(_settingsLocked(tester), isTrue);
+    // 表单整块收起：只剩一行摘要（目标站 · 模式），设置
+    // 本体不在树上、不占可视区。
+    expect(
+      find.byKey(const ValueKey('whos-crawl-run-summary')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('whos · 整站全量'), findsOneWidget);
+    expect(find.byKey(const ValueKey('whos-crawl-site-name')), findsNothing);
+    expect(find.text('按分类爬'), findsNothing);
+    // 日志就在窗内直接可见（不用滚）：日志行在、日志框
+    // 加高到 250 拿主要可视区；进度固定在下方、百分比在。
     expect(find.text('[影片库] 第 1 页 ✓ 12 条'), findsOneWidget);
+    expect(_logBoxHeight(tester), 250);
     expect(find.textContaining('3.0%'), findsOneWidget);
     expect(find.byKey(const ValueKey('whos-crawl-cancel')), findsOneWidget);
+    expect(find.text('取消爬取'), findsOneWidget);
+    // 按钮行没有文字「最小化」「关闭」（只走标题栏）。
+    expect(find.text('最小化'), findsNothing);
+    expect(find.text('关闭'), findsNothing);
 
-    // 最小化：窗口收起、小条带进度出现。
-    await tester.ensureVisible(find.text('最小化'));
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text('最小化'));
+    // 标题栏 — 最小化：窗口收起、小条带进度出现。
+    await tester.tap(find.byKey(const ValueKey('whos-crawl-title-minimize')));
     // 退场动画要几帧才把窗口移出树。
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 300));
@@ -212,12 +225,42 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const ValueKey('whos-crawl-strip')), findsNothing);
 
-    // 重新打开窗口：设置区已解锁。
+    // 重新打开窗口：表单原样恢复（站点行回来了、摘要行
+    // 不在）、日志框回到未爬高度 170。
     await _pumpHost(tester);
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('whos-crawl-dialog')), findsOneWidget);
-    expect(_settingsLocked(tester), isFalse);
+    expect(find.byKey(const ValueKey('whos-crawl-site-name')), findsOneWidget);
+    expect(find.byKey(const ValueKey('whos-crawl-run-summary')), findsNothing);
+    expect(_logBoxHeight(tester), 170);
     ImportJobService.instance.dismissResult();
+  });
+
+  testWidgets('未爬与终局：钮行无最小化/关闭文字钮，标题栏 ✕ 关窗并销终局账', (tester) async {
+    // 注入上一轮的终局（失败）状态：打开窗口应摆结果，
+    // 标题栏 ✕ 关窗时一并销账（旧文字「关闭」钮的动作）。
+    ImportJobService.instance.state.value = const ImportJobState(
+      phase: ImportJobPhase.failed,
+      sourceName: whosCrawlJobName,
+      error: '网络断了',
+    );
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('whos-crawl-dialog')), findsOneWidget);
+    expect(find.text('网络断了'), findsOneWidget);
+    expect(find.text('最小化'), findsNothing);
+    expect(find.text('关闭'), findsNothing);
+    expect(find.byKey(const ValueKey('whos-crawl-start')), findsOneWidget);
+    expect(_logBoxHeight(tester), 170);
+
+    await tester.tap(find.byKey(const ValueKey('whos-crawl-title-close')));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(find.byKey(const ValueKey('whos-crawl-dialog')), findsNothing);
+    // 终局账已销：状态回到 idle，下次打开不再摆旧结果。
+    expect(ImportJobService.instance.state.value.phase, ImportJobPhase.idle);
   });
 }
