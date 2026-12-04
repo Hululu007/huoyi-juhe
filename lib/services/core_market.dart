@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core_library_binary.dart';
 import 'core_library_manager.dart';
+import 'idj_plugin_store.dart';
 
 /// 内核市场索引里的一条产物：某一个平台/架构的那一个文件。
 class CoreMarketArtifact {
@@ -152,6 +153,26 @@ String coreTargetKey(CoreLibraryTarget target) => switch (target) {
   CoreLibraryTarget.macOSArm64 => 'macos-arm64',
   CoreLibraryTarget.macOSX64 => 'macos-x86_64',
 };
+
+/// fqapi-core 清单里 `min_app` 的计价轨道基线：它登记的是**底壳**
+/// （本树派生来源的底版号 2026.12.21）的版本号，不是凡人的对外
+/// 版本名——两条轨道同为日期三段、不是一本账。凡人版号
+/// （2026.12.04）在数字上小于底版号，若拿凡人版号直接比清单的
+/// min_app（2026.12.20），底自家的芯会被版本门误拒（换底盘点
+/// 2.8 的双轨雷，段4 验收专设一条）。故 min_app 只对底壳轨道
+/// 基线比较；今后 fqapi-core 若发 min_app 高于此基线的芯（要求
+/// 更新的底壳），本门如实拦下，不许数字错轨误拒、也不许无门
+/// 裸放。
+const String coreShellTrackVersion = '2026.12.21';
+
+/// min_app 门（manifest 通道）：未登记按放行（清单元数据缺失不
+/// 拦——真正的兼容硬闸在 CoreLibraryManager 导入链的 FRB 契约
+/// 校验）；登记了就按底壳轨道基线判定（见 [coreShellTrackVersion]）。
+bool coreMinAppAllows(String? minApp) {
+  final text = minApp?.trim() ?? '';
+  if (text.isEmpty) return true;
+  return IdjPluginManifest.compareVersions(text, coreShellTrackVersion) <= 0;
+}
 
 String coreTargetLabel(CoreLibraryTarget target) => switch (target) {
   CoreLibraryTarget.androidArmv7 => 'Android 32 位',
