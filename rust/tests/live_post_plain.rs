@@ -25,6 +25,9 @@ fn gz(plain: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+// 测试辅助函数：8 个参数是逐项喂给签名/传输层的用例旋钮，拆结构体
+// 反而更绕；底树存量 clippy too_many_arguments，定点放行。
+#[allow(clippy::too_many_arguments)]
 async fn send(
     http: &HttpTransport,
     identity: &V5Identity<'_>,
