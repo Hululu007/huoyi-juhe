@@ -16,24 +16,28 @@ import '../services/source_registry.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/home/home_tab_bar.dart';
 
-typedef HomepageLoader =
-    Future<HomepagePage> Function({int tabType, int offset, String? sessionId});
+typedef HomepageLoader = Future<HomepagePage> Function({
+  int tabType,
+  int offset,
+  String? sessionId,
+});
 
 /// 生产加载器（[ApiClient.homepagePage]）的形状。
 ///
 /// 顶栏选中下标是这一页自己的状态，测试里的 loader 只关心 `tabType`，
 /// 所以注入点保持 [HomepageLoader] 的宽签名，真正要下发的下标在
 /// [_loadInitial] / [_loadNext] 里按形状喂给生产加载器。
-typedef HomepageLoaderWithIndex =
-    Future<HomepagePage> Function({
-      int tabType,
-      int offset,
-      String? sessionId,
-      int? tabIndex,
-      int? lastTabIndex,
-    });
-typedef SearchTabsLoader =
-    Future<List<SearchTab>> Function(String query, {int page});
+typedef HomepageLoaderWithIndex = Future<HomepagePage> Function({
+  int tabType,
+  int offset,
+  String? sessionId,
+  int? tabIndex,
+  int? lastTabIndex,
+});
+typedef SearchTabsLoader = Future<List<SearchTab>> Function(
+  String query, {
+  int page,
+});
 typedef CategorySearchLoader = Future<List<SearchTab>> Function({int offset});
 
 /// Immutable view-model of the home recommendation feed.
@@ -324,34 +328,32 @@ MediaItem coreReadingRecommendItem(
   DramaSiteItem item,
   String siteId,
   ContentType type,
-) =>
-    MediaItem(
-      id: item.id,
-      title: item.title,
-      cover: item.cover,
-      author: '',
-      badge: '',
-      ep: item.remark,
-      kind: switch (type) {
-        ContentType.comic => 'manga',
-        ContentType.audio => 'audio',
-        ContentType.music => 'audio',
-        _ => 'book',
-      },
-      seriesId: item.id,
-      source: 'engine:$siteId',
-    );
+) => MediaItem(
+  id: item.id,
+  title: item.title,
+  cover: item.cover,
+  author: '',
+  badge: '',
+  ep: item.remark,
+  kind: switch (type) {
+    ContentType.comic => 'manga',
+    ContentType.audio => 'audio',
+    ContentType.music => 'audio',
+    _ => 'book',
+  },
+  seriesId: item.id,
+  source: 'engine:$siteId',
+);
 
 /// 核心站成人推荐卡：即通用版（成人页沿用此名）。
 MediaItem coreAdultRecommendItem(
   DramaSiteItem item,
   String siteId,
   ContentType type,
-) =>
-    coreReadingRecommendItem(item, siteId, type);
+) => coreReadingRecommendItem(item, siteId, type);
 
 class HomeNotifier extends Notifier<HomeState> {
-  static const tabs = ['全部', '小说', '短剧', '影视', '漫剧', '漫画', '听书', '视频'];
+  static const tabs = ['全部', '小说', '短剧', '影视', '漫剧', '漫画', '听书', '短篇', '视频'];
   static const tabKinds = {
     '小说': 'book',
     '短剧': 'video',
@@ -361,6 +363,10 @@ class HomeNotifier extends Notifier<HomeState> {
     '漫剧': 'manju',
     '漫画': 'manga',
     '听书': 'audio',
+    // 首页「短篇」是番茄 UGC 短故事 tab（走独立的短故事流，不拉书城流）：
+    // 与影视同法，tabType 不给；种类 book 只对齐服务端 tab_type 103 的
+    // 归类口径，内容区由短故事组件自理（见 isUgcTab 的加载短路）。
+    '短篇': 'book',
     // The 短剧 tab's 推荐 channel. `BookstoreTabType.video_feed = 16`; the
     // bookstore strip happens to label 16 「视频」, while the seriesmall tab
     // shows the same feed under 「推荐」 (用户截图与 ap3.xml 的兜底名都如此).
@@ -414,6 +420,17 @@ class HomeNotifier extends Notifier<HomeState> {
   /// 频道（推荐），不许被网盘特判抢走，故缺省关、只首页开。
   bool isPanTab(int tabIndex) =>
       panTabEnabled && usesLocalTabs && tabIndex == panTabIndex;
+
+  /// 首页「短篇」档在本地表里的下标：以 homeCategories 里「短篇」的
+  /// 位置为准（与本地 tabs 的「短篇」位同格），不写死数字。
+  int get ugcTabIndex =>
+      homeCategories.indexWhere((c) => c.label == ugcHomeCategoryLabel);
+
+  /// 这一格是不是短篇档：只认首页实例（[ugcTabEnabled]）+ 本地表
+  /// 口径，与网盘档同法。短篇档不拉书城流：内容区直接画短故事流，
+  /// 加载路径只置空闲态（见 load 与 _loadInitial 的短路）。
+  bool isUgcTab(int tabIndex) =>
+      ugcTabEnabled && usesLocalTabs && tabIndex == ugcTabIndex;
 
   ({String name, String kind, int? tabType}) identityOf(int tabIndex) {
     if (isPanTab(tabIndex)) {
@@ -490,6 +507,10 @@ class HomeNotifier extends Notifier<HomeState> {
   /// [isPanTab] 的说明），短剧页实例保持关闭。
   final bool panTabEnabled;
 
+  /// 首页短篇档特判开关：与网盘同法，只有首页的 homeProvider 打开，
+  /// 短剧页实例保持关闭（见 [isUgcTab]）。
+  final bool ugcTabEnabled;
+
   /// 短剧区随机显示开关：只有短剧页的 dramaProvider 打开。
   ///
   /// 打开时，每批新到的卡片在落表前洗一次牌——用户每次打开短剧区
@@ -537,12 +558,15 @@ class HomeNotifier extends Notifier<HomeState> {
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.panTabEnabled = false,
+    this.ugcTabEnabled = false,
     this.shuffleOnLoad = false,
     this.resumeFeedCache = true,
     int Function()? shuffleSeedSource,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
-       _shuffleSeedSource = shuffleSeedSource, // ignore: prefer_initializing_formals
-       _adultRecommendationsLoader = adultRecommendationsLoader, // ignore: prefer_initializing_formals
+       _shuffleSeedSource =
+           shuffleSeedSource, // ignore: prefer_initializing_formals
+       _adultRecommendationsLoader =
+           adultRecommendationsLoader, // ignore: prefer_initializing_formals
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
        // 测试加载器只认 `tabType`，这里补一层适配，多余的下标参数丢弃。
@@ -652,6 +676,22 @@ class HomeNotifier extends Notifier<HomeState> {
     // 网盘档不拉书城流：内容区直接画网盘页主体，这里只置空闲态
     // （无条目、无区块、不报错、没有下一页）。
     if (isPanTab(tabIndex)) {
+      feed.loaded = true;
+      feed.hasMore = false;
+      state = state.copyWith(
+        items: const [],
+        cells: const [],
+        cellsTabIndex: tabIndex,
+        isLoading: false,
+        isLoadMore: false,
+        hasMore: false,
+        clearError: true,
+      );
+      return;
+    }
+    // 短篇档同法短路：内容区直接画短故事流（ugcStoriesProvider 自理），
+    // 这里只置空闲态，不许落到下面的书城流/搜索兜底里去搜「短篇」。
+    if (isUgcTab(tabIndex)) {
       feed.loaded = true;
       feed.hasMore = false;
       state = state.copyWith(
@@ -979,6 +1019,17 @@ class HomeNotifier extends Notifier<HomeState> {
         hasMore: false,
       );
     }
+    // 短篇档兜底（同网盘）：回空页，不搜「短篇」。
+    if (isUgcTab(tabIndex)) {
+      return const _FetchedFeed(
+        items: [],
+        nextOffset: null,
+        sessionId: null,
+        searchPage: 0,
+        recommendExhausted: true,
+        hasMore: false,
+      );
+    }
     final identity = identityOf(tabIndex);
     final name = identity.name;
     if (name == '全部') return _loadAllInitial();
@@ -1066,8 +1117,7 @@ class HomeNotifier extends Notifier<HomeState> {
       await SourceRegistry.instance.load();
       await MidnightGate.ensureLoaded();
       if (!MidnightGate.activated.value) return const [];
-      final sources =
-          adultRecommendSources(SourceRegistry.instance.custom);
+      final sources = adultRecommendSources(SourceRegistry.instance.custom);
       final novels = sources
           .where((entry) => entry.contentType == ContentType.novel)
           .take(4);
@@ -1090,19 +1140,16 @@ class HomeNotifier extends Notifier<HomeState> {
         }
       }
 
-      final both = await Future.wait([
-        Future.wait(novels.map(fetch)),
-        Future.wait(comics.map(fetch)),
-      ]).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => const <List<List<MediaItem>>>[[], []],
-      );
-      final novelItems = [
-        for (final items in both[0]) ...items,
-      ].take(6);
-      final comicItems = [
-        for (final items in both[1]) ...items,
-      ].take(6);
+      final both =
+          await Future.wait([
+            Future.wait(novels.map(fetch)),
+            Future.wait(comics.map(fetch)),
+          ]).timeout(
+            const Duration(seconds: 10),
+            onTimeout: () => const <List<List<MediaItem>>>[[], []],
+          );
+      final novelItems = [for (final items in both[0]) ...items].take(6);
+      final comicItems = [for (final items in both[1]) ...items].take(6);
       return [...novelItems, ...comicItems];
     } catch (_) {
       return const [];
@@ -1125,12 +1172,12 @@ class HomeNotifier extends Notifier<HomeState> {
   Future<_FetchedFeed> _loadAllInitial() async {
     // 成人推荐与小说推荐流并行取：门禁未开或取不到源时为空；整体 10 秒
     // 封顶——登记或门禁读取万一拖住，也不挡主链路出首屏。
-    final adultFuture = (_adultRecommendationsLoader?.call() ??
-            _adultRecommendations())
-        .timeout(
-      const Duration(seconds: 10),
-      onTimeout: () => const <MediaItem>[],
-    );
+    final adultFuture =
+        (_adultRecommendationsLoader?.call() ?? _adultRecommendations())
+            .timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => const <MediaItem>[],
+            );
     final recommendation = await _attempt(_loadInitial(1));
     final page = recommendation.value;
     if (page != null && (page.items.isNotEmpty || page.cells.isNotEmpty)) {
@@ -1633,7 +1680,11 @@ final homeProvider = NotifierProvider<HomeNotifier, HomeState>(
   // 漫剧/漫画/听书），不用服务端下发的 11 项——服务端表里没有「短剧/漫剧」，
   // 过滤不出这套组合，所以身份口径整条走本地表（同 dramaProvider 的
   // usesLocalTabs 机制）。
-  () => HomeNotifier(usesLocalTabs: true, panTabEnabled: true),
+  () => HomeNotifier(
+    usesLocalTabs: true,
+    panTabEnabled: true,
+    ugcTabEnabled: true,
+  ),
 );
 
 // Note: 底部导航的短剧目的地用第二个 HomeNotifier 实例而不是复用 homeProvider，

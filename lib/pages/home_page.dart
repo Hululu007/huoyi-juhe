@@ -46,6 +46,7 @@ import '../widgets/home/home_reading_row.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
+import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'adult_novels_page.dart';
 import 'cached_book_reader.dart';
@@ -115,9 +116,10 @@ class _HomePageState extends ConsumerState<HomePage> {
   String _dramaSiteId = DramaSitePreferences.selectedId;
 
   /// 当前短剧站点的分类：随站点变化，换站时回到该站第一个分类。
-  String _dramaCategoryId = dramaSiteById(
-    DramaSitePreferences.selectedId,
-  ).categories.first.id;
+  String _dramaCategoryId = dramaSiteById(DramaSitePreferences.selectedId)
+      .categories
+      .first
+      .id;
 
   /// 当前影视站点：只在影视分类下显示为品牌行副标题，头像点按切站。
   /// 与底部导航影视区共用同一把选择（`video_zone_site_id`），
@@ -382,8 +384,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       xp,
     );
     // 装载失败原因直接上弹窗空态（同影视口径）。
-    final loadFailureHint =
-        null;
+    final loadFailureHint = null;
     if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
@@ -407,8 +408,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           landing?.zone ??
           entries
               .where(
-                (entry) =>
-                    entry.id == (currentId ?? readingZoneMergedSiteId),
+                (entry) => entry.id == (currentId ?? readingZoneMergedSiteId),
               )
               .firstOrNull
               ?.zone ??
@@ -524,7 +524,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     await _openSiteList(landOnSiteIds: result.importedSiteIds);
   }
 
-
   /// 影视站切换：点头像弹居中弹窗，站点四列网格，点一项即切换并持久化
   /// （与影视区共用同一把选择，两边互相记得）。
   /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
@@ -543,14 +542,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     final xp = CultivationService.instance.snapshot.totalXp;
     // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
     // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
-    final entries = videoZoneSiteEntries(
-      SourceRegistry.instance.custom,
-      xp,
-    );
+    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
     // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
     // 图即可定案，不再无声全 0。
-    final loadFailureHint =
-        null;
+    final loadFailureHint = null;
     if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
@@ -571,10 +566,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       builtinEmptyHint: loadFailureHint,
       initialZone:
           landing?.zone ??
-          entries
-              .where((entry) => entry.id == _filmSiteId)
-              .firstOrNull
-              ?.zone ??
+          entries.where((entry) => entry.id == _filmSiteId).firstOrNull?.zone ??
           SiteGridZone.builtin,
       focusSiteId: landing?.id,
       enablePluginZone: true,
@@ -609,10 +601,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _fallBackFilmSiteIfHidden() async {
     final xp = CultivationService.instance.snapshot.totalXp;
     final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
-    final resolved = resolveCurrentSiteId(
-      _filmSiteId,
-      [for (final entry in entries) entry.id],
-    );
+    final resolved = resolveCurrentSiteId(_filmSiteId, [
+      for (final entry in entries) entry.id,
+    ]);
     if (resolved == _filmSiteId) return;
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -985,9 +976,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                               // 单源态画当前源的分类条，合并态画合并
                               // 分类条（点一项进混排目录页）。
                               _novelSiteId != null
-                                  ? _readingSiteCategoryStrip(
-                                      ReadingZone.novel,
-                                    )
+                                  ? _readingSiteCategoryStrip(ReadingZone.novel)
                                   : _novelCategoryStrip(),
                             if (state.tabIndex >= 0 &&
                                 state.tabIndex < homeCategories.length &&
@@ -1089,12 +1078,15 @@ class _HomePageState extends ConsumerState<HomePage> {
           onSiteTap: switch (homeAvatarSiteActionForTabLabel(label)) {
             HomeAvatarSiteAction.film => _openFilmSiteList,
             HomeAvatarSiteAction.drama => _openSiteList,
-            HomeAvatarSiteAction.novel =>
-              () => _openReadingSiteList(ReadingZone.novel),
-            HomeAvatarSiteAction.audio =>
-              () => _openReadingSiteList(ReadingZone.audio),
-            HomeAvatarSiteAction.comic =>
-              () => _openReadingSiteList(ReadingZone.comic),
+            HomeAvatarSiteAction.novel => () => _openReadingSiteList(
+              ReadingZone.novel,
+            ),
+            HomeAvatarSiteAction.audio => () => _openReadingSiteList(
+              ReadingZone.audio,
+            ),
+            HomeAvatarSiteAction.comic => () => _openReadingSiteList(
+              ReadingZone.comic,
+            ),
             HomeAvatarSiteAction.none => null,
           },
         ),
@@ -1108,9 +1100,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 长按删/藏（导入站真删、内置站隐藏），删/藏了当前站就回落到首站。
   /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
   /// 第一个命中的新站决定打开的区与滚动定位；平时不传。
-  Future<void> _openSiteList({
-    List<String> landOnSiteIds = const [],
-  }) async {
+  Future<void> _openSiteList({List<String> landOnSiteIds = const []}) async {
     // 同影视弹窗：先装载就绪＋对账，再算短剧站表。
     // 装载最多等 3 秒（2026-11-30 站点打不开）：包内站点库要解析
     // 45MB 转储再落 588 份代码，真机首启几十秒；干等会让「站源」
@@ -1186,10 +1176,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 时回落到可见表首站并持久化；还在表里就不动。
   Future<void> _fallBackDramaSiteIfHidden() async {
     final fresh = _shortDramaPickerSites();
-    final resolved = resolveCurrentSiteId(
-      _dramaSiteId,
-      [for (final site in fresh) site.id],
-    );
+    final resolved = resolveCurrentSiteId(_dramaSiteId, [
+      for (final site in fresh) site.id,
+    ]);
     if (resolved == null || resolved == _dramaSiteId) return;
     await DramaSitePreferences.save(resolved);
     if (!mounted) return;
@@ -1504,6 +1493,20 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   List<Widget> _contentSlivers(HomeState state, double gridWidth) {
+    // 短篇档（番茄 UGC 短故事，2026-12-03 接入）：不画书城流，内容区
+    // 直接渲染短故事流（与网盘档同一挂法：SliverFillRemaining 给它
+    // 剩余视口高度，组件自带滚动与下拉刷新；数据走 ugcStoriesProvider，
+    // homeProvider 对这一格只置空闲态，见 isUgcTab）。
+    if (state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == ugcHomeCategoryLabel) {
+      return const [
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: UgcStoryFeed(active: true),
+        ),
+      ];
+    }
     // 网盘档：不画书城流与其余分类的内容，内容区直接渲染网盘
     // 多媒体主体（海报墙浏览已登录网盘，对齐主聊魔蚁多媒体网盘；
     // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从主体里的
@@ -1513,10 +1516,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         state.tabIndex < homeCategories.length &&
         homeCategories[state.tabIndex].label == panHomeCategoryLabel) {
       return const [
-        SliverFillRemaining(
-          hasScrollBody: true,
-          child: CloudMultimediaBody(),
-        ),
+        SliverFillRemaining(hasScrollBody: true, child: CloudMultimediaBody()),
       ];
     }
     // 小说 / 听书 / 漫画单源态：本区选了具体源时不画书城流，改画

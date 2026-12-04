@@ -27,6 +27,7 @@ import '../models/reader_video_match.dart';
 import '../models/category_front.dart';
 import '../models/search_discovery.dart';
 import '../models/series_detail.dart';
+import '../models/ugc_story.dart';
 import 'app_log.dart';
 import 'api_response_decoder.dart';
 import 'backend_service.dart';
@@ -36,6 +37,7 @@ import 'request_gate.dart';
 
 export '../models/homepage_page.dart';
 part 'reader_video_api.dart';
+part 'ugc_story_api.dart';
 
 /// API client talking to the local Rust core.
 ///
@@ -443,10 +445,7 @@ class ApiClient {
   /// 影视区（核心新增）：自有站搜索。
   Future<Map<String, dynamic>> dramaSearch(String siteId, String query) async {
     final r = await _get(
-      _url('/api/v1/drama/search', {
-        'site_id': siteId,
-        'query': query,
-      }),
+      _url('/api/v1/drama/search', {'site_id': siteId, 'query': query}),
       timeout: dramaSearchTimeout,
     );
     return _decodeAsync(r);
@@ -454,10 +453,9 @@ class ApiClient {
 
   /// 影视区（核心新增）：自有站取流。
   Future<Map<String, dynamic>> dramaPlay(String siteId, String videoId) async {
-    final r = await _get(_url('/api/v1/drama/play', {
-      'site_id': siteId,
-      'video_id': videoId,
-    }));
+    final r = await _get(
+      _url('/api/v1/drama/play', {'site_id': siteId, 'video_id': videoId}),
+    );
     return _decodeAsync(r);
   }
 
@@ -496,11 +494,13 @@ class ApiClient {
   }
 
   /// 阅读区（核心新增）：自有站搜索。
-  Future<Map<String, dynamic>> readingSearch(String siteId, String query) async {
-    final r = await _get(_url('/api/v1/reading/search', {
-      'site_id': siteId,
-      'query': query,
-    }));
+  Future<Map<String, dynamic>> readingSearch(
+    String siteId,
+    String query,
+  ) async {
+    final r = await _get(
+      _url('/api/v1/reading/search', {'site_id': siteId, 'query': query}),
+    );
     return _decodeAsync(r);
   }
 
@@ -509,10 +509,12 @@ class ApiClient {
     String siteId,
     String episodeId,
   ) async {
-    final r = await _get(_url('/api/v1/reading/play', {
-      'site_id': siteId,
-      'episode_id': episodeId,
-    }));
+    final r = await _get(
+      _url('/api/v1/reading/play', {
+        'site_id': siteId,
+        'episode_id': episodeId,
+      }),
+    );
     return _decodeAsync(r);
   }
 

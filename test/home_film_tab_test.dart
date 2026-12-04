@@ -29,6 +29,18 @@ void main() {
           'enabled': true,
           'extra': {'builtin': true, 'contentType': 'video'},
         },
+        {
+          // 第二站：源分区定版（2026-12-01）下可切换站只有
+          // 当前一个时点头像不弹切换器（只做回落校正），要验
+          // 「点开切换器」必须至少两站（段5 收口补）。
+          'id': 'seed_testfilm2',
+          'name': '测试影视二',
+          'kind': 'pyImport',
+          'address': 'testfilm2.py',
+          'detail': '测试',
+          'enabled': true,
+          'extra': {'builtin': true, 'contentType': 'video'},
+        },
       ]),
       'video_zone_site_id': 'seed_testfilm',
     });
@@ -53,7 +65,20 @@ void main() {
 
   test('顶栏顺序：影视在短剧与漫剧之间', () {
     final labels = [for (final c in homeCategories) c.label];
-    expect(labels, ['推荐', '小说', '短剧', '影视', '漫剧', '漫画', '听书']);
+    // 断言随现行顶栏定版对齐（段5 收口）：网盘档（底自带）与
+    // 短篇档（R21，听书后、网盘前）入表后共九格，影视仍在
+    // 短剧与漫剧之间——本断言的原意不变。
+    expect(labels, [
+      '推荐',
+      '小说',
+      '短剧',
+      '影视',
+      '漫剧',
+      '漫画',
+      '听书',
+      '短篇',
+      '网盘',
+    ]);
     expect(
       labels.indexOf('影视'),
       labels.indexOf('短剧') + 1,
@@ -115,9 +140,14 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     // 点头像弹出影视站切换器（站表来自影视区统一表）。
+    // 切换器现行形态是 XP「站点库」宫格弹窗（底定版）：断言
+    // 随之对齐——弹窗本体（固定 key）＋标题「站点库」，旧断言
+    // 找的「切换站点」如今只是头像的 Tooltip 文案、不是文本
+    // 控件（段5 收口时实证，基线 3063ae5 同败、属存量过期）。
     await tester.tap(find.byKey(const Key('home_brand_avatar')));
     await tester.pumpAndSettle();
-    expect(find.text('切换站点'), findsOneWidget);
+    expect(find.byKey(const ValueKey('site-grid-dialog')), findsOneWidget);
+    expect(find.text('站点库'), findsOneWidget);
     expect(find.text('测试影视'), findsWidgets);
     expect(tester.takeException(), isNull);
   });

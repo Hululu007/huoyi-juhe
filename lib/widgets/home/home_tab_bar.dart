@@ -15,6 +15,10 @@ class HomeCategory {
 /// 不写死下标）。
 const panHomeCategoryLabel = '网盘';
 
+/// 首页「短篇」档的标签（番茄 UGC 短故事，2026-12-03 接入）：
+/// 与网盘同法按标签对位，不写死下标。
+const ugcHomeCategoryLabel = '短篇';
+
 const homeCategories = [
   HomeCategory('推荐', Icons.circle),
   HomeCategory('小说', Icons.circle),
@@ -23,6 +27,9 @@ const homeCategories = [
   HomeCategory('漫剧', Icons.circle),
   HomeCategory('漫画', Icons.circle),
   HomeCategory('听书', Icons.circle),
+  // 短篇档（番茄 UGC 短故事）：本体内容不依赖站表，恒显（与推荐/
+  // 小说/漫剧同列）；内容走独立的短故事流，不拉书城流。
+  HomeCategory(ugcHomeCategoryLabel, Icons.circle),
   // 网盘档：其余七项都用 Icons.circle 占位，这项给贴切的云盘图标
   // Icons.cloud_outlined（条带实际只画文字，图标是分类元数据）。
   HomeCategory(panHomeCategoryLabel, Icons.cloud_outlined),
