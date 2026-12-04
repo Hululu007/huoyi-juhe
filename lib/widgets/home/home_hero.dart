@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import 'home_design.dart';
+import 'home_theme_button.dart';
 import '../series_detail/moyi_detail_theme.dart';
 
 /// 首页顶栏：品牌行（头像 + 品牌大字 + 当前站名小字），右端三个 40dp 圆钮：
@@ -154,6 +155,8 @@ class HomeHero extends StatelessWidget {
                   onTap: onRefresh!,
                 ),
               ],
+              const SizedBox(width: 8),
+              const HomeThemeButton(),
               if (onCategory != null) ...[
                 const SizedBox(width: 8),
                 _roundButton(

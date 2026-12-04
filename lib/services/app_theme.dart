@@ -1,6 +1,7 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Persisted theme-mode preference key: 'theme_mode' = 'light'|'dark'|'system'.
 /// 墨水屏是第四种外观，单独存 [einkModeKey]。
@@ -41,6 +42,24 @@ const oledModeKey = 'oled_mode';
 /// Global OLED mode notifier; the settings page writes it, MaterialApp
 /// rebuilds with the pure-black palette.
 final ValueNotifier<bool> oledModeNotifier = ValueNotifier(false);
+
+/// Settings and quick actions share one appearance preference and persistence path.
+Future<void> setAppAppearance({
+  required ThemeMode mode,
+  bool eink = false,
+}) async {
+  einkModeNotifier.value = eink;
+  themeModeNotifier.value = mode;
+  // E-ink cannot display the OLED palette; retain the existing mutual exclusion.
+  if (eink) oledModeNotifier.value = false;
+  final sp = await SharedPreferences.getInstance();
+  final modeSaved = await sp.setString(themeModeKey, mode.name);
+  final einkSaved = await sp.setBool(einkModeKey, eink);
+  final oledSaved = eink ? await sp.setBool(oledModeKey, false) : true;
+  if (!modeSaved || !einkSaved || !oledSaved) {
+    throw StateError('Appearance preference was not saved');
+  }
+}
 
 /// Persisted background theme key: 'app_background' = preset id or 'custom'.
 /// 'default' means follow the theme canvas (current behavior, no override).

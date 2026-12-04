@@ -568,19 +568,8 @@ class SettingsPage extends StatelessWidget {
       _AppearanceChoice.dark => ThemeMode.dark,
       _AppearanceChoice.eink => themeModeNotifier.value,
     };
-    einkModeNotifier.value = eink;
-    themeModeNotifier.value = mode;
-    // 墨水屏恒为浅色外观，OLED 纯黑无从生效：一并关掉，否则以后切回深色
-    // 会被上一次的纯黑默默接管。
-    if (eink) oledModeNotifier.value = false;
     try {
-      final sp = await SharedPreferences.getInstance();
-      final modeSaved = await sp.setString(themeModeKey, mode.name);
-      final einkSaved = await sp.setBool(einkModeKey, eink);
-      final oledSaved = eink ? await sp.setBool(oledModeKey, false) : true;
-      if (!modeSaved || !einkSaved || !oledSaved) {
-        throw StateError('Appearance preference was not saved');
-      }
+      await setAppAppearance(mode: mode, eink: eink);
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(
