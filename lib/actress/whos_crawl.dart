@@ -732,6 +732,7 @@ class WhosCrawlSettings {
     this.actressPageLimit = 0,
     this.framePageLimit = 0,
     this.topicPageLimit = 0,
+    this.threadCount = 3,
     this.saveDir = '',
   });
 
@@ -777,6 +778,16 @@ class WhosCrawlSettings {
   final int framePageLimit;
   final int topicPageLimit;
 
+  /// 并发线程数（用户令「要设置线程爬取」，鸿蒙影视线已
+  /// 验同款）：跑批器同时取页的工人路数。默认 3；实际生
+  /// 效值走 [effectiveThreadCount] 钳制（1–10，防手滑填
+  /// 出失控并发把站点打挂或把自己限流）。只决定爬多快、
+  /// 不决定爬什么——不进断点账作用域（见 scopeId）。
+  final int threadCount;
+
+  int get effectiveThreadCount =>
+      threadCount < 1 ? 1 : (threadCount > 10 ? 10 : threadCount);
+
   /// 保存路径（空 = 默认 MYTV/db）；与导入数据库设置处同
   /// 一个值、两处同账（同一个持久化键）。
   final String saveDir;
@@ -797,6 +808,7 @@ class WhosCrawlSettings {
     int? actressPageLimit,
     int? framePageLimit,
     int? topicPageLimit,
+    int? threadCount,
     String? saveDir,
   }) {
     return WhosCrawlSettings(
@@ -817,6 +829,7 @@ class WhosCrawlSettings {
       actressPageLimit: actressPageLimit ?? this.actressPageLimit,
       framePageLimit: framePageLimit ?? this.framePageLimit,
       topicPageLimit: topicPageLimit ?? this.topicPageLimit,
+      threadCount: threadCount ?? this.threadCount,
       saveDir: saveDir ?? this.saveDir,
     );
   }
@@ -862,6 +875,7 @@ class WhosCrawlSettings {
     'actressPageLimit': actressPageLimit,
     'framePageLimit': framePageLimit,
     'topicPageLimit': topicPageLimit,
+    'threadCount': threadCount,
     'saveDir': saveDir,
   };
 
@@ -892,6 +906,7 @@ class WhosCrawlSettings {
       actressPageLimit: intOf('actressPageLimit', 0),
       framePageLimit: intOf('framePageLimit', 0),
       topicPageLimit: intOf('topicPageLimit', 0),
+      threadCount: intOf('threadCount', 3),
       saveDir: '${json['saveDir'] ?? ''}',
     );
   }

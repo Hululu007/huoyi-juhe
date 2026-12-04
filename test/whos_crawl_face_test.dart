@@ -263,4 +263,89 @@ void main() {
     // 终局账已销：状态回到 idle，下次打开不再摆旧结果。
     expect(ImportJobService.instance.state.value.phase, ImportJobPhase.idle);
   });
+
+  testWidgets('并发线程栏：whos 设置区在位、默认 3、存档值打开恢复', (tester) async {
+    // 默认存档 saveDir 为空：窗口算默认保存路径要走原生
+    // 通道 fqapp/public_folder，假时钟区里没挂 mock 会永
+    // 不回话、_loadSettings 卡住（既有用例靠存档里带
+    // saveDir 绕开了这条路）。本例补挂这个通道的 mock。
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('fqapp/public_folder'),
+          (call) async => '/storage/emulated/0',
+        );
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('并发线程'), findsOneWidget);
+    final defaultField = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller?.text == '3',
+    );
+    expect(defaultField, findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('whos-crawl-title-close')));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await WhosCrawlSettingsStore.save(
+      const WhosCrawlSettings(threadCount: 7),
+    );
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    final savedField = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller?.text == '7',
+    );
+    expect(savedField, findsOneWidget);
+  });
+
+  testWidgets('爬取中：暂停钮在位、已暂停态翻继续、摘要行带并发线程数', (tester) async {
+    ImportJobService.instance.state.value = const ImportJobState(
+      phase: ImportJobPhase.running,
+      sourceName: whosCrawlJobName,
+      progress: ImportJobProgress(
+        kind: 'videos',
+        phaseLabel: '影片库 第 1/28487 页',
+        statements: 0,
+        fraction: 0.03,
+      ),
+    );
+    whosCrawlStatus.value = const WhosCrawlRunStatus(
+      stageLabel: '影片库',
+      stageDone: 1,
+      stageTotal: 28487,
+      pagesDone: 3,
+      pagesTotal: 100,
+      fraction: 0.03,
+    );
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    // 摘要行三件齐：目标站 · 模式 · 并发线程数。
+    expect(find.textContaining('whos · 整站全量 · 并发 3 线程'), findsOneWidget);
+    // 按钮行 [暂停]＋[取消爬取]，未暂停时不显「已暂停」。
+    expect(find.byKey(const ValueKey('whos-crawl-pause')), findsOneWidget);
+    expect(find.text('暂停'), findsOneWidget);
+    expect(find.text('继续'), findsNothing);
+    expect(find.textContaining('已暂停'), findsNothing);
+    expect(find.byKey(const ValueKey('whos-crawl-cancel')), findsOneWidget);
+
+    // 状态面翻到暂停：钮变「继续」、状态行带「已暂停」。
+    whosCrawlStatus.value = const WhosCrawlRunStatus(
+      stageLabel: '影片库',
+      stageDone: 1,
+      stageTotal: 28487,
+      pagesDone: 3,
+      pagesTotal: 100,
+      fraction: 0.03,
+      paused: true,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('继续'), findsOneWidget);
+    expect(find.text('暂停'), findsNothing);
+    expect(find.textContaining('已暂停'), findsOneWidget);
+    ImportJobService.instance.dismissResult();
+  });
 }

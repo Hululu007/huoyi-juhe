@@ -19,6 +19,14 @@ import '../services/public_folder.dart';
 /// 的样子）是唯一可滚的区域，下面接着白底黑字日志框（一
 /// 行一条、自动滚到底）。
 ///
+/// 2026-12-05 欠账补齐（段5 R19 回贴的是较早形态）：设置
+/// 区补「并发线程」栏（whos 专用引擎，1–10、默认 3，随设
+/// 置存档；服务 start 以设置值为准），按钮行补 [暂停/继
+/// 续]（Completer 闸、手头页处理完停住，取消经任务机的
+/// cancelListener 先放行闸防挂死），摘要行同步带并发线
+/// 程数、状态行暂停时显「已暂停」——成法照鸿蒙影视线已
+/// 验版。
+///
 /// 2026-12-05 两报修复（用户在鸿蒙影视同款窗口实报，与鸿
 /// 蒙影视线自修同口径对齐）：旧形态把表单→进度→日志排进
 /// 一整块纵向滚动区，手机高度只装得下表单上半截、日志被
@@ -191,6 +199,7 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
   final _actressPageLimitController = TextEditingController();
   final _frameLimitController = TextEditingController();
   final _topicLimitController = TextEditingController();
+  final _threadsController = TextEditingController();
   final _logScrollController = ScrollController();
 
   // 剩余时间估算：采样（时刻, 分数），速率够稳才显示。
@@ -216,6 +225,7 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
       _actressPageLimitController,
       _frameLimitController,
       _topicLimitController,
+      _threadsController,
       _logScrollController,
     ]) {
       c.dispose();
@@ -258,6 +268,7 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
       _topicLimitController.text = settings.topicPageLimit == 0
           ? ''
           : '${settings.topicPageLimit}';
+      _threadsController.text = '${settings.threadCount}';
     });
     _refreshSiteCats();
   }
@@ -389,6 +400,10 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
       actressPageLimit: _intOf(_actressPageLimitController, fallback: 0),
       framePageLimit: _intOf(_frameLimitController, fallback: 0),
       topicPageLimit: _intOf(_topicLimitController, fallback: 0),
+      // 并发线程：填不出数回默认 3，填了也钳在 1–10（与设
+      // 置层 effectiveThreadCount 同口径，窗口先钳一手、存
+      // 档里就是生效值）。
+      threadCount: _intOf(_threadsController, fallback: 3).clamp(1, 10),
     );
   }
 
@@ -478,6 +493,9 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
       return;
     }
     setState(() {
+      // 本轮实际启动的设置同步回窗口状态：爬取中摘要行念
+      // 的是这一轮的值（站点/模式/女优名/并发线程数）。
+      _settings = settings;
       _formError = null;
       _effectiveDir = dir;
       _etaSamples.clear();
@@ -612,15 +630,21 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
     WhosCrawlMode.actress => '按女优爬',
   };
 
-  /// 爬取中表单收起成一行：目标站 · 模式（按女优带女优
-  /// 名）。表单本体只是不再绘制——输入值在各控制器里、勾
-  /// 选在 _settings 里，停下切回设置形态时原样恢复。
+  /// 爬取中表单收起成一行：目标站 · 模式 · 并发线程数
+  /// （按女优带女优名）。表单本体只是不再绘制——输入值在
+  /// 各控制器里、勾选在 _settings 里，停下切回设置形态时
+  /// 原样恢复。
   Widget _runSummaryLine() {
     final actress =
         _settings.mode == WhosCrawlMode.actress &&
             _settings.actressName.trim().isNotEmpty
         ? ' · ${_settings.actressName.trim()}'
         : '';
+    // 苹果CMS 跑批器本批未接并发设置，它的摘要行不带线
+    // 程数（不许摆一个不生效的值）。
+    final threads = _isMaccms
+        ? ''
+        : ' · 并发 ${_settings.effectiveThreadCount} 线程';
     return Row(
       key: const ValueKey('whos-crawl-run-summary'),
       children: [
@@ -628,7 +652,7 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            '${_site.name} · $_modeText$actress（设置已收起，停下后恢复）',
+            '${_site.name} · $_modeText$actress$threads（设置已收起，停下后恢复）',
             style: const TextStyle(fontSize: 12.5, color: Color(0xFF333333)),
             overflow: TextOverflow.ellipsis,
           ),
@@ -734,6 +758,23 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
         if (_settings.mode == WhosCrawlMode.actress) _actressPicker(),
         const SizedBox(height: 6),
         _pageFields(),
+        // 并发线程是 whos 专用引擎的设置（苹果CMS 跑批器
+        // 本批未接，同「按女优」口径：选了影视站不出现）。
+        if (!_isMaccms) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              _numberField('并发线程', _threadsController, hint: '3'),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '（1–10，同时取页的路数）',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF555555)),
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: 6),
         _saveDirRow(),
         if (_formError != null) ...[
@@ -1142,7 +1183,8 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
             if (running) const _XpCopyAnimation(),
             Text(
               running
-                  ? '${status.stageLabel}：第 ${status.stageDone}/${status.stageTotal} 页'
+                  ? '${status.paused ? '已暂停 · ' : ''}'
+                        '${status.stageLabel}：第 ${status.stageDone}/${status.stageTotal} 页'
                         ' · 全程已爬 ${status.pagesDone}/${status.pagesTotal} 页（$percent%）'
                         '${status.failedPages > 0 ? ' · ${status.failedPages} 页没取到' : ''}'
                   : (jobState.phase == ImportJobPhase.succeeded
@@ -1215,27 +1257,50 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
   }
 
   // ---------- 按钮行 ----------
-  // 只留开始/取消：最小化与关闭只走标题栏 — / ✕（文字钮
-  // 与标题栏重复，2026-12-05 用户报后删除；两边调的是同
-  // 一个动作方法 _minimizeWindow / _closeWindow）。
+  // 未爬只留开始；爬取中是 [暂停/继续]＋[取消爬取]：暂停
+  // 走 WhosCrawlPauseControl 的 Completer 闸（手头页处理
+  // 完停住、不取新页），取消走任务机（服务置完取消标志
+  // 会先放行暂停闸，防停在闸口挂死）。最小化与关闭只走
+  // 标题栏 — / ✕（文字钮与标题栏重复，2026-12-05 用户报
+  // 后删除；两边调的是同一个动作方法 _minimizeWindow /
+  // _closeWindow）。
 
   Widget _buttonRow(bool running) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        if (!running)
+    if (!running) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
           ElevatedButton(
             key: const ValueKey('whos-crawl-start'),
             onPressed: _loaded ? _start : null,
             child: const Text('开始爬取'),
           ),
-        if (running)
-          ElevatedButton(
-            key: const ValueKey('whos-crawl-cancel'),
-            onPressed: () => ImportJobService.instance.cancel(),
-            child: const Text('取消爬取'),
-          ),
-      ],
+        ],
+      );
+    }
+    return ValueListenableBuilder<WhosCrawlRunStatus>(
+      valueListenable: whosCrawlStatus,
+      builder: (context, status, _) {
+        final paused = status.paused;
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            OutlinedButton(
+              key: const ValueKey('whos-crawl-pause'),
+              onPressed: () => paused
+                  ? WhosCrawlPauseControl.resume()
+                  : WhosCrawlPauseControl.pause(),
+              child: Text(paused ? '继续' : '暂停'),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              key: const ValueKey('whos-crawl-cancel'),
+              onPressed: () => ImportJobService.instance.cancel(),
+              child: const Text('取消爬取'),
+            ),
+          ],
+        );
+      },
     );
   }
 }
