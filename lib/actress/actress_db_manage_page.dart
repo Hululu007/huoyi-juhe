@@ -6,11 +6,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../services/apk_plugin_repo.dart';
 import '../services/import_debug_log.dart';
 import '../services/import_failure_record.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
 import 'actress_db_import.dart';
+import 'actress_db_market.dart';
 import 'actress_db_source.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
@@ -70,6 +72,8 @@ class ActressDbManagePage extends StatefulWidget {
     this.mountFilePicker,
     this.allFilesAccessChecker,
     this.allFilesAccessRequester,
+    this.dbOnlineEntryLoader,
+    this.dbOnlineImportStarter,
   });
 
   /// 来源层（测试注入假件；默认单例）。
@@ -114,6 +118,16 @@ class ActressDbManagePage extends StatefulWidget {
   /// [ActressMytvBind.requestPermission] 跳系统设置页，回
   /// true = 设置页打开了）。
   final Future<bool> Function()? allFilesAccessRequester;
+
+  /// 在线数据库条目装载（测试注入；默认拉插件仓库索引找
+  /// 数据库包条目，见 [ActressDbMarketImport.loadOnlineEntry]）。
+  final Future<ApkRepoEntry?> Function()? dbOnlineEntryLoader;
+
+  /// 在线导入发起（测试注入；默认走市场一键路同一台任务
+  /// 机 [ActressDbMarketImport.start]）。回 true = 任务机已
+  /// 接下任务（互斥判定是同步前缀，调用返回时状态已落
+  /// 位）；回 false = 已有导入在跑、没接。
+  final bool Function(ApkRepoEntry entry)? dbOnlineImportStarter;
 
   @override
   State<ActressDbManagePage> createState() => _ActressDbManagePageState();
@@ -167,6 +181,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
   /// 独立区块与逐库删除（2026-11-28 令：磁力绑定数据库）。
   var _magnetLibraries = const <MagnetLibraryRecord>[];
 
+  // ── 在线数据库（2026-12-04 在线导入批）：插件仓库里的
+  // 官方数据库包条目（版本/大小/下载地址/登记哈希），进
+  // 页装载一次；点「在线导入」与市场点装走同一台后台任
+  // 务机，进度与结果都在本页导入区实时可见（同一订阅）。
+  ApkRepoEntry? _onlineEntry;
+  var _onlineLoading = true;
+  var _onlineFailed = false;
+
   // ── 后台导入（2026-11-28 批）：任务本体在 [ImportJobService]
   // 单例里，页面只是订阅者＋发起者。dispose 只退订，绝不取消
   // 任务；进度/结果都从服务状态读，回到页面即见实时状态。
@@ -192,6 +214,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     // 启动识别：上次导入被中断（标记残留）时给中文提示。
     _jobService.ensureStartupChecked();
     _refresh();
+    unawaited(_loadOnlineEntry());
   }
 
   @override
@@ -684,6 +707,83 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     );
   }
 
+  /// 装载在线数据库条目：拉仓库索引找数据库包。失败/仓库
+  /// 里没这一条只置失败态给中文提示，本地导入照常可用。
+  Future<void> _loadOnlineEntry() async {
+    setState(() {
+      _onlineLoading = true;
+      _onlineFailed = false;
+    });
+    try {
+      final entry = await (widget.dbOnlineEntryLoader ??
+              ActressDbMarketImport.loadOnlineEntry)
+          .call();
+      if (!mounted) return;
+      setState(() {
+        _onlineEntry = entry;
+        _onlineLoading = false;
+        _onlineFailed = entry == null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _onlineLoading = false;
+        _onlineFailed = true;
+      });
+    }
+  }
+
+  /// 在线导入：与市场点装同一台后台导入引擎（下载→验包
+  /// →抽库→统一导入分发→回读验收，全在 [ImportJobService]
+  /// 里跑），本页只发起＋订阅状态——切页、退后台都不中断，
+  /// 导完演员库直接用新库。已有导入在跑时不重复发起，给
+  /// 中文互斥提示。
+  void _startOnlineDbImport() {
+    final entry = _onlineEntry;
+    if (entry == null) return;
+    if (_job.running) {
+      setState(() {
+        _localUnifiedError =
+            '已经有导入在进行了，等它导完再导入（进度就在上面，现有数据库不受影响）';
+      });
+      return;
+    }
+    setState(() {
+      _localUnifiedError = null;
+      _localMessage = null;
+      _localError = null;
+    });
+    final starter = widget.dbOnlineImportStarter;
+    final bool started;
+    if (starter != null) {
+      started = starter(entry);
+    } else {
+      // 与管理页本地导入同一个分发器装配（同源/同服务/同
+      // 重读通知），只是字节来源换成仓库下载。
+      unawaited(
+        ActressDbMarketImport.start(
+          entry: entry,
+          jobService: _jobService,
+          dispatch: UnifiedImportDispatch(
+            source: _source,
+            importService: _importService,
+            onLibraryChanged: _notifyLibraryChanged,
+            runSniffInIsolate: true,
+          ),
+        ),
+      );
+      // 任务机的互斥判定是同步前缀：发起调用返回时状态已
+      // 落位，接没接直接看状态，不等任务终局。
+      started = _job.running;
+    }
+    if (!started && mounted) {
+      setState(() {
+        _localUnifiedError =
+            '已经有导入在进行了，等它导完再导入（进度就在上面，现有数据库不受影响）';
+      });
+    }
+  }
+
   /// 发起统一导入：认库＋分发整体在 [UnifiedImportDispatch]
   /// 里、由 [ImportJobService] 驱动（与页面解绑）。页面只把
   /// 本页注入的服务依赖交给分发器，进度与结果订阅服务状态。
@@ -990,9 +1090,12 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
             '一次导入，演员库、磁力一起生效'
             '（会先做结构校验，导入失败时现有库原样不动）。'
             '站点已经内置在软件里，不用单独导入。'
-            '文件不在 MYTV/db 里的小文件，在选文件页里点「选择其他文件」。',
+            '文件不在 MYTV/db 里的小文件，在选文件页里点「选择其他文件」。'
+            '也可以点「在线导入」直接从插件仓库下载官方数据库：'
+            '后台下载、后台导入，导完自动回读验收，不用先下文件。',
             style: TextStyle(color: Neon.textDim, fontSize: 12),
           ),
+          _onlineDbBlock(),
           if (_unifiedMessage != null) ...[
             const SizedBox(height: 8),
             Text(
@@ -1106,15 +1209,94 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
                   child: const Text('关闭提示'),
                 ),
               ),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 4,
+              children: [
+                TextButton.icon(
+                  key: const ValueKey('db-online-import-button'),
+                  onPressed: _onlineEntry == null
+                      ? null
+                      : _startOnlineDbImport,
+                  icon: const Icon(Icons.cloud_download_rounded, size: 18),
+                  label: const Text('在线导入'),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('dual-import-button'),
+                  onPressed: _startUnifiedImport,
+                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                  label: const Text('本地导入'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 在线数据库行（2026-12-04 在线导入批）：仓库里官方数
+  /// 据库包的版本与大小，进页装载；装载失败只禁在线这一
+  /// 路、给中文原因，本地导入照常。当前已导入版本与仓库
+  /// 一致时明示不用重复导入。
+  Widget _onlineDbBlock() {
+    final entry = _onlineEntry;
+    final importedVersion = _status?.activation?.libraryVersion ?? '';
+    return Container(
+      key: const ValueKey('db-online-section'),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Neon.surfaceHigh,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '在线数据库（插件仓库）',
+            style: TextStyle(
+              color: Neon.text,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          if (_onlineLoading)
+            const Text(
+              '正在读取仓库里的数据库…',
+              style: TextStyle(color: Neon.textDim, fontSize: 12),
+            )
+          else if (_onlineFailed || entry == null) ...[
+            const Text(
+              '仓库暂时连不上，在线导入不可用（本地导入照常可用）。',
+              style: TextStyle(color: Neon.textDim, fontSize: 12),
+            ),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                key: const ValueKey('dual-import-button'),
-                onPressed: _startUnifiedImport,
-                icon: const Icon(Icons.folder_open_rounded, size: 18),
-                label: const Text('从 MYTV/db 导入'),
+              child: TextButton(
+                key: const ValueKey('db-online-retry'),
+                onPressed: () => unawaited(_loadOnlineEntry()),
+                child: const Text('重试'),
               ),
             ),
+          ] else ...[
+            Text(
+              // 显示仓库包的版号值与大小；本页有「不出现
+              // 『版本』字样」的存量口径（2026-11-28 去版本
+              // 化，预览测试钉死），故只给值不给那两个字。
+              '官方数据库包 ${entry.version} · 大小 ${_formatSize(entry.size)}',
+              key: const ValueKey('db-online-entry-info'),
+              style: const TextStyle(color: Neon.textDim, fontSize: 12),
+            ),
+            if (entry.version.isNotEmpty &&
+                importedVersion == entry.version) ...[
+              const SizedBox(height: 2),
+              const Text(
+                '当前导入的就是这一版，不用重复导入。',
+                style: TextStyle(color: Neon.cyan, fontSize: 12),
+              ),
+            ],
           ],
         ],
       ),

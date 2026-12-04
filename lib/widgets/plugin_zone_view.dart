@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
@@ -16,6 +18,7 @@ import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
 import '../services/ds_app_installer.dart';
 import '../services/ds_resource_packs.dart';
+import '../services/plugin_market_store.dart';
 import 'apk_install_wizard.dart';
 import 'db_market_import_face.dart';
 import 'series_detail/moyi_detail_theme.dart';
@@ -911,6 +914,22 @@ class ApkPluginRepoSection extends StatefulWidget {
 
 class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   ApkPluginRepo get _repo => widget.repo ?? ApkPluginRepo();
+
+  /// 统一市场 store（2026-12-04 重写）：索引缓存与安装分发
+  /// 走它，注入缝与本区段原有口径一致（测试注入假 repo/假
+  /// 安装桥时 store 用同一批注入件，不另起第二套）。
+  PluginMarketStore get _store => PluginMarketStore(
+    repo: _repo,
+    dsInstaller: widget.dsInstaller,
+    resourceStore: widget.resourceStore,
+  );
+
+  /// 市场呈现态（模板 PluginMarketSection 同款）：分类、搜索
+  /// 词、分页游标。
+  String _category = '全部插件';
+  String _keyword = '';
+  int _pageSize = 24;
+  static const int _pageStep = 24;
   ApkPluginStations get _stations => ApkPluginStations.instance;
   DsResourcePackStore get _resourceStore =>
       widget.resourceStore ?? DsResourcePackStore.instance;
@@ -980,9 +999,11 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool refresh = false}) async {
     try {
-      var index = await _repo.fetchIndex();
+      // 索引走统一市场 store（缓存优先、失败回退缓存，模板
+      // 同款）；静默对账仍走 repo（口径不变，见下）。
+      var index = await _store.loadIndex(refresh: refresh);
       // 静默对账：已装包有更高版本就装上新版，装完重拉一次索引
       // 与账目（失败留旧索引，不拦列表）。不弹窗；用户正停在本面
       // 时只在区段里显一行当前阶段文案。
@@ -1001,7 +1022,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
       if (updated.isNotEmpty) {
         widget.onChanged();
         try {
-          index = await _repo.fetchIndex();
+          index = await _store.loadIndex(refresh: true);
         } catch (_) {}
       }
       final accounts = await _stations.listInstalled();
@@ -1044,19 +1065,57 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     return null;
   }
 
-  /// 数据库条目点装：不走向导——发起后台下载导入任务（已
-  /// 在跑时不重复发起）并打开进度窗；窗可最小化、任务与窗
-  /// 解耦，导完卡面经任务状态订阅自动刷新成「已导入」。
+  /// 数据库条目点装：不走向导、不落通用安装路——直接调
+  /// 起同一台后台导入引擎（与演员库数据库管理页共用
+  /// [ImportJobService]：下载→验包→抽库→统一导入分发→
+  /// 回读验收）。点完只报「已转后台导入」，进度在数据库
+  /// 管理页实时可见（进度窗经提示条的「看进度」打开），
+  /// 导完演员库直接用新库、免重启免再点。已有导入在跑时
+  /// 不重复发起，给中文互斥提示。
   Future<void> _installDbEntry(ApkRepoEntry entry) async {
-    if (!ImportJobService.instance.isRunning) {
-      unawaited(ActressDbMarketImport.start(entry: entry));
+    if (ImportJobService.instance.isRunning) {
+      _showDbImportSnack('数据库正在导入中，等它导完再装（进度在演员库「数据库管理」页看）');
+      return;
     }
+    unawaited(ActressDbMarketImport.start(entry: entry));
     if (!mounted) return;
-    await showDbMarketImportWindow(context);
-    if (!mounted) return;
+    // 任务机的互斥判定是同步前缀：发起调用返回时状态已
+    // 落位，接没接直接看状态，不等任务终局。
+    if (ImportJobService.instance.isRunning) {
+      _showDbImportSnack(
+        '已转后台导入：在演员库「数据库管理」页能看实时进度，导完直接能用，不用重启',
+      );
+    } else {
+      _showDbImportSnack('数据库正在导入中，等它导完再装（进度在演员库「数据库管理」页看）');
+    }
     await _load();
   }
 
+  /// 数据库导入提示条：带「看进度」动作打开导入进度窗
+  /// （窗与任务解耦，关窗导入照跑）。
+  void _showDbImportSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 5),
+        action: SnackBarAction(
+          label: '看进度',
+          onPressed: () {
+            if (mounted) unawaited(showDbMarketImportWindow(context));
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 统一条目点装（2026-12-04 市场按鸿蒙番茄原装写法重写）：
+  /// 分发走 PluginMarketStore（把关先拒 → 下载 → 校验 → 按
+  /// 形态落消费端），进度走 XP 风格进度窗（分段绿条，模板
+  /// 同款）。数据库条目仍走它自己的导入任务＋进度窗（见
+  /// _installDbEntry），核心仍走带重启确认的点装链，DS 独立
+  /// 应用/资源包仍走各自现行链——本方法只接站点包与索引
+  /// 数据包这一路。
   Future<void> _installEntry(ApkRepoEntry entry) async {
     if (entry.pluginId == ActressDbPackage.packageId) {
       await _installDbEntry(entry);
@@ -1064,31 +1123,73 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     }
     if (_busy.contains(entry.pluginId)) return;
     setState(() => _busy.add(entry.pluginId));
-    // 仓库点装：先下载到临时文件（验哈希），再走统一安装向导
-    // （向导内部仍是 installFromFile 同一条链）。
-    File tempFile;
-    try {
-      tempFile = await _repo.downloadToTempFile(entry);
-    } catch (error) {
-      debugPrint('仓库站点插件包下载失败（${entry.pluginId}）：$error');
-      if (!mounted) return;
-      setState(() => _busy.remove(entry.pluginId));
-      _showSnack(
-        context,
-        error is FormatException ? error.message : '下载失败，请稍后重试',
-      );
-      return;
-    }
+    final marketEntry = MarketEntry(
+      key: 'pkg:${entry.pluginId}',
+      name: entry.name,
+      version: entry.version,
+      categoryLabel: entry.category.isNotEmpty ? entry.category : '站点包',
+      route: MarketEntryRoute.stationPackage,
+      usable: true,
+      size: entry.size,
+      stations: entry.stations,
+      repoEntry: entry,
+    );
+    final outcome = await _runMarketInstallWithProgress(
+      marketEntry,
+      title: '正在安装 ${entry.name}',
+    );
     if (!mounted) return;
     setState(() => _busy.remove(entry.pluginId));
-    final results = await showApkInstallWizard(context, [tempFile]);
-    final tempDir = tempFile.parent;
-    if (await tempDir.exists()) await tempDir.delete(recursive: true);
-    if (!mounted) return;
-    if (results.isNotEmpty && results.first.ok) {
+    if (outcome.ok) {
       widget.onChanged();
       await _load();
     }
+    if (!mounted) return;
+    _showSnack(context, outcome.message);
+  }
+
+  /// XP 进度窗里跑一次 store 安装（模板 PluginMarketSection
+  /// 的 _install 同形态）：窗只画进度，业务在 store；完成让
+  /// 进度走完再收窗，免得一闪而过看不清。
+  Future<MarketInstallOutcome> _runMarketInstallWithProgress(
+    MarketEntry entry, {
+    required String title,
+  }) async {
+    final progress = ValueNotifier<double>(0);
+    final label = ValueNotifier<String>('准备安装…');
+    var dialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _MarketXpProgressDialog(
+          title: title,
+          progress: progress,
+          label: label,
+        ),
+      ).then((_) => dialogOpen = false),
+    );
+    MarketInstallOutcome outcome;
+    try {
+      outcome = await _store.install(
+        entry,
+        onProgress: (value, text) {
+          progress.value = value;
+          label.value = text;
+        },
+      );
+    } catch (error) {
+      outcome = MarketInstallOutcome(ok: false, message: '装不上：$error');
+    }
+    progress.value = 1;
+    label.value = outcome.ok ? '安装完成' : outcome.message;
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    if (dialogOpen && mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    progress.dispose();
+    label.dispose();
+    return outcome;
   }
 
   /// DS 独立应用点装：下载 → md5 校验 → 调系统安装器，全程
@@ -1208,226 +1309,6 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     _showSnack(context, '已卸载「${account.name}」');
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final index = _index;
-    final visible = index == null
-        ? const <ApkRepoEntry>[]
-        : visibleApkRepoEntries(
-            index.entries,
-            uninstalledVersions: _uninstalled,
-          );
-    final dsVisible = index == null
-        ? const <DsMarketEntry>[]
-        : visibleDsMarketEntries(index.dsEntries);
-    final siteEntries = [
-      for (final entry in visible)
-        if (entry.pluginId != ActressDbPackage.packageId) entry,
-    ];
-    final dbEntries = [
-      for (final entry in visible)
-        if (entry.pluginId == ActressDbPackage.packageId) entry,
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                '站点插件仓库',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-            IconButton(
-              key: const ValueKey('apk-repo-refresh'),
-              icon: const Icon(Icons.refresh, color: moyiMutedOnDark, size: 20),
-              tooltip: '重新加载仓库',
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              padding: EdgeInsets.zero,
-              onPressed: _loading ? null : () => unawaited(_load()),
-            ),
-          ],
-        ),
-        if (_loading && index == null)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              '正在加载仓库…',
-              style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
-            ),
-          ),
-        if (_autoPhaseText != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text(
-              _autoPhaseText!,
-              key: const ValueKey('apk-repo-auto-phase'),
-              style: const TextStyle(fontSize: 12, color: moyiMutedOnDark),
-            ),
-          ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              _error!,
-              style: const TextStyle(fontSize: 13, color: Colors.redAccent),
-            ),
-          ),
-        if (index != null &&
-            visible.isEmpty &&
-            dsVisible.isEmpty &&
-            visibleCoreRepoEntries(index.cores).isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              '仓库里暂时没有可装的站点包',
-              style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
-            ),
-          ),
-        if (visible.isNotEmpty) ...[
-          // 类目分开：站点包归站点包，数据库包单独成组、单独
-          // 一条下载导入路（见 _installDbEntry）。
-          if (siteEntries.isNotEmpty) _repoEntryGrid(siteEntries),
-          if (dbEntries.isNotEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.only(top: 16, bottom: 0),
-              child: Text(
-                '数据库',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-            _repoEntryGrid(dbEntries),
-          ],
-        ],
-        if (dsVisible.isNotEmpty) ...[
-          const Padding(
-            padding: EdgeInsets.only(top: 16, bottom: 2),
-            child: Text(
-              'DS 应用',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-          ),
-          const Text(
-            '绿点是凡人能用的（独立应用点装后跳系统安装器），红点不能用、点开看原因。',
-            style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
-          ),
-          _dsAppGrid(dsVisible),
-        ],
-        ..._coreEntriesBlock(index),
-      ],
-    );
-  }
-
-  /// 核心条目区（索引 cores 段）：与站点包同面露出，但核心不是站点
-  /// 包——整行卡：名＋状态一行，点卡走核心点装链。没有与本机平台
-  /// 匹配的条目时整区不出现（旧壳无此段代码，天然不可见）。
-  List<Widget> _coreEntriesBlock(ApkRepoIndex? index) {
-    if (index == null) return const [];
-    final cores = visibleCoreRepoEntries(index.cores);
-    if (cores.isEmpty) return const [];
-    return [
-      const Padding(
-        padding: EdgeInsets.only(top: 16, bottom: 4),
-        child: Text(
-          '核心库',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: Colors.white,
-          ),
-        ),
-      ),
-      const Padding(
-        padding: EdgeInsets.only(bottom: 4),
-        child: Text(
-          '导入核心替换内置核心，校验通过后重启生效；与当前 App 接口不兼容的核心会被拒绝。',
-          style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
-        ),
-      ),
-      for (final entry in cores) _coreEntryRow(entry),
-    ];
-  }
-
-  Widget _coreEntryRow(CoreRepoEntry entry) {
-    final busy = _coreBusy.contains(entry.id);
-    final String status;
-    if (busy) {
-      status = '安装中…';
-    } else if (_coreState.pendingRestart &&
-        _coreState.source == CoreLibrarySource.imported) {
-      status = '已导入 · 待重启生效';
-    } else if (_coreState.activeSource == CoreLibrarySource.imported) {
-      status = '导入核心生效中';
-    } else {
-      final size = _formatApkPluginSize(entry.size);
-      status = size.isEmpty ? 'v${entry.version}' : 'v${entry.version} · $size';
-    }
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: InkWell(
-        key: ValueKey('core-repo-row-${entry.id}'),
-        borderRadius: BorderRadius.circular(12),
-        onTap: busy ? null : () => unawaited(_installCoreEntry(entry)),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: moyiDarkCardBorder),
-            color: moyiDarkCardFill,
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              const Icon(Icons.memory, color: Colors.white, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      entry.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, color: Colors.white),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      status,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: moyiMutedOnDark,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (busy)
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   /// 核心点装：下载 → 前置校验（FRB 哈希、sha256）→ 现行导入链 →
   /// 生效方式二选一（与设置页「核心库」同口径）。核心不走站点包的
   /// 安装向导，也不进静默自动对账。
@@ -1488,295 +1369,1188 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     }
   }
 
-  /// 仓库条目三排网格（用户 2026-12-01 18:07 截图点名改网格）：
-  /// 一行三卡（宽屏 4 列，与本页已装网格同口径），卡面照三排
-  /// 定版——上图（包图标）下名、状态收成卡内小字一行。区段本体
-  /// 在「我的」页的滚动列里，网格 shrinkWrap 不自滚。
-  Widget _repoEntryGrid(List<ApkRepoEntry> entries) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          final columns = width >= 500 ? 4 : 3;
-          const spacing = 8.0;
-          final tileWidth = (width - spacing * (columns - 1)) / columns;
-          // 卡高 = 图带（16:9）＋ 名（两行）＋ 状态一行 ＋ 内边距。
-          final extent = tileWidth * 9 / 16 + 70;
-          return GridView.builder(
-            key: const ValueKey('apk-repo-grid'),
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: spacing,
-              mainAxisExtent: extent,
+  /// 已装判定（统一口径）：站点包看装载器账、数据库看导入
+  /// 库激活记录、DS 资源包看资源店账、DS 应用看本会话调起
+  /// 记录、核心看核心槽状态。
+  bool _isEntryInstalled(MarketEntry entry) {
+    switch (entry.route) {
+      case MarketEntryRoute.dbPackage:
+        return entry.version.isNotEmpty &&
+            _dbLibraryVersion == entry.version;
+      case MarketEntryRoute.dsPack:
+        return _dsPackRecords.containsKey(entry.dsEntry!.id);
+      case MarketEntryRoute.dsApp:
+        return _dsLaunched.contains(entry.dsEntry!.id);
+      case MarketEntryRoute.core:
+        return _coreState.activeSource == CoreLibrarySource.imported ||
+            (_coreState.pendingRestart &&
+                _coreState.source == CoreLibrarySource.imported);
+      case MarketEntryRoute.stationPackage:
+        final account = _accountOf(entry.repoEntry!.pluginId);
+        return account != null &&
+            IdjPluginManifest.compareVersions(
+                  account.version,
+                  entry.version,
+                ) >=
+                0;
+      case MarketEntryRoute.blocked:
+        return false;
+    }
+  }
+
+  bool _isEntryBusy(MarketEntry entry) {
+    if (entry.isDb && ImportJobService.instance.isRunning) return true;
+    return switch (entry.route) {
+      MarketEntryRoute.stationPackage => _busy.contains(
+        entry.repoEntry!.pluginId,
+      ),
+      MarketEntryRoute.dsApp => _dsBusy.contains(entry.dsEntry!.id),
+      MarketEntryRoute.dsPack => _dsPackBusy.contains(entry.dsEntry!.id),
+      MarketEntryRoute.core => _coreBusy.contains(entry.coreEntry!.id),
+      _ => false,
+    };
+  }
+
+  int get _installedCount {
+    var count = _accounts.length + _dsPackRecords.length;
+    final index = _index;
+    if (index != null) {
+      final dbEntry = index.byPluginId(ActressDbPackage.packageId);
+      if (dbEntry != null &&
+          dbEntry.version.isNotEmpty &&
+          _dbLibraryVersion == dbEntry.version) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  List<MarketEntry> get _allMarketEntries {
+    final index = _index;
+    if (index == null) return const [];
+    final hiddenFiltered = visibleApkRepoEntries(
+      index.entries,
+      uninstalledVersions: _uninstalled,
+    );
+    final visibleIds = {for (final e in hiddenFiltered) e.pluginId};
+    final filteredIndex = ApkRepoIndex(
+      name: index.name,
+      entries: [
+        for (final e in index.entries)
+          if (visibleIds.contains(e.pluginId)) e,
+      ],
+      dsEntries: index.dsEntries,
+      cores: index.cores,
+    );
+    return buildMarketEntries(filteredIndex, coreSkips: _store.coreSkips);
+  }
+
+  List<MarketEntry> get _visibleMarketEntries {
+    final keyword = _keyword.trim().toLowerCase();
+    return _allMarketEntries.where((entry) {
+      if (_category != '全部插件' && entry.categoryLabel != _category) {
+        return false;
+      }
+      if (keyword.isEmpty) return true;
+      return entry.name.toLowerCase().contains(keyword) ||
+          entry.key.toLowerCase().contains(keyword);
+    }).toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final index = _index;
+    final all = _allMarketEntries;
+    final visible = _visibleMarketEntries;
+    final categories = marketCategoriesOf(all);
+    if (_category != '全部插件' && !categories.contains(_category)) {
+      _category = '全部插件';
+    }
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.045),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _marketHeader(),
+          if (_keyword.isNotEmpty) _keywordRow(),
+          if (_autoPhaseText != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
+              child: Text(
+                _autoPhaseText!,
+                key: const ValueKey('apk-repo-auto-phase'),
+                style: const TextStyle(fontSize: 12, color: moyiMutedOnDark),
+              ),
             ),
-            itemCount: entries.length,
-            itemBuilder: (context, index) => _repoEntryCard(entries[index]),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _error!,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Colors.redAccent,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('plugin-market-retry'),
+                    onPressed: () => unawaited(_load(refresh: true)),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            ),
+          if (_loading && index == null)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 26),
+              child: Center(
+                child: SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            )
+          else ...[
+            _categoryBar(categories),
+            if (visible.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 22),
+                child: Center(
+                  child: Text(
+                    '这个分类下没有插件',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ),
+              )
+            else
+              _marketGrid(visible),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _marketHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 6, 2),
+      child: Row(
+        children: [
+          const Icon(Icons.extension_outlined, size: 18, color: Colors.white70),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Row(
+              children: [
+                const Flexible(
+                  child: Text(
+                    '插件市场',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '已装 $_installedCount',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: Colors.white38),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('plugin-market-search'),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            padding: EdgeInsets.zero,
+            tooltip: '搜插件',
+            onPressed: () => unawaited(_openSearch()),
+            icon: const Icon(Icons.search, size: 18, color: Colors.white70),
+          ),
+          IconButton(
+            key: const ValueKey('plugin-market-install-all'),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            padding: EdgeInsets.zero,
+            tooltip: '全部安装',
+            onPressed: _loading ? null : () => unawaited(_installAll()),
+            icon: const Icon(
+              Icons.download_done,
+              size: 18,
+              color: Colors.white70,
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('apk-repo-refresh'),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            padding: EdgeInsets.zero,
+            tooltip: '刷新市场',
+            onPressed: _loading ? null : () => unawaited(_load(refresh: true)),
+            icon: const Icon(Icons.refresh, size: 18, color: Colors.white70),
+          ),
+          IconButton(
+            key: const ValueKey('plugin-market-add'),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            padding: EdgeInsets.zero,
+            tooltip: '从链接装插件',
+            onPressed: () => unawaited(_installFromLink()),
+            icon: const Icon(Icons.add, size: 20, color: Colors.white70),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _keywordRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '搜：$_keyword',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, color: Colors.white54),
+            ),
+          ),
+          GestureDetector(
+            onTap: () => setState(() {
+              _keyword = '';
+              _pageSize = _pageStep;
+            }),
+            child: const Icon(Icons.close, size: 14, color: Colors.white38),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openSearch() async {
+    final result = await _showMarketXpInput(
+      title: '搜插件',
+      hint: '输入插件名里的字',
+      confirmText: '搜索',
+      initial: _keyword,
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _keyword = result.trim();
+      _pageSize = _pageStep;
+    });
+  }
+
+  /// 分类条：单行横向可滑（模板同款），分类从全部条目出
+  /// （含不可装条目的分类，不从可装子集出）。
+  Widget _categoryBar(List<String> categories) {
+    return SizedBox(
+      height: 32,
+      child: ListView.separated(
+        key: const ValueKey('plugin-market-category-bar'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        physics: const BouncingScrollPhysics(),
+        itemCount: categories.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (_, index) {
+          final name = categories[index];
+          final selected = name == _category;
+          return Center(
+            child: GestureDetector(
+              onTap: () => setState(() {
+                _category = name;
+                _pageSize = _pageStep;
+              }),
+              child: Container(
+                height: 26,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: selected
+                        ? Colors.white.withValues(alpha: 0.28)
+                        : Colors.transparent,
+                  ),
+                ),
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: selected ? Colors.white : Colors.white60,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+            ),
           );
         },
       ),
     );
   }
 
-  Widget _repoEntryCard(ApkRepoEntry entry) {
-    final isDb = entry.pluginId == ActressDbPackage.packageId;
-    final account = isDb ? null : _accountOf(entry.pluginId);
-    // 数据库条目没有插件账目：「已导入」看导入库激活记录里
-    // 库自报的版本与条目 version 对没对上；导入任务在跑时
-    // 卡面显「导入中…」、点卡是打开进度窗续看。
-    final dbImported = isDb &&
-        entry.version.isNotEmpty &&
-        _dbLibraryVersion == entry.version;
-    final dbJobRunning = isDb && ImportJobService.instance.isRunning;
-    final installed = isDb
-        ? dbImported
-        : account != null &&
-              IdjPluginManifest.compareVersions(
-                    account.version,
-                    entry.version,
-                  ) >=
-                  0;
-    final busy = _busy.contains(entry.pluginId) || dbJobRunning;
-    // 兼容标记（2026-12-03 20:47 定版）：能装的绿点；鸿蒙
-    // 专用包（模块包/海阔包）红点——可见、点开只给中文原因，
-    // 不出安装动作。
-    final supported = apkRepoEntrySupportedInFanren(entry);
-    // 状态小字一行：已装显「已安装」；未装显版本·大小；下载中
-    // 显「安装中…」；不支持显「不支持」。原单列行的「站数」
-    // 不进卡面（别把一整行信息硬塞进卡，任务口径）。
+  /// 卡片网格（模板同款：Wrap 两列嵌外层滚动、首屏限量铺卡
+  /// ＋显示更多）：一百多张卡一次全建出来进页就卡。
+  Widget _marketGrid(List<MarketEntry> entries) {
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        const gap = 8.0;
+        const padding = 24.0;
+        final cardWidth = (constraints.maxWidth - padding - gap) / 2;
+        final shown = entries.length > _pageSize
+            ? entries.sublist(0, _pageSize)
+            : entries;
+        final rest = entries.length - shown.length;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final entry in shown)
+                    SizedBox(
+                      width: cardWidth,
+                      height: cardWidth / 2.3,
+                      child: _marketCard(entry),
+                    ),
+                ],
+              ),
+              if (rest > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Center(
+                    child: TextButton(
+                      key: const ValueKey('plugin-market-more'),
+                      onPressed: () => setState(() => _pageSize += _pageStep),
+                      child: Text(
+                        '显示更多（还有 $rest 个）',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Key _cardKey(MarketEntry entry) {
+    return switch (entry.route) {
+      MarketEntryRoute.dsApp ||
+      MarketEntryRoute.dsPack => ValueKey('ds-app-row-${entry.dsEntry!.id}'),
+      MarketEntryRoute.core ||
+      MarketEntryRoute.blocked when entry.coreEntry != null => ValueKey(
+        'core-repo-row-${entry.coreEntry!.id}',
+      ),
+      _ => ValueKey('apk-repo-row-${entry.repoEntry?.pluginId ?? entry.key}'),
+    };
+  }
+
+  Key? _installKey(MarketEntry entry) {
+    if (!entry.usable) {
+      return switch (entry.route) {
+        MarketEntryRoute.dsApp || MarketEntryRoute.dsPack => ValueKey(
+          'ds-app-blocked-${entry.dsEntry!.id}',
+        ),
+        _ => ValueKey(
+          'apk-repo-blocked-${entry.repoEntry?.pluginId ?? entry.key}',
+        ),
+      };
+    }
+    return switch (entry.route) {
+      MarketEntryRoute.dsApp || MarketEntryRoute.dsPack => ValueKey(
+        'ds-app-install-${entry.dsEntry!.id}',
+      ),
+      MarketEntryRoute.stationPackage ||
+      MarketEntryRoute.dbPackage => ValueKey(
+        'apk-repo-install-${entry.repoEntry!.pluginId}',
+      ),
+      _ => null,
+    };
+  }
+
+  Widget _marketCard(MarketEntry entry) {
+    final installed = _isEntryInstalled(entry);
+    final busy = _isEntryBusy(entry);
+    final supported = entry.usable;
     final String status;
     if (!supported) {
       status = '不支持';
     } else if (busy) {
-      status = isDb ? '导入中…' : '安装中…';
+      status = entry.isDb ? '导入中…' : '安装中…';
     } else if (installed) {
-      status = isDb ? '已导入' : '已安装';
+      status = entry.isDb
+          ? '已导入'
+          : entry.route == MarketEntryRoute.dsApp
+          ? '已打开安装器'
+          : entry.route == MarketEntryRoute.core
+          ? (_coreState.pendingRestart ? '已导入 · 待重启生效' : '导入核心生效中')
+          : '已安装';
     } else {
       final size = _formatApkPluginSize(entry.size);
-      status = size.isEmpty ? 'v${entry.version}' : 'v${entry.version} · $size';
-    }
-    final card = Container(
-      key: ValueKey('apk-repo-row-${entry.pluginId}'),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: moyiDarkCardBorder),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: Container(
-              color: moyiDarkCardFill,
-              alignment: Alignment.center,
-              child: const ApkPluginFileMark(),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  entry.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Colors.white,
-                    height: 1.25,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    _CompatDot(usable: supported),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        status,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: moyiMutedOnDark,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-    // 行为与原单列行一致，只是承载手势换到整卡：未装点卡安装
-    // （原行尾「安装」钮的同一条 _installEntry 链）；有账目时长
-    // 按卸载（与已装列表同一确认框）。两手势可并存：装了旧版
-    // 时点按装新版、长按也能卸。红点条目点卡只出原因。数据
-    // 库条目例外：点卡走下载导入路，导入中点卡打开进度窗，
-    // 没有插件账目故无长按卸载（删库走女优库管理页原有入口）。
-    return GestureDetector(
-      key: !supported
-          ? ValueKey('apk-repo-blocked-${entry.pluginId}')
-          : installed && !dbJobRunning
-          ? null
-          : ValueKey('apk-repo-install-${entry.pluginId}'),
-      onTap: !supported
-          ? () => _showSnack(context, fanrenBlockReasonOf(entry))
-          : isDb
-          ? dbJobRunning
-                ? () => unawaited(showDbMarketImportWindow(context))
-                : dbImported
-                ? null
-                : () => unawaited(_installEntry(entry))
-          : installed || busy
-          ? null
-          : () => unawaited(_installEntry(entry)),
-      onLongPress: account == null
-          ? null
-          : () => unawaited(_uninstallAccount(account)),
-      child: card,
-    );
-  }
-
-  /// DS 应用网格：与站点包网格同几何同卡形，卡面状态行带
-  /// 红绿点。绿点点卡走点装（下载→校验→系统安装器）；红点
-  /// 点卡只出中文原因、不出安装动作。
-  Widget _dsAppGrid(List<DsMarketEntry> entries) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          final columns = width >= 500 ? 4 : 3;
-          const spacing = 8.0;
-          final tileWidth = (width - spacing * (columns - 1)) / columns;
-          final extent = tileWidth * 9 / 16 + 70;
-          return GridView.builder(
-            key: const ValueKey('ds-app-grid'),
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: spacing,
-              mainAxisExtent: extent,
-            ),
-            itemCount: entries.length,
-            itemBuilder: (context, index) => _dsAppCard(entries[index]),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _dsAppCard(DsMarketEntry entry) {
-    // 三路分流：红点（只出原因）／独立应用（系统安装器）／
-    // 游戏资源包（解压落盘＋自家账，长按卸载）。
-    final packRecord = entry.isGamePack ? _dsPackRecords[entry.id] : null;
-    final busy = entry.isGamePack
-        ? _dsPackBusy.contains(entry.id)
-        : _dsBusy.contains(entry.id);
-    final launched = _dsLaunched.contains(entry.id);
-    final String status;
-    if (!entry.usable) {
-      status = '不支持';
-    } else if (busy) {
-      status = '安装中…';
-    } else if (packRecord != null) {
-      status = '已安装 · ${packRecord.fileCount} 个文件';
-    } else if (!entry.isGamePack && launched) {
-      status = '已打开安装器';
-    } else {
-      final size = _formatApkPluginSize(entry.size);
+      final base = entry.version.isEmpty ? '' : 'v${entry.version}';
       status = size.isEmpty
-          ? 'v${entry.version}'
-          : 'v${entry.version} · $size';
+          ? base
+          : (base.isEmpty ? size : '$base · $size');
     }
-    final card = Container(
-      key: ValueKey('ds-app-row-${entry.id}'),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: moyiDarkCardBorder),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: Container(
-              color: moyiDarkCardFill,
-              alignment: Alignment.center,
-              child: const ApkPluginFileMark(),
-            ),
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.1,
+      child: GestureDetector(
+        key: _installKey(entry),
+        onTap: busy
+            ? null
+            : !supported
+            ? () => _showUnsupported(entry)
+            : installed
+            ? null
+            : () => unawaited(_installMarketEntry(entry)),
+        onLongPress: _longPressOf(entry),
+        child: Container(
+          key: _cardKey(entry),
+          padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.05),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  entry.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Colors.white,
-                    height: 1.25,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      entry.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    _CompatDot(usable: entry.usable),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        status,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: moyiMutedOnDark,
-                        ),
+                  if (entry.categoryLabel.isNotEmpty) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      entry.categoryLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 9,
+                        color: Colors.white38,
                       ),
                     ),
                   ],
-                ),
-              ],
-            ),
+                ],
+              ),
+              Row(
+                children: [
+                  _CompatDot(usable: supported),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 9.5,
+                        color: Colors.white38,
+                        height: 1.1,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  if (busy)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    _MarketSilverButton(
+                      label: !supported
+                          ? '不支持'
+                          : installed
+                          ? (entry.isDb ? '已导入' : '已装')
+                          : '安装',
+                      onTap: !supported
+                          ? () => _showUnsupported(entry)
+                          : installed || busy
+                          ? null
+                          : () => unawaited(_installMarketEntry(entry)),
+                    ),
+                ],
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
-    return GestureDetector(
-      key: !entry.usable
-          ? ValueKey('ds-app-blocked-${entry.id}')
-          : ValueKey('ds-app-install-${entry.id}'),
-      onTap: busy
-          ? null
-          : !entry.usable
-          ? () => _showSnack(context, entry.blockReason)
-          : entry.isGamePack
-          ? packRecord != null
-                ? () => _showSnack(context, '「${entry.name}」已安装，长按可卸载')
-                : () => unawaited(_installResourcePack(entry))
-          : () => unawaited(_installDsApp(entry)),
-      onLongPress: entry.isGamePack && packRecord != null && !busy
-          ? () => unawaited(_uninstallResourcePack(entry))
-          : null,
-      child: card,
+  }
+
+  VoidCallback? _longPressOf(MarketEntry entry) {
+    // 长按卸载（2026-11-27 定版保住）：站点包与 DS 资源包有
+    // 本地账、可卸；其余形态长按无动作（卸载去处在各自管理面）。
+    if (entry.route == MarketEntryRoute.stationPackage) {
+      final account = _accountOf(entry.repoEntry!.pluginId);
+      if (account == null) return null;
+      return () => unawaited(_uninstallAccount(account));
+    }
+    if (entry.route == MarketEntryRoute.dsPack &&
+        _dsPackRecords.containsKey(entry.dsEntry!.id)) {
+      return () => unawaited(_uninstallResourcePack(entry.dsEntry!));
+    }
+    return null;
+  }
+
+  void _showUnsupported(MarketEntry entry) {
+    unawaited(
+      _showMarketXpConfirm(
+        title: '这个装不了',
+        message: entry.blockReason.isNotEmpty
+            ? entry.blockReason
+            : '这类插件本机装不了',
+        confirmText: '知道了',
+        hideCancel: true,
+      ),
+    );
+  }
+
+  /// 统一条目点装分发：各形态仍走各自现行链（数据库→导入
+  /// 任务窗、核心→带重启确认的点装、DS→系统安装器/资源店、
+  /// 站点包→store＋XP 进度窗）。
+  Future<void> _installMarketEntry(MarketEntry entry) async {
+    switch (entry.route) {
+      case MarketEntryRoute.blocked:
+        _showUnsupported(entry);
+        return;
+      case MarketEntryRoute.dbPackage:
+        if (ImportJobService.instance.isRunning) {
+          await showDbMarketImportWindow(context);
+          return;
+        }
+        await _installDbEntry(entry.repoEntry!);
+        return;
+      case MarketEntryRoute.core:
+        await _installCoreEntry(entry.coreEntry!);
+        return;
+      case MarketEntryRoute.dsApp:
+        await _installDsApp(entry.dsEntry!);
+        return;
+      case MarketEntryRoute.dsPack:
+        await _installResourcePack(entry.dsEntry!);
+        return;
+      case MarketEntryRoute.stationPackage:
+        await _installEntry(entry.repoEntry!);
+        return;
+    }
+  }
+
+  /// 一键安装（模板同款）：当前筛选下所有「可装且未装」的
+  /// 站点包/数据包串行装完；数据库包在队尾走它自己的导入
+  /// 任务。DS 应用（要跳系统安装器）与核心（要重启确认）不
+  /// 进一键——逐个点装，确认框里明说。
+  Future<void> _installAll() async {
+    final targets = _visibleMarketEntries
+        .where(
+          (entry) =>
+              entry.usable &&
+              !_isEntryInstalled(entry) &&
+              (entry.route == MarketEntryRoute.stationPackage ||
+                  entry.route == MarketEntryRoute.dbPackage),
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      _showSnack(context, '这里没有要装的插件，都已经装过了');
+      return;
+    }
+    final confirmed = await _showMarketXpConfirm(
+      title: '全部安装',
+      message:
+          '将安装当前分类下 ${targets.length} 个插件（站点包与数据库包），'
+          '装完站点会直接出现在站点列表里。DS 应用与核心不在一键范围内，请逐个点装。',
+      confirmText: '开始安装',
+    );
+    if (confirmed != true || !mounted) return;
+    final progress = ValueNotifier<double>(0);
+    final label = ValueNotifier<String>('准备安装…');
+    var dialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _MarketXpProgressDialog(
+          title: '正在安装 ${targets.length} 个插件',
+          progress: progress,
+          label: label,
+        ),
+      ).then((_) => dialogOpen = false),
+    );
+    var ok = 0;
+    final failed = <String>[];
+    for (var i = 0; i < targets.length; i++) {
+      if (!mounted) break;
+      final entry = targets[i];
+      label.value = '第 ${i + 1}/${targets.length} 个：${entry.name}';
+      MarketInstallOutcome outcome;
+      try {
+        if (entry.isDb) {
+          await ActressDbMarketImport.start(entry: entry.repoEntry!);
+          outcome = await _awaitDbJobOutcome(entry.name);
+        } else {
+          outcome = await _store.install(
+            entry,
+            onProgress: (value, text) {
+              progress.value = (i + value) / targets.length;
+              label.value =
+                  '第 ${i + 1}/${targets.length} 个：${entry.name} · $text';
+            },
+          );
+        }
+      } catch (error) {
+        outcome = MarketInstallOutcome(ok: false, message: '$error');
+      }
+      if (outcome.ok) {
+        ok++;
+      } else {
+        failed.add(entry.name);
+      }
+      progress.value = (i + 1) / targets.length;
+    }
+    label.value = failed.isEmpty
+        ? '全部装好了：$ok 个'
+        : '装好 $ok 个，${failed.length} 个没装上';
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    if (dialogOpen && mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    progress.dispose();
+    label.dispose();
+    if (!mounted) return;
+    widget.onChanged();
+    await _load();
+    if (!mounted) return;
+    final head = failed.take(3).join('、');
+    _showSnack(
+      context,
+      failed.isEmpty
+          ? '全部安装完成：$ok 个'
+          : '装好 $ok 个；没装上：$head${failed.length > 3 ? ' 等' : ''}',
+    );
+  }
+
+  /// 等数据库导入任务落终局（一键安装串行用）：状态订阅转
+  /// future，落终局按任务结果回 outcome。
+  Future<MarketInstallOutcome> _awaitDbJobOutcome(String name) async {
+    final service = ImportJobService.instance;
+    if (!service.state.value.running) {
+      final phase = service.state.value.phase;
+      return MarketInstallOutcome(
+        ok: phase == ImportJobPhase.succeeded,
+        message: phase == ImportJobPhase.succeeded
+            ? '「$name」已导入'
+            : '「$name」没导入成功',
+      );
+    }
+    final completer = Completer<MarketInstallOutcome>();
+    void listener() {
+      final state = service.state.value;
+      if (state.running) return;
+      service.state.removeListener(listener);
+      if (!completer.isCompleted) {
+        completer.complete(
+          MarketInstallOutcome(
+            ok: state.phase == ImportJobPhase.succeeded,
+            message: state.phase == ImportJobPhase.succeeded
+                ? '「$name」已导入'
+                : (state.error ?? '「$name」没导入成功'),
+          ),
+        );
+      }
+    }
+
+    service.state.addListener(listener);
+    return completer.future;
+  }
+
+  Future<void> _installFromLink() async {
+    final text = await _showMarketXpInput(
+      title: '从链接装插件',
+      hint: '粘贴插件包或订阅链接',
+      confirmText: '确定',
+      initial: '',
+    );
+    if (text == null || !mounted) return;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final outcome = await _store.installFromText(trimmed);
+    if (!mounted) return;
+    if (outcome.routedToDbJob) {
+      await showDbMarketImportWindow(context);
+      if (!mounted) return;
+      await _load();
+      return;
+    }
+    _showSnack(context, outcome.message);
+    if (outcome.ok) {
+      widget.onChanged();
+      await _load();
+    }
+  }
+
+  /// XP 皮输入框（市场内用，与模板同形态：蓝标题栏＋米白窗
+  /// 体＋银按钮；配色与安装向导同源）。
+  Future<String?> _showMarketXpInput({
+    required String title,
+    required String hint,
+    required String confirmText,
+    required String initial,
+  }) {
+    final controller = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => _MarketXpInputDialog(
+        controller: controller,
+        title: title,
+        hint: hint,
+        confirmText: confirmText,
+      ),
+    ).whenComplete(controller.dispose);
+  }
+
+  Future<bool?> _showMarketXpConfirm({
+    required String title,
+    required String message,
+    required String confirmText,
+    bool hideCancel = false,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      builder: (_) => _MarketXpConfirmDialog(
+        title: title,
+        message: message,
+        confirmText: confirmText,
+        hideCancel: hideCancel,
+      ),
     );
   }
 }
 
+/// XP 风格进度窗（模板 XpInstallProgressDialog 的凡人版）：
+/// 蓝色渐变标题栏＋米白窗体＋分段绿条＋阶段文案。只画进度，
+/// 业务在调用方。
+class _MarketXpProgressDialog extends StatelessWidget {
+  const _MarketXpProgressDialog({
+    required this.title,
+    required this.progress,
+    required this.label,
+  });
+
+  final String title;
+  final ValueListenable<double> progress;
+  final ValueListenable<String> label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Container(
+        width: 360,
+        decoration: BoxDecoration(
+          color: const Color(0xFFECE9D8),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFF0846B4), width: 2),
+          boxShadow: const [
+            BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(3, 5)),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _MarketXpTitleBar(title: title),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ValueListenableBuilder<String>(
+                      valueListenable: label,
+                      builder: (_, text, _) => Text(
+                        text,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFF1B1B18),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    ValueListenableBuilder<double>(
+                      valueListenable: progress,
+                      builder: (_, value, _) => _MarketXpSegmentedProgress(
+                        fraction: value.clamp(0.0, 1.0),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 分段绿条（XP 安装器经典形态）：20 段小方块，按进度点亮。
+class _MarketXpSegmentedProgress extends StatelessWidget {
+  const _MarketXpSegmentedProgress({required this.fraction});
+
+  final double fraction;
+  static const int _segments = 20;
+
+  @override
+  Widget build(BuildContext context) {
+    final lit = (fraction * _segments).round();
+    return Container(
+      height: 18,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFF7F7B6E)),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < _segments; i++) ...[
+            if (i > 0) const SizedBox(width: 2),
+            Expanded(
+              child: Container(
+                color: i < lit ? const Color(0xFF3FA33F) : Colors.transparent,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// XP 蓝色渐变标题栏（与安装向导同款配色）。
+class _MarketXpTitleBar extends StatelessWidget {
+  const _MarketXpTitleBar({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 34,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0xFF3D95FF),
+            Color(0xFF2B7FE8),
+            Color(0xFF0F62D6),
+            Color(0xFF0A54C4),
+          ],
+          stops: [0.0, 0.45, 0.85, 1.0],
+        ),
+      ),
+      padding: const EdgeInsets.only(left: 8, right: 6),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 20,
+            height: 20,
+            child: FittedBox(child: ApkPluginFileMark()),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                shadows: [Shadow(color: Colors.black38, offset: Offset(1, 1))],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// XP 银按钮（模板 XpSilverButton 的凡人版）。
+class _MarketSilverButton extends StatelessWidget {
+  const _MarketSilverButton({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 52,
+        height: 24,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFFDFDFB), Color(0xFFECE9E0), Color(0xFFDDD9CC)],
+          ),
+          border: Border.all(color: const Color(0xFF716F64)),
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: onTap == null
+                ? const Color(0xFF7A7668)
+                : const Color(0xFF1B1B1B),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// XP 皮确认框（市场内用）。
+class _MarketXpConfirmDialog extends StatelessWidget {
+  const _MarketXpConfirmDialog({
+    required this.title,
+    required this.message,
+    required this.confirmText,
+    this.hideCancel = false,
+  });
+
+  final String title;
+  final String message;
+  final String confirmText;
+  final bool hideCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Container(
+        width: 360,
+        decoration: BoxDecoration(
+          color: const Color(0xFFECE9D8),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFF0846B4), width: 2),
+          boxShadow: const [
+            BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(3, 5)),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _MarketXpTitleBar(title: title),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF1B1B18),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (!hideCancel) ...[
+                      _MarketXpWideButton(
+                        label: '取消',
+                        onTap: () => Navigator.of(context).pop(false),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    _MarketXpWideButton(
+                      label: confirmText,
+                      onTap: () => Navigator.of(context).pop(true),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// XP 皮输入框（市场内用）。
+class _MarketXpInputDialog extends StatelessWidget {
+  const _MarketXpInputDialog({
+    required this.controller,
+    required this.title,
+    required this.hint,
+    required this.confirmText,
+  });
+
+  final TextEditingController controller;
+  final String title;
+  final String hint;
+  final String confirmText;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Container(
+        width: 360,
+        decoration: BoxDecoration(
+          color: const Color(0xFFECE9D8),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFF0846B4), width: 2),
+          boxShadow: const [
+            BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(3, 5)),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _MarketXpTitleBar(title: title),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
+                child: TextField(
+                  controller: controller,
+                  autofocus: true,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF1B1B18),
+                  ),
+                  decoration: InputDecoration(hintText: hint, isDense: true),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 4, 18, 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    _MarketXpWideButton(
+                      label: '取消',
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 8),
+                    _MarketXpWideButton(
+                      label: confirmText,
+                      onTap: () => Navigator.of(context).pop(controller.text),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// XP 宽银按钮（对话框用）。
+class _MarketXpWideButton extends StatelessWidget {
+  const _MarketXpWideButton({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 84,
+        height: 28,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFFDFDFB), Color(0xFFECE9E0), Color(0xFFDDD9CC)],
+          ),
+          border: Border.all(color: const Color(0xFF716F64)),
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(fontSize: 12.5, color: Color(0xFF1B1B1B)),
+        ),
+      ),
+    );
+  }
+}
 /// 兼容标记点（用户 2026-12-03 20:47 定版）：绿点＝本 App
 /// 能用、红点＝不能用（点开给中文原因）。
 class _CompatDot extends StatelessWidget {

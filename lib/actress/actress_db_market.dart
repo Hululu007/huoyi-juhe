@@ -103,7 +103,10 @@ class ActressDbMarketImport {
       sourceName: entry.name,
       runner:
           (onProgress, isCancelled) => _run(
-            entry: entry,
+            sourceName: entry.name,
+            sourceUri: entry.url,
+            expectedSha256: entry.sha256,
+            expectedSize: entry.size,
             dispatch: effectiveDispatch,
             chunkFetcher: chunkFetcher ?? _httpChunks,
             workDirectoryProvider:
@@ -114,8 +117,64 @@ class ActressDbMarketImport {
     );
   }
 
+  /// 在线导入的条目装载（2026-12-04 数据库管理页「在线导
+  /// 入」用）：拉仓库索引、按包 id 找数据库包条目，回它
+  /// 的版本/大小/下载地址/登记哈希；仓库里没这一条回
+  /// null（页面给中文提示）。网络失败抛给调用方接住给提
+  /// 示，本地导入不受影响。与市场点装共用同一索引、同一
+  /// 条目，不另拉一份。
+  static Future<ApkRepoEntry?> loadOnlineEntry({ApkPluginRepo? repo}) async {
+    final index = await (repo ?? ApkPluginRepo()).fetchIndex();
+    return index.byPluginId(ActressDbPackage.packageId);
+  }
+
+  /// 本地文件变体（2026-12-04 市场统一重写）：投放夹/本地选
+  /// 文件/文件关联三路拿到数据库包文件时，不再走站点包装载器
+  /// （那条路只落盘不导入、装完假活），改汇到与市场一键路同
+  /// 一台任务机：字节流改读本地文件，其余（抽载荷验哈希 →
+  /// 统一导入分发 → 同一激活账）与市场路逐字共用。整包
+  /// sha256 本地无索引登记可对，跳过整包校验——载荷段哈希
+  /// 在抽取时照验，不降安全口径。
+  static Future<bool> startFromLocalFile({
+    required File file,
+    required String displayName,
+    ImportJobService? jobService,
+    UnifiedImportDispatch? dispatch,
+    Future<Directory> Function()? workDirectoryProvider,
+  }) {
+    final service = jobService ?? ImportJobService.instance;
+    final effectiveDispatch =
+        dispatch ??
+        UnifiedImportDispatch(
+          source: ActressDbSource.instance,
+          importService: ActressDbImportService(
+            source: ActressDbSource.instance,
+          ),
+          runSniffInIsolate: true,
+        );
+    return service.start(
+      sourceName: displayName,
+      runner:
+          (onProgress, isCancelled) => _run(
+            sourceName: displayName,
+            sourceUri: Uri.file(file.path),
+            expectedSha256: '',
+            expectedSize: 0,
+            dispatch: effectiveDispatch,
+            chunkFetcher: (_) => file.openRead(),
+            workDirectoryProvider:
+                workDirectoryProvider ?? getApplicationSupportDirectory,
+            onProgress: onProgress,
+            isCancelled: isCancelled,
+          ),
+    );
+  }
+
   static Future<ImportJobOutcome> _run({
-    required ApkRepoEntry entry,
+    required String sourceName,
+    required Uri sourceUri,
+    required String expectedSha256,
+    required int expectedSize,
     required UnifiedImportDispatch dispatch,
     required DbPackageChunkFetcher chunkFetcher,
     required Future<Directory> Function() workDirectoryProvider,
@@ -147,13 +206,13 @@ class ActressDbMarketImport {
           fraction: 0,
         ),
       );
-      final total = entry.size;
+      final total = expectedSize;
       var received = 0;
       final hashAccumulator = AccumulatorSink<Digest>();
       final hashSink = sha256.startChunkedConversion(hashAccumulator);
       final out = await partFile.openWrite();
       try {
-        await for (final chunk in chunkFetcher(entry.url).timeout(
+        await for (final chunk in chunkFetcher(sourceUri).timeout(
           const Duration(seconds: 120),
         )) {
           if (isCancelled()) throw const _DbJobCancelled();
@@ -180,7 +239,7 @@ class ActressDbMarketImport {
       if (total > 0 && received != total) {
         throw const FormatException('数据库包没下完整，现有数据库没变，可以稍后重试');
       }
-      if (digest != entry.sha256) {
+      if (expectedSha256.isNotEmpty && digest != expectedSha256) {
         throw const FormatException(
           '下载内容校验没通过（和仓库登记对不上），现有数据库没变，可以稍后重试',
         );
@@ -207,7 +266,7 @@ class ActressDbMarketImport {
       // ---- 3) 汇入现行统一导入分发（同一校验/落盘/激活账） ----
       final outcome = await dispatch.run(
         path: payloadFile.path,
-        sourceName: entry.name,
+        sourceName: sourceName,
         deleteAfter: true,
         onProgress: (progress) {
           onProgress(
