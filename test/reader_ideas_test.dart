@@ -661,6 +661,58 @@ void main() {
       expect(find.byType(ReaderPage), findsOneWidget);
     });
 
+    testWidgets('long-pressing a commented paragraph offers 段评', (
+      tester,
+    ) async {
+      final resolved = <String>[];
+      await pumpReader(
+        tester,
+        ideasLoader: (_) async => _ideas(),
+        commentResolver: (itemId, paragraph, _) async {
+          resolved.add('$itemId:${paragraph.paraIndex}');
+          return const BookCommentPage(
+            comments: [BookComment(id: 'a1', text: '第一段的段评')],
+          );
+        },
+      );
+      // 本地段落没有 `reader-paragraph-N` 键（上游同名键本树不存在），按段落
+      // 文本定位长按目标。
+      final paragraph = find.textContaining('对不起');
+      await tester.ensureVisible(paragraph);
+      await tester.pumpAndSettle();
+      await tester.longPress(paragraph);
+      await tester.pumpAndSettle();
+
+      // The bubble stays the primary entry; this one covers paragraphs whose
+      // bubble the reader is not drawing (long press 命中段落 → para_index).
+      expect(find.byKey(const ValueKey('reader-action-ideas')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('reader-action-ideas')));
+      await tester.pumpAndSettle();
+
+      expect(resolved, ['c1:0']);
+      expect(find.text('第一段的段评'), findsOneWidget);
+      // The panel quotes the paragraph it was opened from, not the first one.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('reader-ideas-quote')),
+          matching: find.textContaining('对不起'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a paragraph without ideas gets no 段评 action', (tester) async {
+      await pumpReader(tester, ideasLoader: (_) async => _ideas());
+      final paragraph = find.textContaining('老子是兔子');
+      await tester.ensureVisible(paragraph);
+      await tester.pumpAndSettle();
+      await tester.longPress(paragraph);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('reader-action-ideas')), findsNothing);
+      expect(find.byKey(const ValueKey('reader-action-copy')), findsOneWidget);
+    });
+
     testWidgets('closing the sheet in e-ink mode does not blank the page',
         (tester) async {
       // #172: on devices without the vendor EPD channel the sheet-close

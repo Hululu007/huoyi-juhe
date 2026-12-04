@@ -1,8 +1,21 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 /// What the reader can do with a long-pressed paragraph.
-enum ReaderParagraphAction { copy, listen, underline, removeUnderline }
+enum ReaderParagraphAction {
+  copy,
+  listen,
+  underline,
+  removeUnderline,
+
+  /// 段评 — shown only for a whole paragraph that actually carries ideas. The
+  /// official reader reaches the same panel from the in-text bubble, from a long
+  /// press (`长按任意段落即可添加`) and from a swipe; the bubble is the primary
+  /// entry here, this one covers paragraphs whose bubble the reader is not
+  /// drawing.
+  ideas,
+}
 
 /// Floating action bar for a long-pressed paragraph or a dragged selection,
 /// matching the official one.
@@ -69,6 +82,10 @@ class ReaderParagraphMenu extends StatelessWidget {
   final bool paragraphScoped;
   final bool showListening;
 
+  /// Whole-paragraph 段评 entry; the page sets it only when the pressed
+  /// paragraph has ideas to show.
+  final bool showIdeas;
+
   /// True when the bar sits below the touched line, so its tip points up at the
   /// paragraph (`m.java` shows downArrow instead once the popup flips above).
   final bool belowAnchor;
@@ -85,6 +102,7 @@ class ReaderParagraphMenu extends StatelessWidget {
     this.isDark = false,
     this.paragraphScoped = true,
     this.showListening = true,
+    this.showIdeas = false,
     this.belowAnchor = true,
   });
 
@@ -95,7 +113,8 @@ class ReaderParagraphMenu extends StatelessWidget {
     required bool underlined,
     required bool paragraphScoped,
     bool showListening = true,
-  }) => paragraphScoped ? (showListening ? 3 : 2) : 2;
+    bool showIdeas = false,
+  }) => (paragraphScoped ? (showListening ? 3 : 2) : 2) + (showIdeas ? 1 : 0);
 
   /// Clamped top-left for the bar anchored at [anchor] (window coordinates),
   /// plus which side of the anchor it ended up on — the geometry
@@ -119,12 +138,14 @@ class ReaderParagraphMenu extends StatelessWidget {
     required bool underlined,
     bool showListening = true,
     double avoidBottom = 0,
+    bool showIdeas = false,
   }) {
     const flipClearance = 10.0;
     final count = itemCount(
       underlined: underlined,
       paragraphScoped: paragraphScoped,
       showListening: showListening,
+      showIdeas: showIdeas,
     );
     final barWidth = count * _itemWidth + _multiPadding * 2;
     // Only the tip facing the paragraph is laid out, exactly like `m.java`:
@@ -188,6 +209,13 @@ class ReaderParagraphMenu extends StatelessWidget {
                   icon: LucideIcons.headphones,
                   label: '从本段听',
                   onTap: () => onAction(ReaderParagraphAction.listen),
+                ),
+              if (showIdeas)
+                _Item(
+                  key: const ValueKey('reader-action-ideas'),
+                  icon: CupertinoIcons.chat_bubble,
+                  label: '段评',
+                  onTap: () => onAction(ReaderParagraphAction.ideas),
                 ),
               _Item(
                 key: const ValueKey('reader-action-copy'),

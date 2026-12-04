@@ -37,6 +37,21 @@ class ReaderIdeasSheet extends StatefulWidget {
   final String authorId;
   final Future<String> Function()? loadAuthorId;
 
+  /// The paragraph's own text, quoted under the title.
+  ///
+  /// The official panel prints `ParagraphComment.para_src_content` — the
+  /// upstream sends the paragraph back with every comment so the sheet never
+  /// has to re-read the chapter. Here the reader already holds the markup, so
+  /// the resolver hands back the block's own text and nothing is duplicated on
+  /// the wire. Null hides the block entirely.
+  final String? Function(int paraIndex)? quoteOf;
+
+  /// Tap handler for the composer bar pinned under the list, the way
+  /// `ParaCommentFakePublishLayout` sits in the official panel: an input-shaped
+  /// affordance that opens the real editor. Null hides the bar, which is what
+  /// read-only callers and the sheet's own widget tests want.
+  final VoidCallback? onCompose;
+
   const ReaderIdeasSheet({
     super.key,
     required this.ideas,
@@ -46,6 +61,8 @@ class ReaderIdeasSheet extends StatefulWidget {
     this.replyLoader,
     this.authorId = '',
     this.loadAuthorId,
+    this.quoteOf,
+    this.onCompose,
   });
 
   @override
@@ -228,6 +245,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     final total = (_page?.totalCount ?? 0) > 0
         ? _page!.totalCount
         : _paragraph?.count ?? 0;
+    final quote = _quote;
     return SafeArea(
       top: false,
       child: Column(
@@ -268,10 +286,29 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
               ],
             ),
           ),
+          if (quote != null && quote.isNotEmpty)
+            _ParagraphQuote(
+              text: quote,
+              preset: widget.preset,
+              mutedColor: _mutedColor,
+            ),
           Expanded(child: _commentArea()),
+          if (widget.onCompose != null)
+            _ComposerBar(
+              preset: widget.preset,
+              mutedColor: _mutedColor,
+              onTap: widget.onCompose!,
+            ),
         ],
       ),
     );
+  }
+
+  /// Text of the paragraph the sheet is showing, if the caller can resolve it.
+  String? get _quote {
+    final paraIndex = _paragraph?.paraIndex;
+    if (paraIndex == null) return null;
+    return widget.quoteOf?.call(paraIndex)?.trim();
   }
 
   Widget _commentArea() {
@@ -716,6 +753,100 @@ class _ReplyTile extends StatelessWidget {
                 style: TextStyle(color: mutedColor, fontSize: 11.5),
               ),
             ...commentEmojiSpans('\n${reply.text}', fontSize: 13.5),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The tapped paragraph, quoted under the sheet's title.
+///
+/// Official reference: the panel header prints `ParagraphComment.para_src_content`
+/// — the upstream sends the paragraph back with every comment so the sheet never
+/// re-reads the chapter. Two lines with an ellipsis: the block exists to say
+/// *which* paragraph you are reading, not to reproduce the page.
+class _ParagraphQuote extends StatelessWidget {
+  const _ParagraphQuote({
+    required this.text,
+    required this.preset,
+    required this.mutedColor,
+  });
+
+  final String text;
+  final ReaderThemePreset preset;
+  final Color mutedColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('reader-ideas-quote'),
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: preset.isDark ? preset.fieldColor : const Color(0xFFF6F6F6),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(height: 1.45, color: mutedColor, fontSize: 12.5),
+      ),
+    );
+  }
+}
+
+/// Stand-in for the official `ParaCommentFakePublishLayout`: the input-shaped
+/// bar pinned under the list.
+///
+/// Tapping it opens the real editor. The panel never hosts the editor itself,
+/// because the editor owns its own height and has to survive the keyboard.
+class _ComposerBar extends StatelessWidget {
+  const _ComposerBar({
+    required this.preset,
+    required this.mutedColor,
+    required this.onTap,
+  });
+
+  final ReaderThemePreset preset;
+  final Color mutedColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      key: const Key('reader-ideas-composer'),
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: preset.borderColor, width: 0.5),
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Container(
+                height: 36,
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: preset.isDark
+                      ? preset.fieldColor
+                      : const Color(0xFFF2F2F2),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Text(
+                  '写段评…',
+                  style: TextStyle(color: mutedColor, fontSize: 13.5),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Icon(LucideIcons.message_square, size: 20, color: mutedColor),
           ],
         ),
       ),

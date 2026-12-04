@@ -162,6 +162,13 @@ extension _ReaderPageSelection on _ReaderPageState {
       return null;
     }
     final underlined = _selectionUnderlined;
+    // 段评 entry: whole-paragraph long presses only, and only when the pressed
+    // paragraph actually carries comments. Naming the block from the selection
+    // start is what the other whole-paragraph actions already do.
+    final pressedPara = selection.isWholeParagraph
+        ? _chapterLayout?.blockAtOffset(selection.start)?.paraIndex
+        : null;
+    final showIdeas = pressedPara != null && _paragraphHasIdeas(pressedPara);
     var anchor = _selectionBarAnchor;
     Offset? topAnchor;
     var avoidBottom =
@@ -207,6 +214,7 @@ extension _ReaderPageSelection on _ReaderPageState {
       safeArea: EdgeInsets.zero,
       underlined: underlined,
       showListening: true,
+      showIdeas: showIdeas,
       avoidBottom: avoidBottom,
     );
     return Positioned(
@@ -217,6 +225,7 @@ extension _ReaderPageSelection on _ReaderPageState {
         underlined: underlined,
         paragraphScoped: selection.isWholeParagraph,
         showListening: true,
+        showIdeas: showIdeas,
         isDark: preset.isDark,
         belowAnchor: below,
         onAction: (action) {
@@ -289,6 +298,16 @@ extension _ReaderPageSelection on _ReaderPageState {
         final textId = block?.textId;
         if (block == null || textId == null) return;
         await _openListening(fromMs: block.startMs, textId: textId);
+      case ReaderParagraphAction.ideas:
+        final paraIndex = layout.blockAtOffset(selection.start)?.paraIndex;
+        if (paraIndex == null) return;
+        // Hand over the finger position: the panel uses it to keep the pressed
+        // paragraph visible above the list, which is what the official
+        // `ParaCommentDialogConfig.above_comment_px` buys.
+        await _showIdeas(
+          focusParaIndex: paraIndex,
+          anchor: _selectionBarAnchor,
+        );
       case ReaderParagraphAction.underline:
       case ReaderParagraphAction.removeUnderline:
         await _toggleSelectionUnderline(
