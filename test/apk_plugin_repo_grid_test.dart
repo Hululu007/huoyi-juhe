@@ -8,10 +8,13 @@ import 'package:fqapp/services/apk_plugin_stations.dart';
 import 'package:fqapp/widgets/plugin_zone_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 仓库区段三排网格（用户 2026-12-01 18:07 点名）：钉住三列
-/// 几何、条目全数渲染成卡、已装卡显「已安装」、未装卡显
-/// 版本·大小状态行、长名不溢出。仓库走注入假索引、已装账目
-/// 预置在临时支持目录里，不真联网。
+/// 仓库区段卡片网格：原为用户 2026-12-01 18:07 点名的三列
+/// 网格；2026-12-04 市场按三端统一规格（模板＝鸿蒙番茄原装
+/// 市场）重写后，区段改走模板的两列 Wrap 卡片流，本文件随之
+/// 改钉两列几何（三列与否的 C-4 冲突留账待用户裁，呈现以现行
+/// 模板为准）。仍钉：条目全数渲染成卡、已装卡显「已安装」、
+/// 未装卡显版本·大小状态行、长名不溢出。仓库走注入假索引、
+/// 已装账目预置在临时支持目录里，不真联网。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -86,7 +89,7 @@ void main() {
   });
 
   Future<void> pumpSection(WidgetTester tester) async {
-    // 手机竖屏逻辑尺寸 360×800 → 网格三列。
+    // 手机竖屏逻辑尺寸 360×800 → 模板两列卡片流。
     tester.view.devicePixelRatio = 3.0;
     tester.view.physicalSize = const Size(1080, 2400);
     addTearDown(tester.view.reset);
@@ -112,18 +115,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
-  testWidgets('仓库三排网格：三列、7 条目全成卡、已安装态与版本状态行', (
+  testWidgets('仓库市场卡片：两列、7 条目全成卡、已安装态与版本状态行', (
     tester,
   ) async {
     await pumpSection(tester);
     expect(tester.takeException(), isNull);
-
-    final gridFinder = find.byKey(const ValueKey('apk-repo-grid'));
-    expect(gridFinder, findsOneWidget);
-    final gridView = tester.widget<GridView>(gridFinder);
-    final delegate =
-        gridView.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
-    expect(delegate.crossAxisCount, 3);
 
     for (final id in ids) {
       expect(
@@ -133,12 +129,15 @@ void main() {
       );
     }
 
-    // 几何钉死一行三卡：前三张同顶，第四张落到下一行。
+    // 几何钉死一行两卡（模板两列 Wrap）：前两张同顶同行，
+    // 第三张落到下一行。
     double topOf(String id) =>
         tester.getTopLeft(find.byKey(ValueKey('apk-repo-row-$id'))).dy;
+    double leftOf(String id) =>
+        tester.getTopLeft(find.byKey(ValueKey('apk-repo-row-$id'))).dx;
     expect(topOf(ids[1]), topOf(ids[0]));
-    expect(topOf(ids[2]), topOf(ids[0]));
-    expect(topOf(ids[3]), greaterThan(topOf(ids[0])));
+    expect(leftOf(ids[1]), greaterThan(leftOf(ids[0])));
+    expect(topOf(ids[2]), greaterThan(topOf(ids[0])));
 
     // 状态行：已装的显「已安装」，未装的显版本·大小。
     expect(find.text('已安装'), findsOneWidget);

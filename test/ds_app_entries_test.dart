@@ -15,7 +15,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// DS 应用插件适配（2026-12-03）：仓库索引里 DS 登记格式的
 /// app 条目按载荷实质定兼容——apk 型绿点可点装（下载→md5
 /// 校验→系统安装器），import/server/source 型红点可见、点开
-/// 只出中文原因不出安装动作；DS 侧下架条目照旧不摆。夹具
+/// 只出中文原因不出安装动作；env 类目收为红点、原因指路引擎
+/// 区（2026-12-04 三端统一市场规格）；DS 侧下架条目照旧不摆。夹具
 /// 字段形态照 2026-12-03 实拉的现行 index（id/md5/type/
 /// category/pkg/delisted）逐项对齐。
 void main() {
@@ -106,11 +107,13 @@ void main() {
   }
 
   group('DS 条目解析与兼容判定', () {
-    test('app 全类型解析、env 不收、fxp 条目不串', () {
+    test('app 全类型解析、env 收为红点、fxp 条目不串', () {
       final index = parseApkRepoIndex(fixtureIndex(), indexUrl: indexUrl);
       expect(index.entries.map((e) => e.pluginId), [
         'com.fanren.plugin.py.chaoliu',
       ]);
+      // 2026-12-04 三端统一市场规格：env 类目不再被解析器静默
+      // 丢弃，照常进列表挂红点、原因指路引擎区。
       expect(index.dsEntries.map((e) => e.id), [
         'aigw',
         'idmplus',
@@ -122,7 +125,12 @@ void main() {
         'demo-sources',
         'nes-games',
         'iptv-ccsh',
+        'py-engine',
       ]);
+      final envEntry = index.dsEntries.last;
+      expect(envEntry.id, 'py-engine');
+      expect(envEntry.usable, isFalse);
+      expect(envEntry.blockReason, contains('引擎插件'));
     });
 
     test('绿点＝apk 型＋两条游戏资源包；红点原因逐类钉死', () {
@@ -143,7 +151,7 @@ void main() {
       }
     });
 
-    test('可见列表摘下架、留红绿；URL 相对按索引目录解析、绝对原样', () {
+    test('可见列表摘下架、留红绿、env 红点在列；URL 相对按索引目录解析、绝对原样', () {
       final index = parseApkRepoIndex(fixtureIndex(), indexUrl: indexUrl);
       final visible = visibleDsMarketEntries(index.dsEntries);
       expect(visible.map((e) => e.id), [
@@ -154,6 +162,7 @@ void main() {
         'catlib',
         'demo-sources',
         'nes-games',
+        'py-engine',
       ]);
       final byId = {for (final e in index.dsEntries) e.id: e};
       expect(
@@ -320,18 +329,29 @@ void main() {
       await pumpSection(tester);
       expect(tester.takeException(), isNull);
 
-      // 红绿都在架上，下架的 bundle 不摆。
+      // 红绿都在架上，下架的 bundle 不摆。2026-12-04 市场重写
+      // 后红点条目走统一卡片：行 key 为 apk-repo-row-ds:<id>、
+      // 点开键为 apk-repo-blocked-ds:<id>（绿点仍 ds-app-row-）。
       expect(find.byKey(const ValueKey('ds-app-row-aigw')), findsOneWidget);
-      expect(find.byKey(const ValueKey('ds-app-row-frp')), findsOneWidget);
-      expect(find.byKey(const ValueKey('ds-app-row-bundle')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('apk-repo-row-ds:frp')),
+        findsOneWidget,
+      );
+      expect(find.text('插件整合包'), findsNothing);
       expect(find.text('不支持'), findsWidgets);
 
       // 红点点开：只出中文原因，安装器零调用。
-      await tester.tap(find.byKey(const ValueKey('ds-app-blocked-frp')));
+      await tester.tap(find.byKey(const ValueKey('apk-repo-blocked-ds:frp')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.textContaining('服务宿主'), findsWidgets);
       expect(launched, isEmpty);
+
+      // 原因窗是模态 XP 窗（旧版是轻提示）：先点「知道了」关掉，
+      // 否则会罩住后面的绿点点装。
+      await tester.tap(find.text('知道了'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
       // 绿点点装：走下载校验后调起安装器，卡面回显已打开安装器。
       await tester.runAsync(() async {
@@ -363,7 +383,9 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
       });
       await tester.pump();
-      expect(find.text('已安装 · 2 个文件'), findsOneWidget);
+      // 卡面已装态文案随 2026-12-04 市场重写统一为「已安装」
+      // （文件数不再上卡，落盘文件在下方真 IO 断言里验）。
+      expect(find.text('已安装'), findsOneWidget);
       // 真文件 IO 断言必须在 runAsync 里等（假时钟区直接 await
       // 真 IO 会把测试收尾挂死）。
       await tester.runAsync(() async {

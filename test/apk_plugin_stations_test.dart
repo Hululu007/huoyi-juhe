@@ -694,7 +694,7 @@ void main() {
           stations: 1,
         );
 
-    test('索引解析：合法条目相对地址解析、缺字段跳过、非 fxp 跳过、坏 JSON 抛错',
+    test('索引解析：合法条目相对地址解析、缺字段与非 fxp 不丢条目挂红点、坏 JSON 抛错',
         () {
       final index = parseApkRepoIndex(
         jsonEncode({
@@ -728,10 +728,24 @@ void main() {
         }),
         indexUrl: 'https://example.com/repo/index.json',
       );
-      expect(index.entries, hasLength(1));
-      final entry = index.entries.single;
+      // 2026-12-04 三端统一市场规格（用户 08:42 定版）：条目一律
+      // 可见、解析器不许静默丢条目——缺 sha256 登记与声明非 fxp1
+      // 格式的条目照常进列表，装不装由红点＋中文原因把关。
+      expect(index.entries, hasLength(3));
+      final entry = index.entries.first;
+      expect(entry.pluginId, 'com.fanren.plugin.py.chaoliu');
       expect(entry.url.toString(), 'https://example.com/repo/packages/chaoliu.exe');
       expect(entry.format, 'fxp1');
+      expect(apkRepoEntrySupportedInFanren(entry), isTrue);
+      final broken = index.entries[1];
+      expect(broken.pluginId, 'com.fanren.plugin.py.broken');
+      expect(apkRepoEntrySupportedInFanren(broken), isFalse);
+      expect(fanrenBlockReasonOf(broken), contains('缺文件校验信息'));
+      final foreign = index.entries[2];
+      expect(foreign.pluginId, 'com.fanren.plugin.py.foreign');
+      expect(foreign.format, 'zip9');
+      expect(apkRepoEntrySupportedInFanren(foreign), isFalse);
+      expect(fanrenBlockReasonOf(foreign), contains('fxp1'));
       expect(
         () => parseApkRepoIndex('not json', indexUrl: 'https://x/index.json'),
         throwsA(isA<FormatException>()),
