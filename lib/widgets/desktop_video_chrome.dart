@@ -253,170 +253,186 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
     width: _catalogWidth,
     child: ColoredBox(
       color: const Color(0xff1c1c1f),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      // 矮窗下头部（剧名/简介/分段 chips）会把选集网格顶出可视区：
+      // 头部包进可滚动区、上限半高，网格始终可用。
+      child: LayoutBuilder(
+        builder: (context, constraints) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: constraints.maxHeight / 2,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: Text(
-                        c.seriesTitle.isEmpty ? c.title : c.seriesTitle,
-                        maxLines: docked ? 2 : 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.bold,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  c.seriesTitle.isEmpty ? c.title : c.seriesTitle,
+                                  maxLines: docked ? 2 : 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              if (docked)
+                                IconButton(
+                                  tooltip: '收起面板',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () =>
+                                      setState(() => _dockCollapsed = true),
+                                  icon: const Icon(Icons.view_sidebar),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            '共 ${c.episodes.length} 集 · ${c.episodeLabel}',
+                            style: const TextStyle(color: Colors.white60),
+                          ),
+                          if (c.synopsis.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              c.synopsis,
+                              maxLines: docked ? 3 : 5,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 13,
+                                height: 1.45,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        if (c.onOpenSeriesDetail != null)
+                          TextButton(
+                            onPressed: c.onOpenSeriesDetail,
+                            child: const Text('作品详情'),
+                          ),
+                        if (c.onComments != null)
+                          TextButton(
+                            onPressed: c.onComments,
+                            child: Text('评论 ${c.commentCount}'),
+                          ),
+                        if (c.onOpenOfflineCache != null)
+                          TextButton(
+                            onPressed: c.onOpenOfflineCache,
+                            child: const Text('下载'),
+                          ),
+                        if (c.onOpenListenMode != null)
+                          TextButton(
+                            onPressed: c.onOpenListenMode,
+                            child: const Text('听剧'),
+                          ),
+                        if (c.onOpenRelatedSeries != null)
+                          TextButton(
+                            onPressed: c.onOpenRelatedSeries,
+                            child: const Text('同系列'),
+                          ),
+                      ],
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      child: Text('选集', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                    // 长剧（如 600+ 集）逐行翻太慢：给一段 50 集的区间跳集，
+                    // 外加一枚随时回到当前集的定位 chip。排布用流式换行：旧版横向
+                    // 滚动列表在 304 宽面板里只露得出前两三枚，第 4 段起被切且没有
+                    // 任何可横滑的提示（滚轮在这一行还是竖向、滑不动），等于不存
+                    // 在；换行后全部段一目了然，长剧多占几行是已知取舍。
+                    if (c.episodes.length > _catalogSegmentSize)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ActionChip(
+                              avatar: const Icon(Icons.my_location, size: 14),
+                              label: const Text('当前集'),
+                              labelStyle: const TextStyle(fontSize: 12),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              onPressed: () =>
+                                  _scrollCatalogTo(c.currentIndex, animate: true),
+                            ),
+                            for (
+                              var start = 0;
+                              start < c.episodes.length;
+                              start += _catalogSegmentSize
+                            )
+                              ChoiceChip(
+                                label: Text(
+                                  '${start + 1}-${math.min(start + _catalogSegmentSize, c.episodes.length)}',
+                                ),
+                                labelStyle: const TextStyle(fontSize: 12),
+                                selected:
+                                    c.currentIndex >= start &&
+                                    c.currentIndex < start + _catalogSegmentSize,
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                onSelected: (_) =>
+                                    _scrollCatalogTo(start, animate: true),
+                              ),
+                          ],
                         ),
                       ),
-                    ),
-                    if (docked)
-                      IconButton(
-                        tooltip: '收起面板',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () =>
-                            setState(() => _dockCollapsed = true),
-                        icon: const Icon(Icons.view_sidebar),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '共 ${c.episodes.length} 集 · ${c.episodeLabel}',
-                  style: const TextStyle(color: Colors.white60),
-                ),
-                if (c.synopsis.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    c.synopsis,
-                    maxLines: docked ? 3 : 5,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 13,
-                      height: 1.45,
-                    ),
+                    ],
                   ),
-                ],
-              ],
-            ),
-          ),
-          Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            children: [
-              if (c.onOpenSeriesDetail != null)
-                TextButton(
-                  onPressed: c.onOpenSeriesDetail,
-                  child: const Text('作品详情'),
                 ),
-              if (c.onComments != null)
-                TextButton(
-                  onPressed: c.onComments,
-                  child: Text('评论 ${c.commentCount}'),
+              ),
+            Expanded(
+              child: GridView.builder(
+                controller: _catalogController,
+                padding: const EdgeInsets.fromLTRB(
+                  _catalogGridPadding,
+                  0,
+                  _catalogGridPadding,
+                  16,
                 ),
-              if (c.onOpenOfflineCache != null)
-                TextButton(
-                  onPressed: c.onOpenOfflineCache,
-                  child: const Text('下载'),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: _catalogColumns,
+                  mainAxisSpacing: _catalogSpacing,
+                  crossAxisSpacing: _catalogSpacing,
+                  childAspectRatio: _catalogAspectRatio,
                 ),
-              if (c.onOpenListenMode != null)
-                TextButton(
-                  onPressed: c.onOpenListenMode,
-                  child: const Text('听剧'),
-                ),
-              if (c.onOpenRelatedSeries != null)
-                TextButton(
-                  onPressed: c.onOpenRelatedSeries,
-                  child: const Text('同系列'),
-                ),
-            ],
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text('选集', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-          // 长剧（如 600+ 集）逐行翻太慢：给一段 50 集的区间跳集，
-          // 外加一枚随时回到当前集的定位 chip。排布用流式换行：旧版横向
-          // 滚动列表在 304 宽面板里只露得出前两三枚，第 4 段起被切且没有
-          // 任何可横滑的提示（滚轮在这一行还是竖向、滑不动），等于不存
-          // 在；换行后全部段一目了然，长剧多占几行是已知取舍。
-          if (c.episodes.length > _catalogSegmentSize)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.my_location, size: 14),
-                    label: const Text('当前集'),
-                    labelStyle: const TextStyle(fontSize: 12),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onPressed: () =>
-                        _scrollCatalogTo(c.currentIndex, animate: true),
+                itemCount: c.episodes.length,
+                itemBuilder: (context, index) => FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    backgroundColor: index == c.currentIndex
+                        ? const Color(0xffef5038)
+                        : const Color(0xff2c2c30),
+                    foregroundColor:
+                        c.watchedEpisodes.contains(index) &&
+                            index != c.currentIndex
+                        ? Colors.white54
+                        : Colors.white,
                   ),
-                  for (
-                    var start = 0;
-                    start < c.episodes.length;
-                    start += _catalogSegmentSize
-                  )
-                    ChoiceChip(
-                      label: Text(
-                        '${start + 1}-${math.min(start + _catalogSegmentSize, c.episodes.length)}',
-                      ),
-                      labelStyle: const TextStyle(fontSize: 12),
-                      selected:
-                          c.currentIndex >= start &&
-                          c.currentIndex < start + _catalogSegmentSize,
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      onSelected: (_) =>
-                          _scrollCatalogTo(start, animate: true),
-                    ),
-                ],
-              ),
-            ),
-          Expanded(
-            child: GridView.builder(
-              controller: _catalogController,
-              padding: const EdgeInsets.fromLTRB(
-                _catalogGridPadding,
-                0,
-                _catalogGridPadding,
-                16,
-              ),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: _catalogColumns,
-                mainAxisSpacing: _catalogSpacing,
-                crossAxisSpacing: _catalogSpacing,
-                childAspectRatio: _catalogAspectRatio,
-              ),
-              itemCount: c.episodes.length,
-              itemBuilder: (context, index) => FilledButton.tonal(
-                style: FilledButton.styleFrom(
-                  padding: EdgeInsets.zero,
-                  backgroundColor: index == c.currentIndex
-                      ? const Color(0xffef5038)
-                      : const Color(0xff2c2c30),
-                  foregroundColor:
-                      c.watchedEpisodes.contains(index) &&
-                          index != c.currentIndex
-                      ? Colors.white54
-                      : Colors.white,
+                  onPressed: () => c.onSelectEpisode(index),
+                  child: Text('${index + 1}'),
                 ),
-                onPressed: () => c.onSelectEpisode(index),
-                child: Text('${index + 1}'),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
@@ -673,21 +689,33 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                         ),
                                         icon: const Icon(Icons.tune),
                                       ),
-                                    PopupMenuButton<double>(
-                                      tooltip: '倍速',
-                                      initialValue: _rate,
-                                      onSelected: (v) {
-                                        setState(() => _rate = v);
-                                        unawaited(
-                                          widget.onRateSelected(v),
-                                        );
-                                      },
-                                      itemBuilder: (_) => [
+                                    _DesktopPlayerMenu(
+                                      label: '倍速',
+                                      items: [
                                         for (final rate
                                             in PlayerPreferences
                                                 .playbackRates)
-                                          PopupMenuItem(
-                                            value: rate,
+                                          MenuItemButton(
+                                            style: rate == _rate
+                                                ? ButtonStyle(
+                                                    backgroundColor:
+                                                        WidgetStatePropertyAll(
+                                                          Theme.of(
+                                                            context,
+                                                          ).highlightColor,
+                                                        ),
+                                                  )
+                                                : null,
+                                            onPressed: () {
+                                              setState(
+                                                () => _rate = rate,
+                                              );
+                                              unawaited(
+                                                widget.onRateSelected(
+                                                  rate,
+                                                ),
+                                              );
+                                            },
                                             child: Text('${rate}x'),
                                           ),
                                       ],
@@ -702,28 +730,17 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                             .qualityVariants
                                             .isNotEmpty &&
                                         c.onQualitySelected != null)
-                                      PopupMenuButton<int>(
-                                        tooltip: '清晰度',
-                                        onSelected: (i) =>
-                                            c.onQualitySelected!(
-                                              c.qualityVariants[i],
-                                            ),
-                                        itemBuilder: (_) => [
-                                          for (
-                                            var i = 0;
-                                            i <
-                                                c
-                                                    .qualityVariants
-                                                    .length;
-                                            i++
-                                          )
-                                            PopupMenuItem(
-                                              value: i,
-                                              child: Text(
-                                                c
-                                                    .qualityVariants[i]
-                                                    .name,
-                                              ),
+                                      _DesktopPlayerMenu(
+                                        label: '清晰度',
+                                        items: [
+                                          for (final variant
+                                              in c.qualityVariants)
+                                            MenuItemButton(
+                                              onPressed: () =>
+                                                  c.onQualitySelected!(
+                                                    variant,
+                                                  ),
+                                              child: Text(variant.name),
                                             ),
                                         ],
                                         child: const Padding(
@@ -879,6 +896,65 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
             ),
           ),
         ),
+      ),
+    ),
+  );
+}
+
+/// 桌面控制条弹出菜单（倍速/清晰度）：`PopupMenuButton` 向下弹出、矮窗
+/// 下会被窗口底边切掉且不可滚动。改走 [MenuAnchor]：点开前按锚点按钮在
+/// overlay 中的纵坐标算 `reservedPadding`，把按钮下方的控制条高度也预
+/// 留出来；上方空间不足时菜单自动向上翻转，并在高度上限内滚动。
+class _DesktopPlayerMenu extends StatefulWidget {
+  const _DesktopPlayerMenu({
+    required this.label,
+    required this.items,
+    required this.child,
+  });
+
+  final String label;
+  final List<Widget> items;
+  final Widget child;
+
+  @override
+  State<_DesktopPlayerMenu> createState() => _DesktopPlayerMenuState();
+}
+
+class _DesktopPlayerMenuState extends State<_DesktopPlayerMenu> {
+  EdgeInsets _reservedPadding = const EdgeInsets.all(8);
+
+  @override
+  Widget build(BuildContext context) => MenuAnchor(
+    style: const MenuStyle(alignment: AlignmentDirectional.bottomStart),
+    reservedPadding: _reservedPadding,
+    consumeOutsideTap: true,
+    menuChildren: widget.items,
+    builder: (context, controller, child) => Tooltip(
+      message: widget.label,
+      child: InkWell(
+        onTap: () {
+          if (controller.isOpen) {
+            controller.close();
+            return;
+          }
+          final button = context.findRenderObject()! as RenderBox;
+          final overlay =
+              Overlay.of(context).context.findRenderObject()! as RenderBox;
+          final top = button.localToGlobal(Offset.zero, ancestor: overlay).dy;
+          final padding = MediaQuery.paddingOf(context);
+          // 控制条也在锚点下方，把它一并预留：MenuAnchor 会在上方空间
+          // 不足时向上翻转，并在算出的高度上限内滚动菜单。
+          setState(() {
+            _reservedPadding = EdgeInsets.fromLTRB(
+              padding.left + 8,
+              padding.top + 8,
+              padding.right + 8,
+              math.max(padding.bottom + 8, overlay.size.height - top + 4),
+            );
+          });
+          controller.open();
+        },
+        child: widget.child,
       ),
     ),
   );
