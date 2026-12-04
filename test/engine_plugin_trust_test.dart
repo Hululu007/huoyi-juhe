@@ -87,6 +87,71 @@ void main() {
     });
   });
 
+  group('EngineTrust.evaluate 血统感知（2026-12-04）', () {
+    // 轮换后宿主：现行签名者是新钥，血统＝[旧钥， 新钥]。own 是
+    // 测试既有合成值，这里充当「旧钥」；newOwn 是另一合成值充
+    // 当「新钥」。
+    final newOwn = '525D35C6${'22' * 28}';
+
+    test('旧钥单签引擎包＋轮换宿主（传血统）→ trusted', () {
+      expect(
+        EngineTrust.evaluate(
+          info: info(cert: own),
+          ownCertSha256: newOwn,
+          ownCertLineageSha256: [own, newOwn],
+        ),
+        EngineTrustVerdict.trusted,
+      );
+    });
+
+    test('同一场景不传血统 → certMismatch（旧口径回归不变）', () {
+      expect(
+        EngineTrust.evaluate(info: info(cert: own), ownCertSha256: newOwn),
+        EngineTrustVerdict.certMismatch,
+      );
+    });
+
+    test('血统外的证书哪怕传了血统仍 → certMismatch', () {
+      expect(
+        EngineTrust.evaluate(
+          info: info(cert: 'aa' * 32),
+          ownCertSha256: newOwn,
+          ownCertLineageSha256: [own, newOwn],
+        ),
+        EngineTrustVerdict.certMismatch,
+      );
+    });
+
+    test('血统值带冒号/大写形态同样命中（归一化后比对）', () {
+      final colonOwn = List.generate(
+        32,
+        (i) => own.substring(i * 2, i * 2 + 2),
+      ).join(':');
+      expect(
+        EngineTrust.evaluate(
+          info: info(cert: own),
+          ownCertSha256: newOwn,
+          ownCertLineageSha256: [colonOwn],
+        ),
+        EngineTrustVerdict.trusted,
+      );
+    });
+
+    test('血统为空列表与不传等价；包名门仍先于血统判', () {
+      expect(
+        EngineTrust.evaluate(
+          info: info(
+            packageName: 'com.dsplayer.plugin.mpv',
+            cert: own,
+          ),
+          ownCertSha256: newOwn,
+          ownCertLineageSha256: [own, newOwn],
+        ),
+        EngineTrustVerdict.packageNotAllowed,
+      );
+    });
+  });
+
   group('normalizeCertFingerprint', () {
     test('大小写/冒号/空格都归一，格式不同同值相等', () {
       final colonForm = List.generate(
@@ -124,6 +189,7 @@ void main() {
     test('桌面环境全部降级为未装/读不到，不抛', () async {
       final host = EnginePluginHost();
       expect(await host.ownCertSha256(), isNull);
+      expect(await host.ownCertLineageSha256(), isEmpty);
       final info = await host.packageInfo('com.fanren.engine.python');
       expect(info.installed, isFalse);
       expect(await host.archiveInfo('/nonexistent.apk'), isNull);

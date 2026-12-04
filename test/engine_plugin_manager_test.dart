@@ -141,6 +141,32 @@ void main() {
       );
     });
 
+    test('已装旧钥引擎包＋轮换宿主（传血统）→ 不误判外来包', () {
+      // own 在此充当轮换前旧钥；宿主现行签名者已是新钥。若不传
+      // 血统，旧钥包会被判 untrustedInstalled（2026-12-04 实报
+      // 的同族病：宿主升 +6 后已装引擎包被判不可信）。
+      final rotatedOwn = 'ab' * 32;
+      expect(
+        negotiateEngine(
+          entry: entry(),
+          installed: pkgInfo(installed: true, versionName: '1.0.0', cert: own),
+          ownCertSha256: rotatedOwn,
+          hostVersion: '2026.12.2',
+        ),
+        EngineNegotiation.untrustedInstalled,
+      );
+      expect(
+        negotiateEngine(
+          entry: entry(),
+          installed: pkgInfo(installed: true, versionName: '1.0.0', cert: own),
+          ownCertSha256: rotatedOwn,
+          hostVersion: '2026.12.2',
+          ownCertLineageSha256: [own, rotatedOwn],
+        ),
+        EngineNegotiation.current,
+      );
+    });
+
     test('已装但被系统停用 → disabledBySystem', () {
       expect(
         negotiateEngine(

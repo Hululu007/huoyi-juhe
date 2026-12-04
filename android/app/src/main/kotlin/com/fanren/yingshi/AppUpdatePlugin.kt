@@ -74,6 +74,21 @@ class AppUpdatePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(null)
                 }
             }
+            // 宿主签名血统全量回读（现行＋历史，换行分隔）：信任
+            // 校验的血统感知口径用——引擎包由血统内任一把凡人钥
+            // 签出（例如轮换前出厂的旧钥单签包）与现行签名者同
+            // 属一个签名身份。判定仍在 Dart 侧，这里只回读事实。
+            "ownCertLineageSha256" -> {
+                try {
+                    val info = ctx.packageManager.getPackageInfo(
+                        ctx.packageName,
+                        signingFlags(),
+                    )
+                    result.success(signingCertLineageSha256(info))
+                } catch (e: Exception) {
+                    result.success(null)
+                }
+            }
             "packageInfo" -> packageInfo(
                 ctx,
                 call.argument<String>("package").orEmpty(),
@@ -129,6 +144,10 @@ class AppUpdatePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             PackageManager.GET_SIGNATURES
         }
 
+    private fun sha256Hex(certBytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(certBytes)
+            .joinToString("") { "%02x".format(it) }
+
     /// 当前签名者证书的 SHA-256（hex 小写）：apkContentsSigners
     /// 恒为现行签名者（轮换后是新钥），与「同钥同签」口径一致；
     /// 不取 signingCertificateHistory（其首位是轮换前的旧证书）。
@@ -140,9 +159,24 @@ class AppUpdatePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             info.signatures
         }
         val cert = signatures?.firstOrNull() ?: return null
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(cert.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
+        return sha256Hex(cert.toByteArray())
+    }
+
+    /// 宿主签名血统的全部证书 SHA-256（换行分隔，hex 小写）：
+    /// signingCertificateHistory（自轮换前的旧证书起）＋现行签名
+    /// 者，去重保序。API 28 以下无历史概念，只回现行值。
+    private fun signingCertLineageSha256(info: PackageInfo): String? {
+        val digests = LinkedHashSet<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.signingCertificateHistory
+                ?.forEach { digests.add(sha256Hex(it.toByteArray())) }
+            info.signingInfo?.apkContentsSigners
+                ?.forEach { digests.add(sha256Hex(it.toByteArray())) }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.forEach { digests.add(sha256Hex(it.toByteArray())) }
+        }
+        return if (digests.isEmpty()) null else digests.joinToString("\n")
     }
 
     private fun packageInfoMap(info: PackageInfo): Map<String, Any?> {

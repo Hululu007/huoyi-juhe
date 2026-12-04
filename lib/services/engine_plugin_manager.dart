@@ -100,16 +100,23 @@ enum EngineNegotiation {
 }
 
 /// 协商纯函数：判定顺序先安全（已装先验签）、再状态、后版本。
+/// [ownCertLineageSha256] 宿主签名血统：已装引擎包由血统内凡
+/// 人钥签出（轮换前旧钥单签包）同样可信，不误判外来包。
 EngineNegotiation negotiateEngine({
   required EnginePluginEntry? entry,
   required EnginePackageInfo installed,
   required String? ownCertSha256,
   required String hostVersion,
+  Iterable<String> ownCertLineageSha256 = const [],
   String platform = 'android',
   String abi = '',
 }) {
   if (installed.installed) {
-    if (!EngineTrust.isTrusted(info: installed, ownCertSha256: ownCertSha256)) {
+    if (!EngineTrust.isTrusted(
+      info: installed,
+      ownCertSha256: ownCertSha256,
+      ownCertLineageSha256: ownCertLineageSha256,
+    )) {
       return EngineNegotiation.untrustedInstalled;
     }
     if (!installed.enabled) return EngineNegotiation.disabledBySystem;
@@ -253,6 +260,7 @@ class EnginePluginManager {
     String abi = '',
   }) async {
     final ownCert = await _host.ownCertSha256();
+    final ownLineage = await _host.ownCertLineageSha256();
     final records = await _readRecordMap();
     final states = <EngineState>[];
     var recordsChanged = false;
@@ -270,6 +278,7 @@ class EnginePluginManager {
         installed: info,
         ownCertSha256: ownCert,
         hostVersion: hostVersion,
+        ownCertLineageSha256: ownLineage,
         abi: abi,
       );
       // 已装却无账（本地文件装的、或装完没走确认链）：按系统
@@ -309,12 +318,14 @@ class EnginePluginManager {
     required String hostVersion,
   }) async {
     final ownCert = await _host.ownCertSha256();
+    final ownLineage = await _host.ownCertLineageSha256();
     final info = await _host.packageInfo(entry.pkg ?? '');
     final negotiation = negotiateEngine(
       entry: entry,
       installed: info,
       ownCertSha256: ownCert,
       hostVersion: hostVersion,
+      ownCertLineageSha256: ownLineage,
     );
     if (info.installed &&
         negotiation != EngineNegotiation.untrustedInstalled) {
