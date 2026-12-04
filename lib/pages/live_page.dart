@@ -19,8 +19,10 @@ import '../services/whos_live_bridge.dart';
 import '../source_picker_sheet.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'live_player_page.dart';
+import '../widgets/mine/plugin_market_page.dart';
 import 'live_status_panel.dart';
 import 'mine_page.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 直播页：对齐魔蚁定版 live_screen.dart 的结构与做法。
@@ -67,8 +69,7 @@ Future<LiveEpgGuide> Function(LiveSource source)? liveEpgLoaderForTest;
 /// file_selector 选文件（返回值同 pickTextFile：文件名 + 全文，
 /// null 表示用户取消）。生产路径始终为 null。
 @visibleForTesting
-Future<({String name, String content})?> Function()?
-liveLocalFilePickerForTest;
+Future<({String name, String content})?> Function()? liveLocalFilePickerForTest;
 
 class _LivePageState extends State<LivePage> {
   static const _favouritesId = '__favourites';
@@ -98,9 +99,7 @@ class _LivePageState extends State<LivePage> {
 
   void _subscriptionsChanged() {
     if (!mounted) return;
-    setState(
-      () => _subscriptions = LiveSubscriptionStore.instance.items,
-    );
+    setState(() => _subscriptions = LiveSubscriptionStore.instance.items);
   }
 
   /// 默认源加载是否已经启动过（进页立即启动，不再等导入频道
@@ -290,7 +289,11 @@ class _LivePageState extends State<LivePage> {
   ///（订阅拉取失败 / 内容为空 / 未解析到任何频道等，各说各的）。
   static String _importErrorText(Object error) {
     var text = error.toString();
-    for (final prefix in const ['StateError: ', 'FormatException: ', 'Bad state: ']) {
+    for (final prefix in const [
+      'StateError: ',
+      'FormatException: ',
+      'Bad state: ',
+    ]) {
       if (text.startsWith(prefix)) text = text.substring(prefix.length);
     }
     return text;
@@ -453,9 +456,8 @@ class _LivePageState extends State<LivePage> {
     try {
       final result = await future.timeout(
         _loadWatchdogLimit,
-        onTimeout: () => throw TimeoutException(
-          '直播加载超时：$step 超过 20 秒没有返回，请点「重试」',
-        ),
+        onTimeout: () =>
+            throw TimeoutException('直播加载超时：$step 超过 20 秒没有返回，请点「重试」'),
       );
       debugPrint(
         '[直播耗时] 源=${_source.name} 步骤=$step '
@@ -639,7 +641,8 @@ class _LivePageState extends State<LivePage> {
   void _applyPage() {
     setState(() {
       _channels = _allChannels.take(_page * _pageSize).toList();
-      _hasMore = _source.paginated &&
+      _hasMore =
+          _source.paginated &&
           (_allChannels.length > _page * _pageSize || _whosLibHasMore);
     });
   }
@@ -717,10 +720,7 @@ class _LivePageState extends State<LivePage> {
             )
           : source.protocol == LiveProtocol.api
           ? await _guardedStep('拉频道', fetchApiChannels(source, platform))
-          : await _guardedStep(
-              '拉频道',
-              fetchPingtaiChannels(source, platform),
-            );
+          : await _guardedStep('拉频道', fetchPingtaiChannels(source, platform));
       if (!mounted || gen != _loadGeneration) return;
       if (!append) _lastGood = (group: id, channels: channels);
       setState(() {
@@ -931,10 +931,7 @@ class _LivePageState extends State<LivePage> {
                       trailing: playing
                           ? const Chip(label: Text('正在播'))
                           : catchupUrl != null
-                          ? const Icon(
-                              Icons.replay_rounded,
-                              color: moyiCyan,
-                            )
+                          ? const Icon(Icons.replay_rounded, color: moyiCyan)
                           : null,
                       onTap: catchupUrl != null
                           ? () => Navigator.of(sheetContext).pop(item)
@@ -966,17 +963,15 @@ class _LivePageState extends State<LivePage> {
       end: programme.end,
     );
     if (url == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('这个节目生成不了回看地址')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('这个节目生成不了回看地址')));
       return;
     }
     final index = _channels.indexWhere((entry) => entry.key == channel.key);
     if (index < 0) return;
     unawaited(_loadInline(index, overrideUrl: url));
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('回看：${programme.title}')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('回看：${programme.title}')));
   }
 
   Future<void> _openFullscreen() async {
@@ -1038,11 +1033,7 @@ class _LivePageState extends State<LivePage> {
   /// 内嵌起播：[route] 指定线路（缺省时同频道沿用当前线路、
   /// 换频道回线路 0）；[overrideUrl] 是回看起播用的现成地址，
   /// 给了就直接播它、不再按线路取址。
-  Future<void> _loadInline(
-    int index, {
-    int? route,
-    String? overrideUrl,
-  }) async {
+  Future<void> _loadInline(int index, {int? route, String? overrideUrl}) async {
     if (_channels.isEmpty) return;
     _sleepTimer.clearSleepPaused();
     final generation = ++_playerGeneration;
@@ -1083,8 +1074,7 @@ class _LivePageState extends State<LivePage> {
       // 策略拦掉（列表能拉、一点播就失败），先走本地中继转成 127.0.0.1。
       // 多线路频道按当前线路取址（与全屏页 _loadChannel 同口径）。
       var playUrl =
-          overrideUrl ??
-          channel.urls[_route.clamp(0, channel.urls.length - 1)];
+          overrideUrl ?? channel.urls[_route.clamp(0, channel.urls.length - 1)];
       if (overrideUrl == null &&
           _source.protocol == LiveProtocol.api &&
           playUrl.isEmpty) {
@@ -1450,8 +1440,7 @@ class _LivePageState extends State<LivePage> {
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     tooltip: favourite ? '取消收藏' : '收藏频道',
-                    onPressed: () =>
-                        unawaited(_store.toggleFavourite(channel)),
+                    onPressed: () => unawaited(_store.toggleFavourite(channel)),
                     icon: Icon(
                       favourite
                           ? Icons.star_rounded
@@ -1561,10 +1550,7 @@ class _LivePageState extends State<LivePage> {
                             fontSize: 13,
                           ),
                         ),
-                        const Divider(
-                          color: moyiDarkCardBorder,
-                          height: 8,
-                        ),
+                        const Divider(color: moyiDarkCardBorder, height: 8),
                         Text(
                           '即将播放：$next',
                           key: const ValueKey('live-epg-next'),
@@ -1763,6 +1749,21 @@ class _LivePageState extends State<LivePage> {
         icon: Icons.wifi_off_rounded,
         onRetry: () =>
             sourceFailed ? unawaited(_loadPlatforms()) : _loadChannels(_group),
+        // R24 直达入口：错误是缺直播数据包时（段3 R16 收口后
+        // 内置清单已摘、数据靠市场数据包），面板直接给去市场
+        // 装数据包的路，不让用户对着报错自己找。
+        secondaryAction: error.contains('数据包')
+            ? TextButton(
+                child: const Text('去插件市场装数据包'),
+                onPressed: () => unawaited(
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PluginMarketPage(),
+                    ),
+                  ),
+                ),
+              )
+            : null,
       );
     }
     if (_channels.isEmpty) {
@@ -1841,9 +1842,7 @@ class _LivePageState extends State<LivePage> {
         decoration: BoxDecoration(
           gradient: selected ? moyiSelectedGradient : null,
           color: selected ? null : moyiDarkCardFill,
-          border: selected
-              ? null
-              : Border.all(color: moyiDarkCardBorder),
+          border: selected ? null : Border.all(color: moyiDarkCardBorder),
           borderRadius: BorderRadius.circular(10),
         ),
         child: child,

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../widgets/mine/plugin_market_page.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'actress_av_style.dart';
 import 'actress_avatar.dart';
@@ -212,7 +213,6 @@ class _ActressListPageState extends State<ActressListPage> {
   Duration get _nextTimeout =>
       ActressListPage.listTimeoutOverride ?? _loadMoreTimeout;
 
-
   /// 刷新中（筛选切换时）：旧列表留着当底，只在列表顶露一条细进度条，
   /// 不清列表、不转大圈，滚动位置天然保住。首屏第一次加载仍走
   /// _loading 大转圈（2026-11-24 切换不重载）。
@@ -343,10 +343,10 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 恢复/删除），同样清缓存重读。
   var _seenDataGeneration = 0;
 
-
   /// 影视库 db 兜底（内部工作库），本页自己建的时候持有，
   /// 退出时关掉连接。
   FilmLibraryService? _filmDbService;
+
   /// 只出作品的站源（nvku）：站上只有作品没有人物名册，选了它就切
   /// 到作品网格按站点分类翻页，不再按人物过滤（否则永远是「该站
   /// 暂无匹配人物」）。
@@ -520,6 +520,7 @@ class _ActressListPageState extends State<ActressListPage> {
     // 不自动爬取（2026-11-20 用户令）：打开只读本地，不自动起爬、
     // 不后台自动续爬、不自动生成；只等用户手动点刷新/重试/同步。
   }
+
   /// 总览（头顶人数）带守卫地读（2026-11-26 加载优化）：包
   /// try/catch + 首屏超时。原来 _bootstrap 里裸 await：总览抛错
   /// 会把整个 bootstrap 打断（名单跟着不加载），慢查会把名单
@@ -611,9 +612,7 @@ class _ActressListPageState extends State<ActressListPage> {
         setState(() {
           _noLibraryDb = noDb;
         });
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(actressReloadErrorText(result.error!))),
         );
         // 库被删掉/回到未导入：名单切回 JavDB 合并段（本地侧
@@ -702,9 +701,8 @@ class _ActressListPageState extends State<ActressListPage> {
     } catch (e) {
       if (!mounted) return;
       final friendly = ActressDbTaskController.friendlySqlImportError('$e');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(friendly)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendly)));
       if (isAllFilesAccessDeniedText(friendly)) {
         await AllFilesAccessPromptCoordinator.instance.maybeShow(
           context,
@@ -734,9 +732,7 @@ class _ActressListPageState extends State<ActressListPage> {
       case ActressDbFileKind.station:
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('这份是磁力分类库或站点库，请到「数据库管理」页用统一导入口导入'),
-          ),
+          const SnackBar(content: Text('这份是磁力分类库或站点库，请到「数据库管理」页用统一导入口导入')),
         );
       case ActressDbFileKind.unknown:
         if (!mounted) return;
@@ -768,10 +764,8 @@ class _ActressListPageState extends State<ActressListPage> {
   void _onTaskControllerChanged() {
     if (!mounted) return;
     setState(() {});
-    final swapped =
-        _taskController.swapGeneration != _seenSwapGeneration;
-    final mutated =
-        _taskController.dataGeneration != _seenDataGeneration;
+    final swapped = _taskController.swapGeneration != _seenSwapGeneration;
+    final mutated = _taskController.dataGeneration != _seenDataGeneration;
     if (swapped || mutated) {
       _seenSwapGeneration = _taskController.swapGeneration;
       _seenDataGeneration = _taskController.dataGeneration;
@@ -998,9 +992,9 @@ class _ActressListPageState extends State<ActressListPage> {
     } catch (e) {
       if (!mounted || generation != _generation) return;
       setState(() => _loadingMore = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('加载更多失败：${_shortLoadError(e)}')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('加载更多失败：${_shortLoadError(e)}')));
     }
   }
 
@@ -1027,9 +1021,8 @@ class _ActressListPageState extends State<ActressListPage> {
       final detail = await widget.repository.detail(drama);
       if (!mounted) return;
       if (detail.episodes.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('这条没有可播地址')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('这条没有可播地址')));
         return;
       }
       await pushPlayer<void>(
@@ -1041,9 +1034,8 @@ class _ActressListPageState extends State<ActressListPage> {
       );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('这条暂时取不到播放地址')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('这条暂时取不到播放地址')));
     }
     if (mounted) setState(() {});
   }
@@ -1201,9 +1193,9 @@ class _ActressListPageState extends State<ActressListPage> {
     } catch (e) {
       if (!mounted || generation != _generation) return;
       setState(() => _loadingMore = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('加载更多失败：${_shortLoadError(e)}')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('加载更多失败：${_shortLoadError(e)}')));
     }
   }
 
@@ -1247,10 +1239,8 @@ class _ActressListPageState extends State<ActressListPage> {
       final seen = <String>{
         for (final person in _persons)
           normalizeActressJsonName(person.displayName),
-        for (final actor in _javdbActors)
-          normalizeActressJsonName(actor.name),
-        for (final actor in _missavActors)
-          normalizeActressJsonName(actor.name),
+        for (final actor in _javdbActors) normalizeActressJsonName(actor.name),
+        for (final actor in _missavActors) normalizeActressJsonName(actor.name),
       };
       final fresh = <RosterPerson>[];
       for (final person in result.persons) {
@@ -1339,8 +1329,7 @@ class _ActressListPageState extends State<ActressListPage> {
       }
       if (!mounted || token != _javdbToken) return;
       final seen = <String>{
-        for (final actor in _javdbActors)
-          normalizeActressJsonName(actor.name),
+        for (final actor in _javdbActors) normalizeActressJsonName(actor.name),
       };
       final fresh = <JavdbActor>[];
       for (final actor in rows) {
@@ -1523,10 +1512,8 @@ class _ActressListPageState extends State<ActressListPage> {
       isScrollControlled: true,
       showDragHandle: true,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      builder: (_) => _ActressSettingsSheet(
-        host: this,
-        showManageEntry: !fromHost,
-      ),
+      builder: (_) =>
+          _ActressSettingsSheet(host: this, showManageEntry: !fromHost),
     );
   }
 
@@ -1570,18 +1557,9 @@ class _ActressListPageState extends State<ActressListPage> {
               _reloadAfterFilterChange();
             },
             itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: ActressSort.worksDesc,
-                child: Text('按作品数'),
-              ),
-              PopupMenuItem(
-                value: ActressSort.nameAsc,
-                child: Text('按名字'),
-              ),
-              PopupMenuItem(
-                value: ActressSort.recentDesc,
-                child: Text('最近更新'),
-              ),
+              PopupMenuItem(value: ActressSort.worksDesc, child: Text('按作品数')),
+              PopupMenuItem(value: ActressSort.nameAsc, child: Text('按名字')),
+              PopupMenuItem(value: ActressSort.recentDesc, child: Text('最近更新')),
             ],
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1627,119 +1605,118 @@ class _ActressListPageState extends State<ActressListPage> {
       appBar: !widget.showTitle
           ? null
           : actressNeonAppBar(
-        toolbarHeight: 40,
-        title: widget.showTitle
-            ? Text(
-                overview == null
-                    ? '演员库'
-                    // 头顶人数只算有入库作品的人（2026-11-20 用户令：
-                    // 要入库才算），只有名册、还没入库作品的人不算。
-                    : '演员库 ${overview.personsWithWorks} 位演员',
-              )
-            : overview == null
-            ? null
-            : Text('${overview.personsWithWorks} 位演员'),
-        actions: _toolbarActions(),
-      ),
+              toolbarHeight: 40,
+              title: widget.showTitle
+                  ? Text(
+                      overview == null
+                          ? '演员库'
+                          // 头顶人数只算有入库作品的人（2026-11-20 用户令：
+                          // 要入库才算），只有名册、还没入库作品的人不算。
+                          : '演员库 ${overview.personsWithWorks} 位演员',
+                    )
+                  : overview == null
+                  ? null
+                  : Text('${overview.personsWithWorks} 位演员'),
+              actions: _toolbarActions(),
+            ),
       body: _withPageBackground(
         Column(
-        children: [
-          if (!widget.showTitle) _buildEmbeddedToolbar(colors),
-          // 2026-11-22 用户令「把演员那一栏所有全部放最顶部」：全部/
-          // 女优/男优 + 排序这一排提到最顶，紧跟工具栏；原先它压在
-          // 绑定行、库瓦片、搜索框下面，要往下翻才够得着。
-          _buildSexFilterRow(),
-          // 2026-11-21 用户令：同步/叠加/现爬不再在顶栏排一排横幅，
-          // 全部收进右上角 ⚙️ 设置弹窗（弹窗里的“同步爬取”小窗可
-          // 随手收回，见 _openSettingsSheet）。
-          if (widget.showTitle)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-              child: _buildSearchField(),
-            ),
-          // 名单页分类片行（「三册全部/中文字幕/…」整排）
-          // 已于 2026-12-02 按用户令整栏摘除：名单恒全量。
-          // 分类作品页改由演员库首页/详情页直达；站源作品
-          // 模式自己的分类行（下面那排）是作品翻页、不在此列。
-          // 「标签」维度已于 2026-11-29 整维撤除（详情页自
-          // 身的标签片不动）。
-          if (_siteWorksMode && _siteCategories.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
+          children: [
+            if (!widget.showTitle) _buildEmbeddedToolbar(colors),
+            // 2026-11-22 用户令「把演员那一栏所有全部放最顶部」：全部/
+            // 女优/男优 + 排序这一排提到最顶，紧跟工具栏；原先它压在
+            // 绑定行、库瓦片、搜索框下面，要往下翻才够得着。
+            _buildSexFilterRow(),
+            // 2026-11-21 用户令：同步/叠加/现爬不再在顶栏排一排横幅，
+            // 全部收进右上角 ⚙️ 设置弹窗（弹窗里的“同步爬取”小窗可
+            // 随手收回，见 _openSettingsSheet）。
+            if (widget.showTitle)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                child: _buildSearchField(),
+              ),
+            // 名单页分类片行（「三册全部/中文字幕/…」整排）
+            // 已于 2026-12-02 按用户令整栏摘除：名单恒全量。
+            // 分类作品页改由演员库首页/详情页直达；站源作品
+            // 模式自己的分类行（下面那排）是作品翻页、不在此列。
+            // 「标签」维度已于 2026-11-29 整维撤除（详情页自
+            // 身的标签片不动）。
+            if (_siteWorksMode && _siteCategories.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final category in _siteCategories) ...[
+                        AvPill(
+                          key: ValueKey('site-category-${category.id}'),
+                          label: category.name,
+                          selected: _siteWorksCategory == category.id,
+                          onTap: () => _setSiteWorksCategory(category.id),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            // 本地库未导入（2026-11-28 用户令）：导入引导降成名
+            // 单上方一条细条，不再整页只剩导入按钮——名单直接出
+            // JavDB 合并段（见 _buildList 的未导入分支）。
+            if (_noLibraryDb) _buildNoDbStrip(colors),
+            // 后台导入中（2026-11-25）：离开设置弹窗也看得见进度，
+            // 旧库照常能看能播；点取消就停（旧库不动）。
+            if (_sqlImportRunning)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
                 child: Row(
                   children: [
-                    for (final category in _siteCategories) ...[
-                      AvPill(
-                        key: ValueKey('site-category-${category.id}'),
-                        label: category.name,
-                        selected: _siteWorksCategory == category.id,
-                        onTap: () =>
-                            _setSiteWorksCategory(category.id),
+                    const SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _sqlImportProgress == null
+                            ? '正在后台导入数据库…（旧库照常能看能播）'
+                            : '正在后台导入数据库…已导入 '
+                                  '${_sqlImportProgress!.statements} 条'
+                                  '（${(_sqlImportProgress!.fraction * 100).toStringAsFixed(0)}%）',
+                        style: const TextStyle(
+                          color: AvStyle.warm,
+                          fontSize: 12,
+                        ),
                       ),
-                      const SizedBox(width: 8),
-                    ],
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: AvStyle.accent,
+                      ),
+                      onPressed: _cancelSqlImport,
+                      child: const Text('取消'),
+                    ),
                   ],
                 ),
               ),
-            ),
-          // 本地库未导入（2026-11-28 用户令）：导入引导降成名
-          // 单上方一条细条，不再整页只剩导入按钮——名单直接出
-          // JavDB 合并段（见 _buildList 的未导入分支）。
-          if (_noLibraryDb) _buildNoDbStrip(colors),
-          // 后台导入中（2026-11-25）：离开设置弹窗也看得见进度，
-          // 旧库照常能看能播；点取消就停（旧库不动）。
-          if (_sqlImportRunning)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-              child: Row(
+            Expanded(
+              child: Stack(
                 children: [
-                  const SizedBox.square(
-                    dimension: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _sqlImportProgress == null
-                          ? '正在后台导入数据库…（旧库照常能看能播）'
-                          : '正在后台导入数据库…已导入 '
-                                '${_sqlImportProgress!.statements} 条'
-                                '（${(_sqlImportProgress!.fraction * 100).toStringAsFixed(0)}%）',
-                      style: const TextStyle(
-                        color: AvStyle.warm,
-                        fontSize: 12,
-                      ),
+                  _buildList(colors),
+                  // 2026-11-24 切换不重载：筛选切换时旧列表留着当底，
+                  // 只在列表顶露一条细进度条（_refreshing）。
+                  if (_refreshing)
+                    const Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: LinearProgressIndicator(minHeight: 2),
                     ),
-                  ),
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: AvStyle.accent,
-                    ),
-                    onPressed: _cancelSqlImport,
-                    child: const Text('取消'),
-                  ),
                 ],
               ),
             ),
-          Expanded(
-            child: Stack(
-              children: [
-                _buildList(colors),
-                // 2026-11-24 切换不重载：筛选切换时旧列表留着当底，
-                // 只在列表顶露一条细进度条（_refreshing）。
-                if (_refreshing)
-                  const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: LinearProgressIndicator(minHeight: 2),
-                  ),
-              ],
-            ),
-          ),
-        ],
+          ],
         ),
       ),
     );
@@ -1751,7 +1728,6 @@ class _ActressListPageState extends State<ActressListPage> {
   Widget _withPageBackground(Widget body) {
     return widget.showTitle ? MoyiPageBackground(child: body) : body;
   }
-
 
   /// 刷新钮（2026-11-30 列表缓存令）：清名单缓存（含落
   /// 盘份）后重查第一页，合并段（JavDB/MissAV 名册）随
@@ -1796,41 +1772,34 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 只服务独立模式。
   List<Widget> _toolbarActions() {
     return [
-              PopupMenuButton<ActressSiteFilter>(
-                key: const ValueKey('actress-site-filter'),
-                tooltip: '站点筛选',
-                initialValue: _source,
-                onSelected: _setSiteFilter,
-                itemBuilder: (_) => [
-                  for (final filter in _siteFilterOptions())
-                    PopupMenuItem(value: filter, child: Text(filter.label)),
-                ],
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.public_outlined,
-                      size: 18,
-                      color: AvStyle.dim,
-                    ),
-                    const SizedBox(width: 2),
-                    Text(
-                      _source.label,
-                      style: const TextStyle(
-                        color: AvStyle.text,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            // 列数切换（2026-12-03）：2/3/4 列轮换。
-            _gridToggleButton(),
-            // 手动刷新（2026-11-30 列表缓存令）：名单平常
-            // 先出缓存不自动重拉，要新数据点这里强刷。
-            _refreshButton(),
-            // 2026-11-21 用户令：右上角“影视库”按钮没用，删掉。
-            _settingsButton(),
+      PopupMenuButton<ActressSiteFilter>(
+        key: const ValueKey('actress-site-filter'),
+        tooltip: '站点筛选',
+        initialValue: _source,
+        onSelected: _setSiteFilter,
+        itemBuilder: (_) => [
+          for (final filter in _siteFilterOptions())
+            PopupMenuItem(value: filter, child: Text(filter.label)),
+        ],
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.public_outlined, size: 18, color: AvStyle.dim),
+            const SizedBox(width: 2),
+            Text(
+              _source.label,
+              style: const TextStyle(color: AvStyle.text, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+      // 列数切换（2026-12-03）：2/3/4 列轮换。
+      _gridToggleButton(),
+      // 手动刷新（2026-11-30 列表缓存令）：名单平常
+      // 先出缓存不自动重拉，要新数据点这里强刷。
+      _refreshButton(),
+      // 2026-11-21 用户令：右上角“影视库”按钮没用，删掉。
+      _settingsButton(),
     ];
   }
 
@@ -1879,9 +1848,7 @@ class _ActressListPageState extends State<ActressListPage> {
           if (!external) Expanded(child: _buildSearchField()),
           if (!leadingLifted) ...[
             Text(
-              _overview == null
-                  ? '演员库'
-                  : '${_overview!.personsWithWorks} 位演员',
+              _overview == null ? '演员库' : '${_overview!.personsWithWorks} 位演员',
               style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -2033,6 +2000,25 @@ class _ActressListPageState extends State<ActressListPage> {
             onPressed: () => unawaited(_openDbManagePage()),
             child: const Text('数据库管理', style: TextStyle(fontSize: 12)),
           ),
+          // R24 直达入口：没库时除了本地导入，还能直接去插件
+          // 市场装数据库包/索引数据包，不必先绕「我的」页。
+          TextButton(
+            key: const ValueKey('actress-list-no-db-market'),
+            style: TextButton.styleFrom(
+              foregroundColor: AvStyle.accent,
+              minimumSize: const Size(0, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => unawaited(
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const PluginMarketPage(),
+                ),
+              ),
+            ),
+            child: const Text('插件市场', style: TextStyle(fontSize: 12)),
+          ),
         ],
       ),
     );
@@ -2158,9 +2144,7 @@ class _ActressListPageState extends State<ActressListPage> {
         if (missavIndex < _missavActors.length) {
           final person = _missavActors[missavIndex];
           return _MissavActorGridCard(
-            key: ValueKey(
-              'actress-missav-actor-${person.sourceId}',
-            ),
+            key: ValueKey('actress-missav-actor-${person.sourceId}'),
             person: person,
             onTap: () => _openMissavActor(person),
           );
@@ -2235,10 +2219,8 @@ class _ActressListPageState extends State<ActressListPage> {
               child: Text(
                 entry.key,
                 key: ValueKey('actress-group-${entry.key}'),
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  color: AvStyle.dim,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(color: AvStyle.dim, fontWeight: FontWeight.bold),
               ),
             ),
           ),
@@ -2637,32 +2619,26 @@ class _ActressSettingsSheetState extends State<_ActressSettingsSheet> {
                 children: [
                   const Icon(Icons.storage_rounded, size: 18),
                   const SizedBox(width: 8),
-                  Expanded(
-                    child: Text('数据库', style: textStyle.titleMedium),
-                  ),
+                  Expanded(child: Text('数据库', style: textStyle.titleMedium)),
                 ],
               ),
             ),
-              // 2026-11-25 .sql 导入：选 .sql / .sql.gz 文件导回主库
-              //（临时库校验通过才换，失败原库不动）。不再要求先绑定
-              // MYTV：导入直接落到内部工作库。
-              ActressSqlImportSection(
-                bound: true,
-                running: host._sqlImportRunning,
-                progress: host._sqlImportProgress,
-                error: host._sqlImportError,
-                lastResult: host._sqlImportResult,
-                onImport: host._sqlImportRunning
-                    ? null
-                    : host._startSqlImport,
-                onCancel: host._sqlImportRunning
-                    ? host._cancelSqlImport
-                    : null,
-              ),
-              // 2026-11-25 数据库管理入口（与导入同区）：库信息、
-              // 表格导入更新、导出、备份恢复、删除数据库都在里面。
-              // 从宿主齿轮打开时宿主弹层已有同一入口，不重复摆。
-              if (widget.showManageEntry)
+            // 2026-11-25 .sql 导入：选 .sql / .sql.gz 文件导回主库
+            //（临时库校验通过才换，失败原库不动）。不再要求先绑定
+            // MYTV：导入直接落到内部工作库。
+            ActressSqlImportSection(
+              bound: true,
+              running: host._sqlImportRunning,
+              progress: host._sqlImportProgress,
+              error: host._sqlImportError,
+              lastResult: host._sqlImportResult,
+              onImport: host._sqlImportRunning ? null : host._startSqlImport,
+              onCancel: host._sqlImportRunning ? host._cancelSqlImport : null,
+            ),
+            // 2026-11-25 数据库管理入口（与导入同区）：库信息、
+            // 表格导入更新、导出、备份恢复、删除数据库都在里面。
+            // 从宿主齿轮打开时宿主弹层已有同一入口，不重复摆。
+            if (widget.showManageEntry)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
                 child: Row(
@@ -2701,15 +2677,15 @@ class _ActressSettingsSheetState extends State<_ActressSettingsSheet> {
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Text(
-                  busy ? '有任务在跑，关掉这个窗也会继续跑；随时点齿轮看进度。' : '全部任务都没在跑。',
-                  style: textStyle.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Text(
+                busy ? '有任务在跑，关掉这个窗也会继续跑；随时点齿轮看进度。' : '全部任务都没在跑。',
+                style: textStyle.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
               ),
+            ),
           ],
         ),
       ),
