@@ -70,6 +70,8 @@ import 'services/short_series_font_scale.dart';
 import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
 import 'services/shelf_store.dart';
+import 'services/secure_key_provider.dart';
+import 'services/startup_failure.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/local_media_proxy.dart';
 import 'services/local_proxy_preferences.dart';
@@ -164,7 +166,7 @@ Future<void> _prepareRuntime() async {
 }
 
 Future<void> _initializeLocalData() async {
-  await Hive.initFlutter();
+  await StartupFailure.run(StartupStage.hive, () => Hive.initFlutter());
   // 以下初始化互相独立（各开各的 box / 各读各的配置），串行等只会把
   // 磁盘 I/O 叠加到冷启动里；并行发起，失败语义与串行时一致：必需项
   // （书架/历史）失败仍使启动失败，可选项各自吞错退化。
@@ -179,10 +181,10 @@ Future<void> _initializeLocalData() async {
   }
 
   await Future.wait<void>([
-    LibraryStore.instance.init(),
+    StartupFailure.run(StartupStage.history, LibraryStore.instance.init),
     // The 加入书架 collection is optional data: a failure here must not block
     // startup, which is why it shares the retryable bootstrap with the history.
-    ShelfStore.instance.init(),
+    StartupFailure.run(StartupStage.shelf, ShelfStore.instance.init),
     // 短剧 feed 的 点赞 也是可选本地数据，与书架同一处理：开箱失败不能让
     // 启动失败，否则一个纯装饰性的集合会拖住短剧页之外的所有功能。
     optional(() async {
@@ -649,6 +651,8 @@ class _AppBootstrapState extends State<AppBootstrap> {
   bool _initializing = false;
   bool _ready = false;
   bool _failed = false;
+  StartupStage? _failedStage;
+  String _failureDiagnostics = '';
   Future<void>? _backendFuture;
 
   @override
@@ -674,13 +678,51 @@ class _AppBootstrapState extends State<AppBootstrap> {
     try {
       await (widget.initializer ?? _initializeLocalData)();
       if (mounted) setState(() => _ready = true);
-    } catch (_) {
-      // 这里不写日志：启动失败发生在持久化开启之前，而 AppLog 的写入会排到
-      // 那条尚未完成的 I/O 之后（test/app_bootstrap_test.dart 的失败路径用例
-      // 因此会挂到超时）。失败本身已经由界面的重试入口与 runZonedGuarded 呈现。
-      if (mounted) setState(() => _failed = true);
+    } catch (error, stack) {
+      final failure = error is StartupFailure ? error : null;
+      AppLog.e(
+        'startup',
+        '本地数据初始化失败，阶段：${failure?.stage.label ?? '未知'}',
+        error: failure?.cause ?? error,
+        stack: stack,
+      );
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _failedStage = failure?.stage;
+          _failureDiagnostics = formatLogLines(
+            AppLog.instance.entries
+                .where((entry) => entry.tag == 'startup' || entry.tag == 'keys')
+                .toList()
+                .reversed
+                .take(20)
+                .toList(),
+          );
+        });
+      }
     } finally {
       _initializing = false;
+    }
+  }
+
+  void _retry() {
+    if (_initializing || _ready) return;
+    SecureKeyProvider.instance.retryFailedLoads();
+    _initialize();
+  }
+
+  Future<void> _copyDiagnostics() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: _failureDiagnostics));
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已复制诊断，请粘贴到问题反馈中')));
+    } on PlatformException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('复制失败，请重试或长按下方日志复制')));
     }
   }
 
@@ -706,15 +748,46 @@ class _AppBootstrapState extends State<AppBootstrap> {
                 Text(_failed ? '无法读取本地数据' : '正在读取本地数据…'),
                 if (_failed) ...[
                   const SizedBox(height: 8),
-                  // 旧文案写「请检查设备可用空间」是误导：这道门失败
-                  // 的真实原因多为数据目录/密钥/偏好等平台存储异常，
-                  // 与空间无关（20261129 真机实报：空间剩 100 多 GB
-                  // 照样挡门）。文案只说事实：暂时打不开、请重试。
-                  const Text('本地数据暂时无法打开，请重试。', textAlign: TextAlign.center),
+                  Text(
+                    _failedStage?.hint ?? '本地数据初始化失败，请重试；若仍失败，请提供应用日志。',
+                    textAlign: TextAlign.center,
+                  ),
                   const SizedBox(height: 16),
-                  OutlinedButton(
-                    onPressed: _initialize,
-                    child: const Text('重试'),
+                  Wrap(
+                    spacing: 12,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _retry,
+                        child: const Text('重试'),
+                      ),
+                      TextButton(
+                        onPressed: _copyDiagnostics,
+                        child: const Text('复制诊断'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('诊断日志（可长按复制）'),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    height: 240,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: SelectableText(
+                        _failureDiagnostics,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ],

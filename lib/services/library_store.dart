@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_log.dart';
 import 'encrypted_hive.dart';
 import 'reader_underline_store.dart';
+import 'startup_failure.dart';
 
 part 'history_trim.dart';
 
@@ -163,9 +164,18 @@ class LibraryStore implements ReaderStore {
       _initDegraded = false;
     }
     try {
-      _histBox = await EncryptedHive.openBox(Hive, _histBoxName);
-      _readTimeBox = await EncryptedHive.openBox(Hive, _readTimeBoxName);
-      _watchedBox = await EncryptedHive.openBox(Hive, _watchedBoxName);
+      _histBox = await StartupFailure.run(
+        StartupStage.history,
+        () => EncryptedHive.openBox(Hive, _histBoxName),
+      );
+      _readTimeBox = await StartupFailure.run(
+        StartupStage.readingStatistics,
+        () => EncryptedHive.openBox(Hive, _readTimeBoxName),
+      );
+      _watchedBox = await StartupFailure.run(
+        StartupStage.watchedEpisodes,
+        () => EncryptedHive.openBox(Hive, _watchedBoxName),
+      );
       // Hive has a directory now, so optional boxes may be opened too.
       ReaderUnderlineStore.hiveReady = true;
       await _migrateFromSp();
@@ -182,7 +192,7 @@ class LibraryStore implements ReaderStore {
       }
       // Upgrade path: bound records written before retention existed, and enforce
       // the identity cap on an already oversized box.
-      await _sweepReadTime();
+      await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
     } catch (error, stack) {
       // 打开/迁移/清扫任一步失败都不许再把整个 App 挡死在启动门
       // 外（20261129 真机实报：安全存储密钥一时读不到时
@@ -219,7 +229,10 @@ class LibraryStore implements ReaderStore {
   Future<void> _openDegradedBoxes() async {
     final dir = await EncryptedHive.degradedFallbackDir(segment: 'library');
     _histBox = await Hive.openBox<dynamic>(_histBoxName, path: dir.path);
-    _readTimeBox = await Hive.openBox<dynamic>(_readTimeBoxName, path: dir.path);
+    _readTimeBox = await Hive.openBox<dynamic>(
+      _readTimeBoxName,
+      path: dir.path,
+    );
     _watchedBox = await Hive.openBox<dynamic>(_watchedBoxName, path: dir.path);
   }
 
@@ -298,7 +311,10 @@ class LibraryStore implements ReaderStore {
   }
 
   Future<void> _migrateFromSp() async {
-    final sp = await SharedPreferences.getInstance();
+    final sp = await StartupFailure.run(
+      StartupStage.sharedPreferences,
+      SharedPreferences.getInstance,
+    );
 
     // Retry incomplete migrations without overwriting newer Hive records.
     final history = sp.get('hist');
