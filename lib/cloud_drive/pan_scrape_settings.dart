@@ -91,10 +91,10 @@ class PanScrapeSettings {
   /// 「失败负缓存」；取 6 小时兼顾新片入库节奏）。
   final Duration negativeCacheTtl;
 
-  /// 缓存条数上限（安全阀：超出按负→未归档正→已归
-  /// 档正的顺序淘汰；2026-12-04 四端同修定版由 800
-  /// 提至 50000，旧值在大媒体库里数天就顶满、老成果
-  /// 被滚动挤掉当未刮）。
+  /// 缓存条数上限：**0＝不限**（2026-12-04 四端定版
+  /// 「设置无限」对齐，出厂默认 0、不淘汰任何记录）；
+  /// 显式设为正数时才作安全阀，超出按负→未归档正→
+  /// 已归档正的顺序淘汰。
   final int maxCacheEntries;
 
   /// 后台刮削并发数。
@@ -455,7 +455,7 @@ abstract final class PanScrapeDefaults {
     preferVerticalPoster: true,
     cacheTtl: Duration(days: 30),
     negativeCacheTtl: Duration(hours: 6),
-    maxCacheEntries: 50000,
+    maxCacheEntries: 0,
     concurrency: 3,
     perPageCap: 60,
     tmdbLanguage: 'zh-CN',

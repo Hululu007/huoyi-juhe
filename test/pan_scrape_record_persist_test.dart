@@ -220,6 +220,35 @@ void main() {
     });
   });
 
+  group('容量上限：0＝不限（四端定版「设置无限」对齐）', () {
+    test('出厂默认即 0：设置默认与缓存默认双钉', () {
+      expect(PanScrapeDefaults.settings.maxCacheEntries, 0);
+      expect(PanScrapePrefsCache().maxEntries, 0);
+    });
+
+    test('上限 0 时灌入大批记录（正/负/已归档混灌）零淘汰', () async {
+      SharedPreferences.setMockInitialValues({});
+      var now = 1000;
+      // 默认构造（maxEntries 出厂 0）与显式 0 同口径各验一遍。
+      for (final cache in [
+        PanScrapePrefsCache(nowMs: () => now),
+        PanScrapePrefsCache(maxEntries: 0, nowMs: () => now),
+      ]) {
+        for (var i = 0; i < 120; i++) {
+          now += 10;
+          // 偶数位放负记录、奇数位放正记录，混灌 120 条。
+          await cache.put('k$i', 'code:BULK-$i', i.isEven ? null : _meta());
+        }
+        await cache.markArchived('k1', 'movie');
+        final all = await cache.allRecords();
+        expect(all.length, 120, reason: '上限 0 不许按条数丢任何记录');
+        expect(await cache.byIdentity('code:BULK-0'), isNotNull);
+        expect(await cache.byIdentity('code:BULK-119'), isNotNull);
+        SharedPreferences.setMockInitialValues({});
+      }
+    });
+  });
+
   group('记录损坏：备份＋标记，不静默整表归零', () {
     test('整表坏串：loadError 立标记、坏串进备份键、新记录照常累积', () async {
       SharedPreferences.setMockInitialValues({
