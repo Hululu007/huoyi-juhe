@@ -1115,6 +1115,8 @@ class ApiClient {
     );
   }
 
+  int _replyRequestSequence = 0;
+
   /// Replies to one review. All three ids are required by the backend.
   ///
   /// [commentSource] 是上游的评论命名空间：书评 `501`、段评 `503`（官方 7.0.9.32
@@ -1127,21 +1129,66 @@ class ApiClient {
     int commentSource = 501,
     int count = 20,
   }) async {
-    final response = await _get(
-      _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/replies', {
-        'comment_id': commentId,
-        'group_id': groupId,
-        'book_id': bookId,
-        'comment_source': '$commentSource',
-        'count': '$count',
-      }),
-      method: 'POST',
+    final query = {
+      'comment_id': commentId,
+      'group_id': groupId,
+      'book_id': bookId,
+      'comment_source': '$commentSource',
+      'count': '$count',
+    };
+    final request = ++_replyRequestSequence;
+    final watch = Stopwatch()..start();
+    // Only the request recipe and counts: never reply text, users or bodies.
+    AppLog.d(
+      'comment-replies',
+      'request=$request event=request params=${jsonEncode(query)}',
     );
-    final status = response.statusCode;
-    final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => CommentReplyPage.fromPayload(_decodeEnvelope(status, bytes)),
-    );
+    int? status;
+    try {
+      final response = await _get(
+        _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/replies', query),
+        method: 'POST',
+      );
+      final responseStatus = response.statusCode;
+      status = responseStatus;
+      final bytes = response.bodyBytes;
+      AppLog.d(
+        'comment-replies',
+        'request=$request event=received comment=$commentId http=$status '
+            'elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      final result = await Isolate.run(() {
+        final payload = _decodeEnvelope(responseStatus, bytes);
+        // 本地只按单层信封形态计 raw：`data` 下的 `reply_list`（`data_list`
+        // 为备用键）。双层 `data.data` 解包是 sync11 才有的形态，本树未落，
+        // 这里不按它计，避免 raw 与解析口径脱节。
+        final data = payload['data'];
+        final raw = data is Map
+            ? data['reply_list'] ?? data['data_list']
+            : null;
+        return (
+          page: CommentReplyPage.fromPayload(payload),
+          code: '${payload['code']}',
+          rawCount: raw is List ? raw.length : null,
+        );
+      });
+      AppLog.d(
+        'comment-replies',
+        'request=$request event=response comment=$commentId http=$status '
+            'code=${result.code} raw=${result.rawCount ?? 'missing'} '
+            'parsed=${result.page.replies.length} total=${result.page.totalCount} '
+            'elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      return result.page;
+    } catch (error) {
+      AppLog.w(
+        'comment-replies',
+        'request=$request event=error comment=$commentId http=${status ?? 'none'} '
+            'code=${error is ApiException ? error.upstreamCode : null} '
+            'type=${error.runtimeType} elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      rethrow;
+    }
   }
 
   Future<CommentReplyPage> paragraphCommentReplies(

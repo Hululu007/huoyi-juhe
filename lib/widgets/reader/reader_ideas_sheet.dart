@@ -8,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
+import '../../services/app_log.dart';
 import '../../services/reader_preferences.dart';
 import '../comment_emoji.dart';
 import '../comment_images.dart';
@@ -474,20 +475,39 @@ class _CommentRowState extends State<_CommentRow> {
   bool get _hasReplies => comment.replyCount > 0;
 
   Future<void> _toggleReplies() async {
-    if (_loading) return;
-    // A second tap collapses; the page is kept so reopening is instant.
+    if (_loading) {
+      // 加载中点按不另发请求（#560 tap_pending）。
+      AppLog.d('reader-replies', 'event=tap_pending comment=${comment.id}');
+      return;
+    }
+    // A second tap collapses and drops the loaded page; reopening refetches.
     if (_replies != null) {
       setState(() => _expanded = !_expanded);
       return;
     }
     final loader = widget.replyLoader;
     if (loader == null || comment.id.isEmpty) return;
+    // 本地只有手动展开（mode=manual），无自动预览；无预览队列，dispatch 事件
+    // 即 loader 调用点（#560 诊断：只记阶段与条数，不记正文）。
+    AppLog.d(
+      'reader-replies',
+      'event=load comment=${comment.id} mode=manual advertised=${comment.replyCount}',
+    );
     setState(() {
       _loading = true;
       _failed = false;
     });
+    AppLog.d(
+      'reader-replies',
+      'event=dispatch comment=${comment.id} mode=manual',
+    );
     try {
       final page = await loader(comment);
+      AppLog.d(
+        'reader-replies',
+        'event=result comment=${comment.id} mode=manual mounted=$mounted '
+            'parsed=${page.replies.length} total=${page.totalCount}',
+      );
       if (!mounted) return;
       setState(() {
         _loading = false;
@@ -497,7 +517,12 @@ class _CommentRowState extends State<_CommentRow> {
           _expanded = true;
         }
       });
-    } catch (_) {
+    } catch (error) {
+      AppLog.w(
+        'reader-replies',
+        'event=error comment=${comment.id} mode=manual mounted=$mounted '
+            'type=${error.runtimeType}',
+      );
       if (!mounted) return;
       setState(() {
         _failed = true;
