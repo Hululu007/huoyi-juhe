@@ -2,10 +2,20 @@ name: Engine MPV Package
 
 # 引擎外置第 1 步的生产引擎包构建：tools/engine_mpv 出
 # com.fanren.engine.mpv（只装 arm64-v8a 的 libmpv.so）。
-# 与主包 android-apk.yml 不同，这里签名材料缺失是硬失败：
-# 引擎包的信任锚就是宿主签名者证书本身，未签名或异签名的
-# 引擎包在宿主侧一律判「签名不符」拒绝使用，出这种包没有
-# 任何用途、只有误分发风险。只手动触发，不随发版跑。
+# 与主包 android-apk.yml 不同，这里签名材料缺失是硬失败：引擎包
+# 的信任锚就是宿主签名者证书本身，未签名或异签名的引擎包在宿主
+# 侧一律判「签名不符」拒绝使用，出这种包没有任何用途、只有误分
+# 发风险。只手动触发，不随发版跑。
+#
+# 签名形态与宿主严格同滚（2026-12-04 修复）：宿主自 20261202+6
+# 起是签名轮换形态（双签＋v3 血统：旧钥签 API 24-32、新钥签
+# 33+），宿主信任校验按设备 API 段取现行签名者单值比对。引擎包
+# 若停留在轮换前的旧钥单签形态，API 33+ 设备上现行签名者对不
+# 上、必被判「签名与本应用不一致」（2026-12-04 真机实报）。所
+# 以本 workflow 与主包同配方：Gradle 旧钥签底 → apksigner 现场
+# 生成血统、双签重签；八件签名材料任一缺失直接红，绝不降级出
+# 旧钥单签包。配方细节见 docs/release-signing.md（主包定版文
+# 档，引擎包同口径执行）。
 
 on:
   workflow_dispatch:
@@ -14,9 +24,11 @@ permissions:
   contents: read
 
 env:
-  # 与 android-apk.yml 同钉：凡人现行发版证书。引擎包必须与
-  # 宿主同钥同签，验签不过直接红。
-  RELEASE_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
+  # 与 android-apk.yml 同钉：现行发版证书（轮换后的新钥）与血统
+  # 根证书（旧钥）。引擎包重签后的血统必须自旧钥起、到新钥止，
+  # 验包步以此双钉为准。
+  RELEASE_SIGNER_SHA256: '525d35c64cd4f6ad561b33e534ce448210678e6bd115894b6dc745e48ec58b3b'
+  LEGACY_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
 
 jobs:
   build:
@@ -31,19 +43,28 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Restore the release signing identity (same key as the host app)
+      - name: Restore the release signing identity (same keys as the host app)
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEYSTORE_V2_BASE64: ${{ secrets.RELEASE_KEYSTORE_V2_BASE64 }}
+          STORE_PASSWORD_V2: ${{ secrets.RELEASE_STORE_PASSWORD_V2 }}
+          KEY_ALIAS_V2: ${{ secrets.RELEASE_KEY_ALIAS_V2 }}
+          KEY_PASSWORD_V2: ${{ secrets.RELEASE_KEY_PASSWORD_V2 }}
         run: |
+          # 引擎包不许降级：八件任一缺失都红。主包缺 V2 钥还能出
+          # 旧形态包供检查，引擎包出旧钥单签形态就是 2026-12-04
+          # 那个缺陷本身。
           missing=()
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD \
+                      KEYSTORE_V2_BASE64 STORE_PASSWORD_V2 KEY_ALIAS_V2 KEY_PASSWORD_V2; do
             [[ -n "${!name}" ]] || missing+=("$name")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Engine package requires the release signing secrets (missing: ${missing[*]}); an unsigned engine package can never pass the host trust check." >&2
+            echo "::error::Engine package requires BOTH signing secret sets (missing: ${missing[*]}); a legacy-only engine package can never pass the rotated host trust check." >&2
             exit 1
           fi
           umask 077
@@ -51,9 +72,18 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_path"
           actual_signer="$(keytool -exportcert -keystore "$signing_path" \
             -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
-          if [[ "$actual_signer" != "$RELEASE_SIGNER_SHA256" ]]; then
-            echo 'The signing secret does not contain the expected release certificate.' >&2
-            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer" >&2
+          if [[ "$actual_signer" != "$LEGACY_SIGNER_SHA256" ]]; then
+            echo 'The signing secret does not contain the expected legacy release certificate.' >&2
+            echo "::error::Expected $LEGACY_SIGNER_SHA256 but the secret holds $actual_signer" >&2
+            exit 1
+          fi
+          signing_v2_path="$RUNNER_TEMP/fqapp-release-v2.jks"
+          printf '%s' "$KEYSTORE_V2_BASE64" | base64 --decode > "$signing_v2_path"
+          actual_signer_v2="$(keytool -exportcert -keystore "$signing_v2_path" \
+            -storepass "$STORE_PASSWORD_V2" -alias "$KEY_ALIAS_V2" | sha256sum | cut -d ' ' -f 1)"
+          if [[ "$actual_signer_v2" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo 'The rotation signing secret does not contain the expected new release certificate.' >&2
+            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer_v2" >&2
             exit 1
           fi
           {
@@ -61,22 +91,67 @@ jobs:
             printf 'RELEASE_STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
             printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
             printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+            printf 'RELEASE_KEYSTORE_V2_FILE=%s\n' "$signing_v2_path"
+            printf 'RELEASE_STORE_PASSWORD_V2=%s\n' "$STORE_PASSWORD_V2"
+            printf 'RELEASE_KEY_ALIAS_V2=%s\n' "$KEY_ALIAS_V2"
+            printf 'RELEASE_KEY_PASSWORD_V2=%s\n' "$KEY_PASSWORD_V2"
           } >> "$GITHUB_ENV"
-          printf 'Verified release signing certificate: %s\n' "$actual_signer"
+          printf 'has_rotation_signing=true\n' >> "$GITHUB_OUTPUT"
+          printf 'Verified legacy release signing certificate: %s\n' "$actual_signer"
+          printf 'Verified rotation signing certificate: %s\n' "$actual_signer_v2"
 
       - name: Build engine package (release, signed)
         working-directory: tools/engine_mpv
         run: gradle :app:assembleRelease --stacktrace
 
-      - name: Verify engine package (signer, contents, identity)
+      # 与主包同一配方：Gradle 只能旧钥签底（其签名 DSL 挂不上
+      # v3 血统），在此用 apksigner 现场生成血统、双签重签。血统
+      # 是公开证明结构、只活在 runner 临时目录，可从任一出厂包
+      # 用 apksigner lineage 读回审计。
+      - name: Re-sign the engine package with the rotation lineage
+        run: |
+          apksigner_path="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          apk_path='tools/engine_mpv/app/build/outputs/apk/release/app-release.apk'
+          test -f "$apk_path"
+          lineage_path="$RUNNER_TEMP/fanren-engine-rotation-lineage.bin"
+          "$apksigner_path" rotate --out "$lineage_path" \
+            --old-signer --ks "$RELEASE_KEYSTORE_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --new-signer --ks "$RELEASE_KEYSTORE_V2_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD_V2 --key-pass env:RELEASE_KEY_PASSWORD_V2 \
+              --ks-key-alias "$RELEASE_KEY_ALIAS_V2"
+          rotated="$RUNNER_TEMP/fanren-engine-mpv-rotated.apk"
+          "$apksigner_path" sign \
+            --ks "$RELEASE_KEYSTORE_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --next-signer --ks "$RELEASE_KEYSTORE_V2_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD_V2 --key-pass env:RELEASE_KEY_PASSWORD_V2 \
+              --ks-key-alias "$RELEASE_KEY_ALIAS_V2" \
+            --lineage "$lineage_path" \
+            --out "$rotated" "$apk_path"
+          cp "$rotated" "$apk_path"
+          cp "$rotated.idsig" "$apk_path.idsig"
+          rm -f "$rotated" "$rotated.idsig" "$lineage_path"
+          # 粗自检：v3.1 方案必须在位，细断言在验包步。
+          "$apksigner_path" verify --verbose "$apk_path" | grep -q 'Verified using v3.1 scheme (APK Signature Scheme v3.1): true'
+          printf 'Re-signed %s with the rotation lineage (legacy %s -> current %s).\n' \
+            "$apk_path" "$LEGACY_SIGNER_SHA256" "$RELEASE_SIGNER_SHA256"
+
+      - name: Verify engine package (lineage, signer split, contents, identity)
         run: |
           apk="tools/engine_mpv/app/build/outputs/apk/release/app-release.apk"
           test -f "$apk"
           apksigner_path="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
-          "$apksigner_path" verify --print-certs "$apk" | tee /tmp/engine-certs.txt
-          signer="$(grep -i 'certificate SHA-256 digest' /tmp/engine-certs.txt | head -1 | sed 's/.*: //' | tr -d ':' | tr 'A-F' 'a-f')"
-          if [[ "$signer" != "$RELEASE_SIGNER_SHA256" ]]; then
-            echo "::error::Engine package signer $signer != expected $RELEASE_SIGNER_SHA256" >&2
+          "$apksigner_path" verify --verbose --print-certs "$apk" | tee /tmp/engine-verify.txt
+          grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/engine-verify.txt
+          grep -q 'Verified using v3.1 scheme (APK Signature Scheme v3.1): true' /tmp/engine-verify.txt
+          # 血统读回断言：自旧钥起、到新钥止，与宿主 +6 同一血统。
+          "$apksigner_path" lineage --in "$apk" --print-certs | tee /tmp/engine-lineage.txt
+          mapfile -t lineage_digests < <(grep -i 'certificate SHA-256 digest' /tmp/engine-lineage.txt | sed 's/.*: //' | tr -d ':' | tr 'A-F' 'a-f')
+          if [[ "${lineage_digests[0]:-}" != "$LEGACY_SIGNER_SHA256" || "${lineage_digests[1]:-}" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo "::error::Engine package lineage ${lineage_digests[*]:-} != expected $LEGACY_SIGNER_SHA256 -> $RELEASE_SIGNER_SHA256" >&2
             exit 1
           fi
           unzip -l "$apk"

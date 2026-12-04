@@ -114,8 +114,12 @@ android {
         // 升版纪律（第 0 步定版）：versionName 必须与索引条目的
         // version（即 plugin.json 的 pluginVersion）同步升，版本
         // 协商按 versionName 比对。
-        versionCode = 1
-        versionName = "1.0.0"
+        // 1.0.1（2026-12-04）：载荷比特与 1.0.0 逐字不变，只把签名
+        // 形态对齐宿主签名轮换（双签＋v3 血统）——1.0.0 是轮换前旧钥
+        // 单签，宿主 +6 起在 API 33+ 的现行签名者是新钥，信任校验
+        // 单值比对必然判「签名不一致」，引擎包必须随轮换同滚。
+        versionCode = 2
+        versionName = "1.0.1"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
