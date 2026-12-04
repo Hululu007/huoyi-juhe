@@ -4,7 +4,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../actress/actress_db_market.dart';
+import '../actress/actress_db_package.dart';
 import '../services/apk_plugin_stations.dart';
+import 'db_market_import_face.dart';
 import 'plugin_zone_view.dart' show ApkPluginFileMark;
 
 /// 站点插件包安装向导（用户 2026-11-30 22:02 钉死为硬要求）：
@@ -34,11 +37,50 @@ Future<List<ApkBatchItemResult>> showApkInstallWizard(
   List<File> files, {
   bool removeSourceOnSuccess = false,
 }) async {
+  // 数据库包分流（2026-12-04 市场统一重写）：三路首装汇到本
+  // 向导前先按包头分——女优库数据库包不走站点包装载器（那条
+  // 路只把 .db.gz 落进插件数据目录、永不导入，装完假活），
+  // 改走数据库导入任务（与市场一键路同一台任务机），并打开
+  // 导入进度窗。分流只认包头 pluginId，不认文件名。
+  var normalFiles = files;
+  if (debugApkWizardBatchRunner == null && files.isNotEmpty) {
+    final dbFiles = <(File, String)>[];
+    final rest = <File>[];
+    for (final file in files) {
+      var isDb = false;
+      try {
+        final peek = await ApkPluginStations.instance.peekPackageHeader(file);
+        isDb = peek.pluginId == ActressDbPackage.packageId;
+        if (isDb) dbFiles.add((file, peek.name));
+      } catch (_) {
+        // 嗅探不出就按普通包走原路，原路会给中文原因。
+      }
+      if (!isDb) rest.add(file);
+    }
+    if (dbFiles.isNotEmpty) {
+      if (!context.mounted) return const [];
+      for (final (file, name) in dbFiles) {
+        await ActressDbMarketImport.startFromLocalFile(
+          file: file,
+          displayName: name,
+        );
+      }
+      if (!context.mounted) return const [];
+      await showDbMarketImportWindow(context);
+      if (rest.isEmpty) {
+        return [
+          for (final (file, name) in dbFiles)
+            ApkBatchItemResult(file: file, ok: true, name: name),
+        ];
+      }
+      normalFiles = rest;
+    }
+  }
   final results = await showDialog<List<ApkBatchItemResult>>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _ApkInstallWizardDialog(
-      files: files,
+      files: normalFiles,
       removeSourceOnSuccess: removeSourceOnSuccess,
     ),
   );

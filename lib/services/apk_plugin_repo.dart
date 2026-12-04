@@ -33,9 +33,11 @@ import 'idj_plugin_store.dart';
 /// 列条目，pluginId 与包内清单 pluginId 必须一致。**分发包只用
 /// 自有 .exe 格式**（2026-11-30 20:20/20:22 定版硬性条款：不用
 /// 任何可被安卓系统安装器接管的容器或扩展名）：条目可带 `format`
-/// 字段（现行 "fxp1"），缺省按 "fxp1"；声明了其它格式的条目
-/// 解析侧直接跳过——索引只列 .exe，zip/APK 只是壳子内部的存量
-/// 迁移通道、不进索引、不作分发格式。
+/// 字段（现行 "fxp1"），缺省按 "fxp1"；zip/APK 只是壳子内部的存量
+/// 迁移通道、不进索引、不作分发格式。2026-12-04 三端统一市场
+/// 规格补一条：声明了其它格式的条目解析侧**不再跳过**——照常
+/// 进列表、以红点＋中文原因明示装不了（格式门不变，只是把
+/// 「不认」摆到明面上，不许静默丢条目）。
 ///
 /// 老规矩三条（用户 2026-11-27 定版，本文件与插件管理面共同落实）：
 /// ① 装过的包在索引里出现更高 version 时静默覆盖装新版（保
@@ -103,11 +105,11 @@ enum DsEntryCompat { usable, blocked }
 
 /// DS 市场登记格式的应用条目（2026-12-03 DS 应用插件适配）：
 /// 共用仓 index 里混排着 DS 市场原样条目（`id + md5 + type /
-/// category` 登记，与凡人 fxp1 条目两套格式）。本模型只收
-/// `category=app` 的：apk 型解析为可用条目（点装走系统安装
-/// 器，见 DsAppInstaller）；其余类型解析为红点条目——可见、
-/// 点开只出中文原因、不出安装动作（见 [blockReason]）。
-/// env 类目（DS 引擎包）不在本批范围，照旧不解析。
+/// category` 登记，与凡人 fxp1 条目两套格式）。本模型收
+/// `category=app` 与 `category=env` 两类：app 的 apk 型解析
+/// 为可用条目（点装走系统安装器，见 DsAppInstaller）；其余
+/// 类型与 env 类目解析为红点条目——可见、点开只出中文原因、
+/// 不出安装动作（见 [blockReason]；env 的原因指路引擎区）。
 class DsMarketEntry {
   const DsMarketEntry({
     required this.id,
@@ -217,11 +219,16 @@ const Set<String> dsGamePackIds = {'nes-games', 'j2me-games'};
   }
 }
 
-/// 解析一条 DS 登记条目：只收 `category=app`（env 类目不收）；
-/// id/version/url/md5 缺一回 null（不整份失败）。类型判定
-/// 走 [dsCompatFor]，不看条目自称标签之外的字段。
+/// 解析一条 DS 登记条目：收 `category=app` 与 `category=env`
+/// 两类（2026-12-04 三端统一市场规格：条目一律可见、装不装
+/// 明示把关，不许解析器静默丢条目——env 是运行时组件包，
+/// 在凡人市场里以红点条目露出、原因指路引擎区，真安装走
+/// engine_plugin_repo 的引擎链）；id/version/url/md5 缺一
+/// 回 null（不整份失败）。类型判定走 [dsCompatFor]，不看
+/// 条目自称标签之外的字段。
 DsMarketEntry? _parseDsMarketEntry(Map raw, Uri base) {
-  if ('${raw['category'] ?? ''}'.trim() != 'app') return null;
+  final category = '${raw['category'] ?? ''}'.trim();
+  if (category != 'app' && category != 'env') return null;
   final id = '${raw['id'] ?? ''}'.trim();
   final version = '${raw['version'] ?? ''}'.trim();
   final urlText = '${raw['url'] ?? ''}'.trim();
@@ -234,7 +241,12 @@ DsMarketEntry? _parseDsMarketEntry(Map raw, Uri base) {
       : base.resolve(urlText);
   final pkg = '${raw['pkg'] ?? ''}'.trim();
   final type = '${raw['type'] ?? ''}'.trim();
-  final verdict = dsCompatFor(id: id, type: type);
+  final verdict = category == 'env'
+      ? (
+          compat: DsEntryCompat.blocked,
+          reason: '这是运行时组件包（引擎/运行时），不在市场这里装——下方「引擎插件」区有它的安装入口',
+        )
+      : dsCompatFor(id: id, type: type);
   return DsMarketEntry(
     id: id,
     name: '${raw['name'] ?? id}',
@@ -300,8 +312,9 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
     for (final raw in rawPlugins) {
       if (raw is! Map) continue;
       // DS 登记格式条目（有 id 没 pluginId）分流到 DS 应用
-      // 解析：category=app 全收（绿点可装与红点只出原因都在
-      // 内，判定见 dsCompatFor），env 类目不收。
+      // 解析：category=app 与 env 都收（绿点可装与红点只出
+      // 原因都在内，判定见 dsCompatFor 与 _parseDsMarketEntry
+      // 的 env 口径）。
       if (raw['pluginId'] == null && raw['id'] != null) {
         final dsEntry = _parseDsMarketEntry(raw, base);
         if (dsEntry != null) dsEntries.add(dsEntry);
@@ -311,14 +324,15 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
       final version = '${raw['version'] ?? ''}'.trim();
       final urlText = '${raw['url'] ?? ''}'.trim();
       final sha = '${raw['sha256'] ?? ''}'.trim().toLowerCase();
-      if (pluginId.isEmpty || version.isEmpty || urlText.isEmpty ||
-          sha.isEmpty) {
+      if (pluginId.isEmpty || version.isEmpty || urlText.isEmpty) {
         continue;
       }
-      // 分发格式硬性条款：索引只列 .exe；声明了非 fxp1 格式的
-      // 条目不进列表（缺省字段按 fxp1 兼容）。
+      // 三端统一市场规格（2026-12-04）：条目一律可见、装不装
+      // 明示把关——声明了非 fxp1 分发格式、或缺 sha256 校验
+      // 登记的条目不再被解析器静默丢弃，照常进列表，由
+      // fanrenBlockReasonOf 以红点＋中文原因把关（格式硬性
+      // 条款不变：索引分发仍只认 fxp1，只是「不认」要明说）。
       final format = '${raw['format'] ?? 'fxp1'}'.trim();
-      if (format != 'fxp1') continue;
       final url = urlText.startsWith('http://') ||
               urlText.startsWith('https://')
           ? Uri.parse(urlText)
@@ -333,7 +347,7 @@ ApkRepoIndex parseApkRepoIndex(String text, {required String indexUrl}) {
           size: (raw['size'] as num?)?.toInt() ?? 0,
           stations: (raw['stations'] as num?)?.toInt() ?? 0,
           updatedAt: '${raw['updatedAt'] ?? ''}',
-          format: '${raw['format'] ?? 'fxp1'}',
+          format: format,
           category: '${raw['category'] ?? ''}'.trim(),
         ),
       );
@@ -374,12 +388,18 @@ bool apkRepoEntryHiddenAfterUninstall({
 /// [fanrenBlockReasonOf]，与装载器 parseFxpPackage 的拒装
 /// 文案同口径）；本函数只答「能不能装」供标记与点装分流。
 bool apkRepoEntrySupportedInFanren(ApkRepoEntry entry) =>
-    !entry.pluginId.contains('.module.') &&
-    !entry.pluginId.contains('.hiker.');
+    fanrenBlockReasonOf(entry).isEmpty;
 
-/// 红点原因（凡人格式条目）：可装回空串；模块包/海阔包回
-/// 与装载器拒装同口径的中文原因，市场点卡时原样提示。
+/// 红点原因（凡人格式条目）：可装回空串；不可装回中文原因，
+/// 市场点卡时原样提示。判定顺序：分发格式 → 校验登记 →
+/// 模块/海阔专用包（与装载器拒装同口径）。
 String fanrenBlockReasonOf(ApkRepoEntry entry) {
+  if (entry.format != 'fxp1') {
+    return '这个包的分发格式是「${entry.format}」，本机只认 fxp1 格式的包';
+  }
+  if (entry.sha256.isEmpty) {
+    return '这条登记缺文件校验信息，暂时装不了';
+  }
   if (entry.pluginId.contains('.module.')) {
     return '这是模块包，凡人影视不支持安装这种包';
   }
@@ -450,6 +470,10 @@ class ApkPluginRepo {
     return parseApkRepoIndex(text, indexUrl: indexUrl);
   }
 
+  /// 拉索引原文（市场 store 的缓存层用：缓存的是原文、解析
+  /// 仍走 parseApkRepoIndex 同一口径，不另立第二份解析）。
+  Future<String> fetchIndexText() => _indexFetcher(Uri.parse(indexUrl));
+
   /// 下载 → 校验 sha256 与索引一致 → 落临时文件（供仓库点装
   /// 向导用：下载完的文件再走安装向导的批量队列，仍汇到
   /// installFromFile 同一条链）。哈希不符直接抛、不留半成品；
@@ -504,6 +528,9 @@ class ApkPluginRepo {
     for (final account in accounts) {
       final entry = index.byPluginId(account.pluginId);
       if (entry == null) continue;
+      // 非 fxp1 登记不走自动装新版（点装侧有红点原因，静默路
+      // 不硬闯格式门）。
+      if (entry.format != 'fxp1' || entry.sha256.isEmpty) continue;
       if (!apkRepoUpdateAvailable(
         installedVersion: account.version,
         indexVersion: entry.version,

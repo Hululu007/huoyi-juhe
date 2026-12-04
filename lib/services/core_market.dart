@@ -183,6 +183,23 @@ bool coreShellCompatAllows(String spec, String shellVersion) {
   return true;
 }
 
+/// cores 段一条被跳过条目的账（2026-12-04 三端统一市场规格：
+/// 解析层不许静默丢条目——跳过要留账、市场里以不可装形态
+/// 明示原因；校验本身不放松）。
+class CoreRepoSkip {
+  const CoreRepoSkip({required this.id, required this.name, required this.reason});
+
+  /// 条目 id（登记缺失时为空串）。
+  final String id;
+
+  /// 条目名（登记缺失时为空串；核心名牌不许用 id 顶替，缺名
+  /// 本身就是一条跳过原因）。
+  final String name;
+
+  /// 中文跳过原因（市场红点点开原样给用户看）。
+  final String reason;
+}
+
 /// 解析索引顶层 `cores` 段（纯函数）：整段缺失/不是列表回空；
 /// 单条缺 id/version/url/sha256/platform 的跳过，不整份失败。
 /// 统一格式两套键都认：id↔pluginId、version↔coreVersion、
@@ -192,15 +209,39 @@ bool coreShellCompatAllows(String spec, String shellVersion) {
 List<CoreRepoEntry> parseCoreRepoEntries(
   Object? rawCores, {
   required String indexUrl,
+}) =>
+    parseCoreRepoEntriesDetailed(rawCores, indexUrl: indexUrl).entries;
+
+/// 带跳过账的 cores 解析：与 [parseCoreRepoEntries] 同一校验
+/// 口径（校验不放松），但每条被跳过的条目都回一条
+/// [CoreRepoSkip]——`protocol` 非 frb（FFI 形态）、缺必填字段、
+/// 缺核心名称（名牌不许 id 顶替）各记各的原因。市场层据此把
+/// 被跳条目以红点不可装形态明示，设置页核心库等旧消费方仍
+/// 走 [parseCoreRepoEntries] 只取可装条目。
+({List<CoreRepoEntry> entries, List<CoreRepoSkip> skips})
+parseCoreRepoEntriesDetailed(
+  Object? rawCores, {
+  required String indexUrl,
 }) {
-  if (rawCores is! List) return const [];
+  if (rawCores is! List) return (entries: const [], skips: const []);
   final base = Uri.parse(indexUrl);
   final entries = <CoreRepoEntry>[];
+  final skips = <CoreRepoSkip>[];
   for (final raw in rawCores) {
     if (raw is! Map) continue;
-    final protocol = '${raw['protocol'] ?? ''}'.trim();
-    if (protocol.isNotEmpty && protocol != 'frb') continue;
     final id = '${raw['id'] ?? raw['pluginId'] ?? ''}'.trim();
+    final name = '${raw['name'] ?? ''}'.trim();
+    final protocol = '${raw['protocol'] ?? ''}'.trim();
+    if (protocol.isNotEmpty && protocol != 'frb') {
+      skips.add(
+        CoreRepoSkip(
+          id: id,
+          name: name,
+          reason: '这是 ${protocol.toUpperCase()} 形态的核心，本机是 FRB 壳，装不了',
+        ),
+      );
+      continue;
+    }
     final version = '${raw['version'] ?? raw['coreVersion'] ?? ''}'.trim();
     final urlText = '${raw['url'] ?? ''}'.trim();
     final sha = '${raw['sha256'] ?? ''}'.trim().toLowerCase();
@@ -213,6 +254,23 @@ List<CoreRepoEntry> parseCoreRepoEntries(
         urlText.isEmpty ||
         sha.isEmpty ||
         platform.isEmpty) {
+      skips.add(
+        CoreRepoSkip(
+          id: id,
+          name: name,
+          reason: '这条核心登记不全（缺 id/版本/地址/校验/平台中的一项），暂时装不了',
+        ),
+      );
+      continue;
+    }
+    if (name.isEmpty) {
+      skips.add(
+        CoreRepoSkip(
+          id: id,
+          name: '',
+          reason: '这条核心没登记名称，暂时装不了',
+        ),
+      );
       continue;
     }
     final url = urlText.startsWith('http://') || urlText.startsWith('https://')
@@ -221,7 +279,7 @@ List<CoreRepoEntry> parseCoreRepoEntries(
     entries.add(
       CoreRepoEntry(
         id: id,
-        name: '${raw['name'] ?? id}',
+        name: name,
         version: version,
         url: url,
         sha256: sha,
@@ -235,7 +293,7 @@ List<CoreRepoEntry> parseCoreRepoEntries(
       ),
     );
   }
-  return entries;
+  return (entries: entries, skips: skips);
 }
 
 /// 市场实际可见的核心条目：功能未编译/关停 → 空；平台不一致 → 滤掉。
