@@ -128,8 +128,7 @@ class MarketPluginEntry {
       // 模块包（演员库/海阔）：module 载荷走模块消费链
       // （module_install.dart），白名单在格式层已核。
       'app' || '模块' => '',
-      '数据' || '数据库' =>
-        '这个数据包本机没有对应的读取端，装上也用不了',
+      '数据' || '数据库' => '这个数据包本机没有对应的读取端，装上也用不了',
       'env' => '这是运行时组件包，不是站点插件',
       _ => '这类插件本版没有对应的运行入口',
     };
@@ -279,7 +278,9 @@ class PluginMarketStore {
     }
   }
 
-  ({String name, List<MarketPluginEntry> plugins})? _parseIndexText(String text) {
+  ({String name, List<MarketPluginEntry> plugins})? _parseIndexText(
+    String text,
+  ) {
     try {
       final decoded = jsonDecode(text);
       if (decoded is! Map) return null;
@@ -288,13 +289,12 @@ class PluginMarketStore {
       final plugins = <MarketPluginEntry>[];
       for (final row in rows) {
         if (row is! Map) continue;
-        final entry = MarketPluginEntry.fromJson(Map<String, dynamic>.from(row));
+        final entry = MarketPluginEntry.fromJson(
+          Map<String, dynamic>.from(row),
+        );
         if (entry != null) plugins.add(entry);
       }
-      return (
-        name: '${decoded['name'] ?? '插件市场'}',
-        plugins: plugins,
-      );
+      return (name: '${decoded['name'] ?? '插件市场'}', plugins: plugins);
     } catch (_) {
       return null;
     }
@@ -333,9 +333,7 @@ class PluginMarketStore {
       final started = await ActressDbMarketImport.start(entry: entry);
       return MarketInstallOutcome(
         ok: true,
-        message: started
-            ? '数据库已转后台导入，去「数据库管理」看导入进度'
-            : '已有导入任务在跑，去「数据库管理」看导入进度',
+        message: started ? '数据库已转后台导入，去「数据库管理」看导入进度' : '已有导入任务在跑，去「数据库管理」看导入进度',
       );
     }
     // DS 绿点条目：apk 走系统安装器、游戏资源包走解压落盘，
@@ -347,27 +345,18 @@ class PluginMarketStore {
     onProgress?.call(0.02, '正在连接插件源…');
     final bytes = await _download(entry, onProgress: onProgress);
     if (bytes == null) {
-      return const MarketInstallOutcome(
-        ok: false,
-        message: '下载失败，检查网络后重试',
-      );
+      return const MarketInstallOutcome(ok: false, message: '下载失败，检查网络后重试');
     }
     if (entry.sha256.isNotEmpty) {
       onProgress?.call(0.55, '正在校验文件…');
       final digest = sha256.convert(bytes).toString();
       if (digest != entry.sha256) {
-        return const MarketInstallOutcome(
-          ok: false,
-          message: '文件校验没通过，已放弃安装',
-        );
+        return const MarketInstallOutcome(ok: false, message: '文件校验没通过，已放弃安装');
       }
     } else if (entry.md5.isNotEmpty) {
       onProgress?.call(0.55, '正在校验文件…');
       if (md5.convert(bytes).toString() != entry.md5) {
-        return const MarketInstallOutcome(
-          ok: false,
-          message: '文件校验没通过，已放弃安装',
-        );
+        return const MarketInstallOutcome(ok: false, message: '文件校验没通过，已放弃安装');
       }
     }
 
@@ -385,14 +374,15 @@ class PluginMarketStore {
       }
     }();
     if (parsed == null) {
-      return const MarketInstallOutcome(
-        ok: false,
-        message: '这个包不是本机能识别的插件格式',
-      );
+      return const MarketInstallOutcome(ok: false, message: '这个包不是本机能识别的插件格式');
     }
     onProgress?.call(0.75, '正在释放文件…');
-    return _installFxpPackage(parsed.manifest, parsed.files, entry,
-        onProgress: onProgress);
+    return _installFxpPackage(
+      parsed.manifest,
+      parsed.files,
+      entry,
+      onProgress: onProgress,
+    );
   }
 
   Future<List<int>?> _download(
@@ -421,6 +411,32 @@ class PluginMarketStore {
     return null;
   }
 
+  /// 本地插件包字节直装（外部打开导入总闸 R12）：文件已经在
+  /// 本机、不走下载——解析 FXPK 后按包内清单合成一条目，走与
+  /// 市场点装同一条 [_installFxpPackage] 落账。不是 FXPK 包时
+  /// [parseFxpPackage] 抛的中文 [FormatException] 原样上抛，
+  /// 调用方（导入总闸）转成带原文件名的中文结果。
+  Future<MarketInstallOutcome> installLocalPackageBytes(
+    List<int> bytes, {
+    required String fileName,
+  }) async {
+    final parsed = parseFxpPackage(bytes);
+    final manifest = parsed.manifest;
+    final entry = MarketPluginEntry(
+      pluginId: manifest.pluginId,
+      name: manifest.name.isEmpty ? fileName : manifest.name,
+      version: manifest.version,
+      url: '',
+      format: 'fxp1',
+      sha256: sha256.convert(bytes).toString(),
+      size: bytes.length,
+      stations: manifest.stations.length,
+      category: manifest.moduleId.isNotEmpty ? '模块' : '影视',
+      updatedAt: '',
+    );
+    return _installFxpPackage(manifest, parsed.files, entry);
+  }
+
   /// DS 绿点条目的点装分流：游戏资源包解压落盘（自带账），
   /// apk 交系统安装器（不建账、不冒充已装——装没装由系统
   /// 安装器与用户定）。安装器自带下载与 md5 校验。
@@ -442,8 +458,9 @@ class PluginMarketStore {
         );
       }
       onProgress?.call(0.4, '正在下载应用…');
-      final failure = await DsAppInstaller.instance
-          .downloadAndLaunchInstall(dsEntry);
+      final failure = await DsAppInstaller.instance.downloadAndLaunchInstall(
+        dsEntry,
+      );
       if (failure == null) {
         return const MarketInstallOutcome(
           ok: true,
@@ -454,10 +471,7 @@ class PluginMarketStore {
     } on FormatException catch (e) {
       return MarketInstallOutcome(ok: false, message: e.message);
     } catch (_) {
-      return const MarketInstallOutcome(
-        ok: false,
-        message: '安装失败，检查网络后重试',
-      );
+      return const MarketInstallOutcome(ok: false, message: '安装失败，检查网络后重试');
     }
   }
 
@@ -625,10 +639,7 @@ class PluginMarketStore {
   }) async {
     for (final name in ActressIndexDataStore.dataFileNames) {
       if (files['$fxpDataDir/$name'] == null) {
-        return MarketInstallOutcome(
-          ok: false,
-          message: '数据包不完整：缺 $name，已放弃安装',
-        );
+        return MarketInstallOutcome(ok: false, message: '数据包不完整：缺 $name，已放弃安装');
       }
     }
     onProgress?.call(0.8, '正在释放数据文件…');
@@ -651,20 +662,14 @@ class PluginMarketStore {
             flush: true,
           );
     } catch (_) {
-      return const MarketInstallOutcome(
-        ok: false,
-        message: '数据文件释放失败，现有索引没变',
-      );
+      return const MarketInstallOutcome(ok: false, message: '数据文件释放失败，现有索引没变');
     }
     WhosJsonIndex.invalidateCache();
     JavCodeMeta.invalidateCache();
     final installed = await installedVersions();
     installed[entry.pluginId] = entry.version;
     await _writeInstalled(installed);
-    return const MarketInstallOutcome(
-      ok: true,
-      message: '女优库数据包已装好，索引已更新',
-    );
+    return const MarketInstallOutcome(ok: true, message: '女优库数据包已装好，索引已更新');
   }
 
   ContentType _contentTypeOf(String zone) => switch (zone) {
@@ -780,14 +785,8 @@ class PluginMarketStore {
     installed.remove(entry.pluginId);
     await _writeInstalled(installed);
     if (removed.isEmpty) {
-      return const MarketInstallOutcome(
-        ok: true,
-        message: '已从已装列表移除',
-      );
+      return const MarketInstallOutcome(ok: true, message: '已从已装列表移除');
     }
-    return MarketInstallOutcome(
-      ok: true,
-      message: '已卸载 ${removed.length} 个站点',
-    );
+    return MarketInstallOutcome(ok: true, message: '已卸载 ${removed.length} 个站点');
   }
 }

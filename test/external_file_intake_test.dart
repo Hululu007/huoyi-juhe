@@ -121,4 +121,59 @@ void main() {
       );
     });
   });
+
+  group('R12 内容分流增量（段5）', () {
+    test('FXPK 魔数归插件包链（改名也认）', () {
+      const fxpHead = [0x46, 0x58, 0x50, 0x4b, 0x01, 0x00];
+      expect(
+        routeExternalIntakeFile('站点包.exe', head: fxpHead),
+        ExternalIntakeRoute.pluginPackage,
+      );
+      expect(
+        routeExternalIntakeFile('下载文件', head: fxpHead),
+        ExternalIntakeRoute.pluginPackage,
+      );
+    });
+
+    test('ZIP 魔数归插件包链，但 .jar/.idjplugin 后缀优先', () {
+      const zipHead = [0x50, 0x4b, 0x03, 0x04, 0x14, 0x00];
+      expect(
+        routeExternalIntakeFile('迁移包.zip', head: zipHead),
+        ExternalIntakeRoute.pluginPackage,
+      );
+      expect(
+        routeExternalIntakeFile('zakatv.jar', head: zipHead),
+        ExternalIntakeRoute.localJar,
+      );
+      expect(
+        routeExternalIntakeFile('站点包.idjplugin', head: zipHead),
+        ExternalIntakeRoute.idjPlugin,
+      );
+    });
+
+    test('播放列表文本判定', () {
+      expect(looksLikePlaylistText('#EXTM3U\n#EXTINF:-1,A\nhttp://x'), isTrue);
+      expect(looksLikePlaylistText('  #EXTM3U x-tvg-url="e"'), isTrue);
+      expect(looksLikePlaylistText('{"lives":[]}'), isFalse);
+      expect(looksLikePlaylistText('class Spider: pass'), isFalse);
+    });
+
+    test('DS 直播配置只抽 http(s) 的 lives 地址', () {
+      final text = jsonEncode({
+        'lives': [
+          {'name': '央视', 'url': 'https://example.test/a.m3u'},
+          {'name': '坏条目', 'url': 'ftp://example.test/b'},
+          {'name': '缺地址'},
+          {'url': 'http://example.test/c.m3u8'},
+        ],
+      });
+      expect(dsLivesUrlsOf(text), [
+        'https://example.test/a.m3u',
+        'http://example.test/c.m3u8',
+      ]);
+      expect(dsLivesUrlsOf('{"sites":[]}'), isEmpty);
+      expect(dsLivesUrlsOf('不是 JSON'), isEmpty);
+      expect(dsLivesUrlsOf('[1,2]'), isEmpty);
+    });
+  });
 }

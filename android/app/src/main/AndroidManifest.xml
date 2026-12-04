@@ -95,6 +95,46 @@
                 <data android:mimeType="application/gzip"/>
                 <data android:mimeType="application/x-gzip"/>
                 <data android:mimeType="application/java-archive"/>
+                <data android:mimeType="application/x-mpegURL"/>
+                <data android:mimeType="audio/x-mpegurl"/>
+                <data android:mimeType="application/zip"/>
+            </intent-filter>
+            <!-- 扩展名路（源文件/列表文件关联扩围，2026-12-04 段5
+                 补齐）：不少文件管理器只给 */* 或干脆不给 MIME，
+                 靠 pathPattern 按扩展名接住——.py 蜘蛛、.js 蜘蛛、
+                 .json 配置、.xbpq 规则、.m3u/.m3u8 直播列表、
+                 .zip 包；与上面 MIME 路同一入口（ExternalIntake
+                 原生通道），Dart 侧按内容嗅探分流各回各的导入路，
+                 无法识别的保留原名中文报错。pathPattern 用多级
+                 转义写法防老坑匹配不到。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.EDIT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.py"/>
+                <data android:pathPattern=".*\\..*\\.py"/>
+                <data android:pathPattern=".*\\..*\\..*\\.py"/>
+                <data android:pathPattern=".*\\.js"/>
+                <data android:pathPattern=".*\\..*\\.js"/>
+                <data android:pathPattern=".*\\..*\\..*\\.js"/>
+                <data android:pathPattern=".*\\.json"/>
+                <data android:pathPattern=".*\\..*\\.json"/>
+                <data android:pathPattern=".*\\..*\\..*\\.json"/>
+                <data android:pathPattern=".*\\.xbpq"/>
+                <data android:pathPattern=".*\\..*\\.xbpq"/>
+                <data android:pathPattern=".*\\..*\\..*\\.xbpq"/>
+                <data android:pathPattern=".*\\.m3u"/>
+                <data android:pathPattern=".*\\..*\\.m3u"/>
+                <data android:pathPattern=".*\\..*\\..*\\.m3u"/>
+                <data android:pathPattern=".*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\..*\\..*\\.m3u8"/>
+                <data android:pathPattern=".*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\.zip"/>
+                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
             </intent-filter>
         </activity>
         <!-- 软件内更新（B8）：把应用支持目录里的新版安装包以 content URI
