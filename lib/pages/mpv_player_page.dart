@@ -13,6 +13,7 @@ import '../services/drama_download_store.dart';
 import '../services/episode_source_cache.dart';
 import '../services/library_store.dart';
 import '../services/loopback_preheat.dart';
+import '../services/mpv_engine.dart';
 import '../services/mpv_subtitle_delivery.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
@@ -22,6 +23,7 @@ import '../services/player_panel_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../widgets/player/unified_chrome_spec.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// MPV 画面模式 → media_kit Video 的 fit（镜像批铺满）：等比铺满
@@ -341,7 +343,23 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   Future<mk.Player?> _ensurePlayer() async {
     if (_player != null) return _player;
     try {
-      mk.MediaKit.ensureInitialized();
+      // 引擎外置第 1 步：安卓上 libmpv 在独立引擎包里，先经
+      // MpvEngine 对账＋跨包加载，再把库路径交给 media_kit；
+      // 不可用直接亮八因文案（正常路径已被门面引擎门拦下，
+      // 这里是直达本页时的第二道防线）。非安卓回内置形态，
+      // 与此前无参初始化一致。
+      final readiness = await MpvEngine.instance.ensureReady();
+      if (!readiness.isReady) {
+        if (!_disposed) {
+          setState(() {
+            _loading = false;
+            _errorText = readiness.status!.message;
+            _errorSuggestsExo = true;
+          });
+        }
+        return null;
+      }
+      mk.MediaKit.ensureInitialized(libmpv: readiness.libmpvPath);
       final player = mk.Player(
         configuration: const mk.PlayerConfiguration(
           title: 'fanren-mpv',
@@ -447,9 +465,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
 
   Future<void> _persistProgress() async {
     if (!_started || _index < 0 || _index >= widget.eps.length) return;
-    final durationMs = _duration > Duration.zero
-        ? _duration.inMilliseconds
-        : 0;
+    final durationMs = _duration > Duration.zero ? _duration.inMilliseconds : 0;
     final rawPositionMs = _position.inMilliseconds;
     final positionMs = durationMs > 0
         ? rawPositionMs.clamp(0, durationMs)
@@ -614,8 +630,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                   (track.title?.isNotEmpty ?? false)
                       ? track.title!
                       : (track.language?.isNotEmpty ?? false)
-                          ? track.language!
-                          : '内嵌字幕 ${track.id}',
+                      ? track.language!
+                      : '内嵌字幕 ${track.id}',
                 ),
                 onTap: () async {
                   Navigator.of(context).pop();
@@ -647,7 +663,9 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
             final ep = widget.eps[i];
             return ListTile(
               leading: Icon(
-                i == _index ? Icons.play_circle_fill : Icons.play_circle_outline,
+                i == _index
+                    ? Icons.play_circle_fill
+                    : Icons.play_circle_outline,
               ),
               title: Text(
                 ep.title.isNotEmpty ? ep.title : '第 ${i + 1} 集',
@@ -771,11 +789,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.error_outline,
-              color: Colors.white70,
-              size: 44,
-            ),
+            const Icon(Icons.error_outline, color: Colors.white70, size: 44),
             const SizedBox(height: 14),
             Text(
               _errorText!,
@@ -857,10 +871,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: Colors.white24,
                   borderRadius: BorderRadius.circular(10),
@@ -934,8 +945,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                         ),
                         trackHeight: UnifiedChromeSpec.seekTrackHeight,
                         thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius:
-                              UnifiedChromeSpec.seekThumbRadius,
+                          enabledThumbRadius: UnifiedChromeSpec.seekThumbRadius,
                           disabledThumbRadius:
                               UnifiedChromeSpec.seekThumbRadius,
                         ),
