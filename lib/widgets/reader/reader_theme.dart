@@ -133,6 +133,66 @@ extension ReaderThemeColors on ReaderThemePreset {
   /// 与 theme() 的 bottomSheetTheme 保持一致。
   Color get sheetColor => isOled ? panelColor : backgroundColor;
 
+  // ---- 段评发布条：官方 `KmpParaCommentPublishInReaderThemeConfig` 的 11 个位 ----
+  //
+  // 官方把发布条的取色抽成一个接口，每个阅读主题实现一遍（dex 里能看到同一
+  // 个类的 11 个 getter 分别落在 .kt 的不同行）。这里照同样口径推导：全部来
+  // 自当前阅读主题，发布条本身不再写死任何颜色。
+  //
+  // | 官方位 (KmpParaCommentPublishInReaderThemeConfig.kt) | 这里 |
+  // | -------------------------------------------------- | ------------------------ |
+  // | `publishBgColor` (:18)        | [paraCommentPublishColor]   |
+  // | `dividerLineColor` (:23/:75)  | [paraCommentDividerColor]   |
+  // | `editTextColor` (:31)         | [paraCommentInputColor]     |
+  // | `editHintTextColor` (:36)     | [paraCommentHintColor]      |
+  // | `editBgColor` (:41)           | [paraCommentFieldColor]     |
+  // | `editMaskColor` (:46)         | [paraCommentMaskColor]      |
+  // | `mentionColor` (:52)          | [paraCommentMentionColor]   |
+  // | `iconColor` (:59)             | [paraCommentIconColor]      |
+  // | `textColor` (:70)             | [paraCommentTextColor]      |
+  // | `backgroundColor` (:82)       | [paraCommentBarColor]       |
+  // | `selectBackgroundColor` (:89) | [paraCommentSelectionColor] |
+  //
+  // 其中四个位目前没有消费方（静态假输入框没有发布按钮、没有真的编辑框，
+  // 也就没有已输入文字、遮罩与选中态）：[paraCommentPublishColor]、
+  // [paraCommentInputColor]、[paraCommentMaskColor]、
+  // [paraCommentSelectionColor]。它们先按语义就位，等真编辑器接进来时直接取，
+  // 不让下一波再回头改主题。
+
+  /// 发布条整体底色（官方 `backgroundColor`）：与面板/阅读页同色。
+  Color get paraCommentBarColor => sheetColor;
+
+  /// 发布条顶部分隔线（官方 `dividerLineColor`）。
+  Color get paraCommentDividerColor => borderColor;
+
+  /// 输入区域底色（官方 `editBgColor`）：用浮动控件那一档底色。
+  Color get paraCommentFieldColor => fieldColor;
+
+  /// 占位文字色（官方 `editHintTextColor`）。
+  Color get paraCommentHintColor => mutedTextColor;
+
+  /// 已输入文字色（官方 `editTextColor`）。
+  Color get paraCommentInputColor => textColor;
+
+  /// 编辑框遮罩（官方 `editMaskColor`）：正文色压很低一层，深色下略重。
+  Color get paraCommentMaskColor =>
+      textColor.withValues(alpha: isDark ? 0.10 : 0.045);
+
+  /// @ 提及高亮（官方 `mentionColor`）：取主题强调色。
+  Color get paraCommentMentionColor => accentColor;
+
+  /// 图标色（官方 `iconColor`）。
+  Color get paraCommentIconColor => mutedTextColor;
+
+  /// 段评正文色（官方 `textColor`）：评论行与回复都走这一位。
+  Color get paraCommentTextColor => textColor;
+
+  /// 发布按钮底色（官方 `publishBgColor`）：主题选区强调色。
+  Color get paraCommentPublishColor => selectionAccentColor;
+
+  /// 编辑框选中态底色（官方 `selectBackgroundColor`）。
+  Color get paraCommentSelectionColor => selectionWashColor;
+
   /// Built themes per preset, keyed by the base theme's identity. `fromSeed`
   /// runs a full HCT palette build and `textTheme.apply` copies ~90 text
   /// styles, and the reader calls this on every setState (selection drags,

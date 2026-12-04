@@ -296,11 +296,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
             ),
           Expanded(child: _commentArea()),
           if (widget.onCompose != null)
-            _ComposerBar(
-              preset: widget.preset,
-              mutedColor: _mutedColor,
-              onTap: widget.onCompose!,
-            ),
+            _ComposerBar(preset: widget.preset, onTap: widget.onCompose!),
         ],
       ),
     );
@@ -367,8 +363,10 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
                 _authorId.isNotEmpty &&
                 _authorId != '0' &&
                 _accountId(comments[index].userId) == _authorId,
-            textColor: _textColor,
+            // 官方发布条配置里的 textColor 与 mentionColor：正文与 @提及随主题走。
+            textColor: widget.preset.paraCommentTextColor,
             mutedColor: _mutedColor,
+            mentionColor: widget.preset.paraCommentMentionColor,
             replyLoader: widget.replyLoader,
           );
         },
@@ -418,6 +416,7 @@ class _CommentRow extends StatefulWidget {
   final BookComment comment;
   final Color textColor;
   final Color mutedColor;
+  final Color mentionColor;
   final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
   final bool byBookAuthor;
 
@@ -427,6 +426,7 @@ class _CommentRow extends StatefulWidget {
     required this.byBookAuthor,
     required this.textColor,
     required this.mutedColor,
+    required this.mentionColor,
     this.replyLoader,
   });
 
@@ -604,6 +604,7 @@ class _CommentRowState extends State<_CommentRow> {
                 if (comment.text.isNotEmpty)
                   CommentEmojiText(
                     text: comment.text,
+                    mentionColor: widget.mentionColor,
                     style: TextStyle(
                       color: textColor,
                       fontSize: 16,
@@ -620,6 +621,7 @@ class _CommentRowState extends State<_CommentRow> {
                     page: _replies!,
                     textColor: textColor,
                     mutedColor: mutedColor,
+                    mentionColor: widget.mentionColor,
                   ),
                 ],
                 if (_failed) ...[
@@ -681,11 +683,13 @@ class _ReplyList extends StatelessWidget {
   final CommentReplyPage page;
   final Color textColor;
   final Color mutedColor;
+  final Color mentionColor;
 
   const _ReplyList({
     required this.page,
     required this.textColor,
     required this.mutedColor,
+    required this.mentionColor,
   });
 
   @override
@@ -705,6 +709,7 @@ class _ReplyList extends StatelessWidget {
               reply: reply,
               textColor: textColor,
               mutedColor: mutedColor,
+              mentionColor: mentionColor,
             ),
           if (page.hasMore)
             Padding(
@@ -724,11 +729,13 @@ class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
   final Color textColor;
   final Color mutedColor;
+  final Color mentionColor;
 
   const _ReplyTile({
     required this.reply,
     required this.textColor,
     required this.mutedColor,
+    required this.mentionColor,
   });
 
   @override
@@ -749,7 +756,11 @@ class _ReplyTile extends StatelessWidget {
                 text: '  $time',
                 style: TextStyle(color: mutedColor, fontSize: 11.5),
               ),
-            ...commentEmojiSpans('\n${reply.text}', fontSize: 13.5),
+            ...commentEmojiSpans(
+              '\n${reply.text}',
+              fontSize: 13.5,
+              mentionColor: mentionColor,
+            ),
           ],
         ),
       ),
@@ -800,14 +811,9 @@ class _ParagraphQuote extends StatelessWidget {
 /// Tapping it opens the real editor. The panel never hosts the editor itself,
 /// because the editor owns its own height and has to survive the keyboard.
 class _ComposerBar extends StatelessWidget {
-  const _ComposerBar({
-    required this.preset,
-    required this.mutedColor,
-    required this.onTap,
-  });
+  const _ComposerBar({required this.preset, required this.onTap});
 
   final ReaderThemePreset preset;
-  final Color mutedColor;
   final VoidCallback onTap;
 
   @override
@@ -817,33 +823,45 @@ class _ComposerBar extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
+        key: const Key('reader-ideas-composer-bar'),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
         decoration: BoxDecoration(
+          // 官方 `backgroundColor` / `dividerLineColor`：整条底色与顶部分隔线。
+          color: preset.paraCommentBarColor,
           border: Border(
-            top: BorderSide(color: preset.borderColor, width: 0.5),
+            top: BorderSide(color: preset.paraCommentDividerColor, width: 0.5),
           ),
         ),
         child: Row(
           children: [
             Expanded(
               child: Container(
+                key: const Key('reader-ideas-composer-field'),
                 height: 36,
                 alignment: Alignment.centerLeft,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
-                  color: preset.isDark
-                      ? preset.fieldColor
-                      : const Color(0xFFF2F2F2),
+                  // 官方 `editBgColor` / `editHintTextColor` / `iconColor`。
+                  color: preset.paraCommentFieldColor,
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Text(
                   '写段评…',
-                  style: TextStyle(color: mutedColor, fontSize: 13.5),
+                  key: const Key('reader-ideas-composer-hint'),
+                  style: TextStyle(
+                    color: preset.paraCommentHintColor,
+                    fontSize: 13.5,
+                  ),
                 ),
               ),
             ),
             const SizedBox(width: 10),
-            Icon(LucideIcons.message_square, size: 20, color: mutedColor),
+            Icon(
+              LucideIcons.message_square,
+              key: const Key('reader-ideas-composer-icon'),
+              size: 20,
+              color: preset.paraCommentIconColor,
+            ),
           ],
         ),
       ),

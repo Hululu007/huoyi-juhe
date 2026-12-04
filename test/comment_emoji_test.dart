@@ -38,6 +38,50 @@ void main() {
     });
   });
 
+  group('comment mentions', () {
+    test('matches @昵称 but not a bare @ or plain text', () {
+      expect(hasCommentMention('@书友 你好'), isTrue);
+      expect(hasCommentMention('没有提及'), isFalse);
+      expect(hasCommentMention('@'), isFalse);
+    });
+
+    test('paints a mention span only when a mention colour is given', () {
+      const mention = Color(0xFFFA6725);
+      final spans = commentEmojiSpans(
+        '@书友 你好',
+        fontSize: 16,
+        mentionColor: mention,
+      );
+
+      expect(spans, hasLength(2));
+      expect((spans[0] as TextSpan).text, '@书友');
+      expect((spans[0] as TextSpan).style?.color, mention);
+      expect((spans[1] as TextSpan).text, ' 你好');
+    });
+
+    test('keeps mentions plain without a mention colour', () {
+      final spans = commentEmojiSpans('@书友 你好', fontSize: 16);
+
+      expect(spans, hasLength(1));
+      expect((spans[0] as TextSpan).text, '@书友 你好');
+      expect((spans[0] as TextSpan).style, isNull);
+    });
+
+    test('keeps unknown bracket tokens uncoloured next to a mention', () {
+      const mention = Color(0xFFFA6725);
+      final spans = commentEmojiSpans(
+        '@书友[不存在的表情]',
+        fontSize: 16,
+        mentionColor: mention,
+      );
+
+      expect(spans, hasLength(2));
+      expect((spans[0] as TextSpan).style?.color, mention);
+      expect((spans[1] as TextSpan).text, '[不存在的表情]');
+      expect((spans[1] as TextSpan).style, isNull);
+    });
+  });
+
   group('CommentEmojiText', () {
     testWidgets('keeps a token-free body as plain Text', (tester) async {
       await tester.pumpWidget(
