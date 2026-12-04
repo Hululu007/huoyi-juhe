@@ -88,7 +88,9 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
   Color get _textColor =>
       widget.preset.isDark ? widget.preset.textColor : const Color(0xFF111111);
 
-  Color get _mutedColor => const Color(0xFF999999);
+  // 次要文字跟随阅读主题（官方 x4 色表）；写死 #999999 在羊皮纸/护眼绿/
+  // 墨水屏上都偏灰，深色下又不够暗。
+  Color get _mutedColor => widget.preset.mutedTextColor;
 
   bool get _nearEnd => _scroll.hasClients && _scroll.position.extentAfter < 400;
 
@@ -643,7 +645,9 @@ class _CommentRowState extends State<_CommentRow> {
                     ),
                     const SizedBox(width: 8),
                     // The backend exposes counts but no reaction writes. Keep
-                    // these as read-only indicators, without fake tap handlers.
+                    // this a read-only indicator, without a fake tap handler.
+                    // 不喜欢不做装饰画：「不喜欢」是官方更多菜单里的可执行项
+                    // （`IParaCommentExposeDislikeReason`），画在这里只能是个死控件。
                     Semantics(
                       label: '${comment.diggCount}人点赞',
                       excludeSemantics: true,
@@ -660,13 +664,6 @@ class _CommentRowState extends State<_CommentRow> {
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(width: 24),
-                    Icon(
-                      LucideIcons.heart_crack,
-                      size: 20,
-                      color: mutedColor,
-                      semanticLabel: '不喜欢',
                     ),
                   ],
                 ),

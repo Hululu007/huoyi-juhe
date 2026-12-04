@@ -131,9 +131,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: false,
-        backgroundColor: _effectivePreset.isDark
-            ? _effectivePreset.panelColor
-            : Colors.white,
+        // 官方 bottombar/t.java 把面板根 View 设为 readerConfig.getBackgroundColor()：
+        // 段评面板与阅读页同色，羊皮纸/护眼绿/雾蓝/墨水屏下都成立。
+        backgroundColor: _effectivePreset.sheetColor,
         // E-ink (#57): a dimmed scrim forces a full-screen gray wash and
         // ghosts on e-ink. Transparent keeps the page readable behind the
         // sheet; tapping outside still dismisses it.
