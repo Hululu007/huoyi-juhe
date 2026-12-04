@@ -168,7 +168,8 @@ void main() {
       expect(find.text('最新'), findsNothing);
       expect(find.text('第 1 段 · 12'), findsNothing);
       expect(find.text('“对不起......”'), findsNothing);
-      expect(find.text('暂无评论'), findsOneWidget);
+      // 空态现在是一整块插画区，文案随官方改成「这里缺个灵魂评论」。
+      expect(find.byKey(const Key('reader-ideas-empty')), findsOneWidget);
     });
 
     testWidgets('opens on the first paragraph and shows its comments', (
@@ -588,7 +589,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('本章还没有段评'), findsOneWidget);
+      expect(find.byKey(const Key('reader-ideas-empty')), findsOneWidget);
       expect(find.text('0条评论'), findsOneWidget);
     });
   });
