@@ -483,9 +483,6 @@ var nextN = 0;
 var nextT = 0.0;
 var nextL = 0;
 var nextT4 = 0.0;
-var nextT3 = 0;
-var nextK1 = 0;
-var nextSum = 0.0;
 var idxNext = cur.n;
 var firstDur = 0.0;
 var pos = i + 1;
@@ -495,15 +492,12 @@ final dur = ss[pos].substring(8);
 nextN++;
 idxNext++;
 if (nextN == 1) {
-nextK1 = pos;
 firstDur = _parseOr0(dur);
 }
 nextL += count3(dur);
 final d = _parseOr0(dur);
-nextT3++;
 nextT += d;
 nextT4 += d * (2 * idxNext + 1);
-nextSum += d * (2 * idxNext + 1);
 pos++;
 } else if (ss[pos].startsWith('#EXT-X-')) {
 break;
