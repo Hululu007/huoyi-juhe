@@ -171,7 +171,6 @@ build_android_target() {
 
 build_android_target aarch64-linux-android aarch64-linux-android arm64-v8a
 build_android_target armv7-linux-androideabi armv7a-linux-androideabi armeabi-v7a
-build_android_target x86_64-linux-android x86_64-linux-android x86_64
 
 if [ "$HOST_LIB" -eq 1 ]; then
   echo "==> 编译宿主 cdylib..."

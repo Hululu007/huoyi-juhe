@@ -116,13 +116,12 @@ android {
         // --target-platform flag in CI keeps the build to arm64, and
         // scripts/verify_android_apk.py --abi rejects any unexpected
         // ABI in the APK.
-        // 换底注记（2026-12-04）：底树口径为三架构通吃（arm64 主流机 /
-        // armeabi-v7a 老机 / x86_64 模拟器），三个 ABI 的 libfqapi_core.so
-        // 都编，Chaquopy 也支持这三档；CI 出包仍按 workflow 只出 ARM64，
-        // 凡人发版 ABI 口径在发版段定版时收口。
+        // 换底注记（2026-12-04）：底树原口径为三架构通吃，段1 按凡人
+        // 发版口径收口为 arm64-v8a 单架构（与凡人现行树逐字一致）：
+        // armeabi-v7a/x86_64 不再进包，libfqapi_core.so 仍按构建脚本
+        // 编 arm64+armv7 两份供新鲜度校验（凡人同款）。
         ndk {
-            abiFilters.clear()
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += "arm64-v8a"
         }
         externalNativeBuild {
             cmake {
