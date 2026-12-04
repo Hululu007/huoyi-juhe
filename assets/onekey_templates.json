@@ -1,9 +1,9 @@
 {
  "version": "2026-11-06",
- "total_templates": 112,
+ "total_templates": 111,
  "cms_templates": 6,
  "shared_api_templates": 7,
- "site_templates": 99,
+ "site_templates": 98,
  "templates": [
   {
    "id": "apple_cms_v10",
@@ -494,31 +494,7 @@
    "verified": false,
    "note": "Singleton: no other collected site shares this extraction pattern."
   },
-  {
-   "id": "site_zakabaoyu",
-   "kind": "site",
-   "cms_type": "custom_api",
-   "name": "🆕🔞鲍鱼盒子┃App直连",
-   "detection": {
-    "probe": [
-     "GET https://103.44.236.131/"
-    ],
-    "match": "exact domain match: 103.44.236.131",
-    "page_feature": "site-specific"
-   },
-   "extraction": {
-    "categories": "site-specific",
-    "list": "site-specific",
-    "detail": "site-specific",
-    "search": "site-specific",
-    "stream": "/api/category/category_video?category_id=; /api/index/word_search?keyword=; /api/live/plat/list"
-   },
-   "sources": [
-    "ZakaBaoyu.py"
-   ],
-   "verified": false,
-   "note": "Singleton: no other collected site shares this extraction pattern."
-  },
+
   {
    "id": "site_zakahgdjapp",
    "kind": "site",

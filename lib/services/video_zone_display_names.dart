@@ -74,7 +74,6 @@ const videoZoneDisplayNames = <String, String>{
   'javwine': '🔞紫狼·JAV.WINE',
   'njav': '🔞火虎·nJAV',
   'javhd': '🔞巨猿·JavHD',
-  'baoyu': '🔞黄枫谷·鲍鱼',
   'qysq': '🔞掩月宗·妻友',
   'seku': '🔞合欢宗·阅妹',
   'kp14': '🔞巨剑门·片群',
