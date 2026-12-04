@@ -179,12 +179,7 @@ async fn reach_first_episode(
         })
         .unwrap_or_default();
     let mut first_id = String::new();
-    let mut tried = 0;
-    for cat in &categories {
-        if tried >= 4 {
-            break;
-        }
-        tried += 1;
+    for cat in categories.iter().take(4) {
         let Ok(out) = catalog(
             &srv.ctx,
             &pairs(&[("site_id", site), ("category_id", cat), ("page", "1")]),
