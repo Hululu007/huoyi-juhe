@@ -897,15 +897,22 @@ class NativePlayerPlugin internal constructor(
                 handler.post {
                     createPlayerWithCrypto(playerId, cdnUrl, keyHex, options, startPositionMs)
                 }
-            } catch (_: Throwable) {
-                failCreation(playerId)
+            } catch (error: Throwable) {
+                failCreation(playerId, error)
             }
         }
     }
 
-    private fun failCreation(playerId: Int) {
+    private fun failCreation(playerId: Int, error: Throwable) {
         if (pendingPlayerIds.remove(playerId)) {
-            sendEvent(playerId, "error", mapOf("message" to "Player creation failed"))
+            sendEvent(
+                playerId,
+                "error",
+                mapOf(
+                    "message" to "Player creation failed",
+                    "exceptionChain" to nativePlaybackExceptionChain(error),
+                ),
+            )
         }
     }
 
@@ -1098,7 +1105,7 @@ class NativePlayerPlugin internal constructor(
             configure(player)
             player.prepare()
             sendEvent(playerId, "created", output.textureId)
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
             players.remove(playerId)
             if (output != null) {
                 try {
@@ -1139,7 +1146,14 @@ class NativePlayerPlugin internal constructor(
                 }
             }
             diagnosticUrl?.let(cryptoStream::clearHttpStatus)
-            sendEvent(playerId, "error", mapOf("message" to "Player creation failed"))
+            sendEvent(
+                playerId,
+                "error",
+                mapOf(
+                    "message" to "Player creation failed",
+                    "exceptionChain" to nativePlaybackExceptionChain(error),
+                ),
+            )
         }
     }
 
@@ -1270,6 +1284,7 @@ class NativePlayerPlugin internal constructor(
                                 ?: diagnosticUrl?.let(cryptoStream::lastHttpStatus)
                             ),
                         "decoder" to decoderDiagnostics(error)
+                        "exceptionChain" to nativePlaybackExceptionChain(error),
                     )
                 )
             }
