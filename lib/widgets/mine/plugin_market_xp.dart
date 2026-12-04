@@ -4,10 +4,14 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter/foundation.dart';
 
+import '../../services/app_update.dart';
 import '../../services/core_library_binary.dart';
 import '../../services/core_library_manager.dart';
 import '../../services/core_market.dart';
+import '../../services/core_market_shared.dart';
 import '../../services/fxp/plugin_market_store.dart';
+import '../../src/rust/frb_generated.dart';
+import '../engine_plugin_section.dart';
 import '../xp/xp_window_kit.dart';
 
 /// XP 风格的下载/安装进度窗（分段绿条 + 虚拟文件图标）。
@@ -115,6 +119,16 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   String _coreBusyVersion = '';
   String _coreBusyLabel = '';
   double? _coreProgress;
+  // 内核第二通道（段4 R8）：三端共享仓索引 cores 段，与 manifest
+  // 通道双列；归属/哈希/版本三道门在条目上明示把关。
+  final SharedCoreMarket _sharedMarket = SharedCoreMarket.instance;
+  final SharedCoreInstaller _sharedInstaller = SharedCoreInstaller();
+  SharedCoreIndex? _sharedIndex;
+  bool _sharedLoading = false;
+  String _sharedError = '';
+  String _sharedBusyId = '';
+  String _shellVersion = '';
+  int? _shellFrbHash;
   /// 首屏只铺这么多张卡，剩下的点「显示更多」再铺：一百多张卡一次
   /// 全建出来，进页那一下就会明显卡（2026-12-15 卡顿优化）。
   int _pageSize = 24;
@@ -414,6 +428,25 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
               _grid(visible),
             if (installedEntries.isNotEmpty && _category != '内核')
               _installedBlock(installedEntries),
+            if (_category != '内核') ...[
+              const Padding(
+                padding: EdgeInsets.fromLTRB(12, 10, 12, 2),
+                child: Text(
+                  '引擎插件',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                child: EnginePluginSection(
+                  onChanged: () => unawaited(_load()),
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -452,6 +485,315 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
         _coreError = '市场暂时连不上，稍后再试';
         _coreLoading = false;
       });
+    }
+  }
+
+  Future<void> _loadSharedCores({bool force = false}) async {
+    if (_sharedLoading) return;
+    if (!force && _sharedIndex != null) return;
+    setState(() {
+      _sharedLoading = true;
+      _sharedError = '';
+    });
+    try {
+      // 三道门的判定材料先备齐：本机壳版本与 FRB 编译哈希（读不到
+      // 时哈希门在展示层先跳过，点装链里仍会真验）。
+      if (_shellVersion.isEmpty) {
+        final version = await AppUpdateBridge.instance.currentVersion();
+        _shellVersion = version.toString();
+      }
+      _shellFrbHash ??= () {
+        try {
+          return RustLib.instance.rustContentHash;
+        } catch (_) {
+          return null;
+        }
+      }();
+      final index = await _sharedMarket.fetchIndex();
+      if (!mounted) return;
+      setState(() {
+        _sharedIndex = index;
+        _sharedLoading = false;
+      });
+    } on CoreMarketSharedException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _sharedError = error.message;
+        _sharedLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _sharedError = '共享核心市场暂时连不上，稍后再试';
+        _sharedLoading = false;
+      });
+    }
+  }
+
+  /// 展示层三道门判定：哈希读不到时以条目登记值占位（等于跳过
+  /// 哈希门的展示判定），点装时 SharedCoreInstaller 仍按真哈希验。
+  String? _sharedGateFailure(CoreRepoEntry entry) {
+    return sharedCoreGateFailure(
+      entry,
+      shellFrbHash: _shellFrbHash ?? entry.frbHash ?? 0,
+      shellVersion: _shellVersion,
+    );
+  }
+
+  Widget _sharedCoreBlock(CoreLibraryTarget? target) {
+    final muted = Colors.white.withValues(alpha: 0.5);
+    final index = _sharedIndex;
+    final entries = index == null
+        ? const <CoreRepoEntry>[]
+        : visibleCoreRepoEntries(
+            index.entries,
+            platform: target == null ? null : coreTargetKey(target),
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            const Icon(Icons.hub, size: 14, color: Colors.white54),
+            const SizedBox(width: 6),
+            const Text(
+              '共享市场核心',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '三端共用仓库 · 归属与兼容在条目上明示',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 9.5, color: muted),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              padding: EdgeInsets.zero,
+              tooltip: '刷新共享核心',
+              onPressed: _sharedLoading
+                  ? null
+                  : () => unawaited(_loadSharedCores(force: true)),
+              icon: const Icon(Icons.refresh, size: 15, color: Colors.white54),
+            ),
+          ],
+        ),
+        if (_sharedLoading && index == null)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 10),
+            child: Center(
+              child: SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else if (_sharedError.isNotEmpty && index == null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              _sharedError,
+              style: TextStyle(fontSize: 10.5, color: muted),
+            ),
+          )
+        else if (index != null) ...[
+          for (final entry in entries) _sharedCoreRow(entry),
+          for (final skip in index.skips) _sharedSkipRow(skip),
+          if (entries.isEmpty && index.skips.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                '共享仓库里暂时没有本机平台的核心',
+                style: TextStyle(fontSize: 10.5, color: muted),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _sharedCoreRow(CoreRepoEntry entry) {
+    final failure = _sharedGateFailure(entry);
+    final busy = _sharedBusyId == entry.id;
+    final meta = <String>[
+      'v${entry.version}',
+      if (entry.sizeLabel.isNotEmpty) entry.sizeLabel,
+      '归属：${coreShellDisplayName(entry.shell)}',
+      '共享通道',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.035),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.circle,
+              size: 8,
+              color: failure == null ? Colors.greenAccent : Colors.redAccent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    entry.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                      height: 1.2,
+                    ),
+                  ),
+                  Text(
+                    meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 9.5,
+                      color: Colors.white38,
+                      height: 1.2,
+                    ),
+                  ),
+                  if (failure != null)
+                    Text(
+                      failure,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: Colors.redAccent.withValues(alpha: 0.85),
+                        height: 1.25,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (busy)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else if (failure == null)
+              XpSilverButton(
+                label: '换用',
+                width: 50,
+                height: 24,
+                fontSize: 11,
+                enabled: _sharedBusyId.isEmpty,
+                onTap: () => unawaited(_installSharedCore(entry)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sharedSkipRow(CoreRepoSkip skip) {
+    final title = skip.name.isNotEmpty
+        ? skip.name
+        : (skip.id.isNotEmpty ? skip.id : '未命名条目');
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.02),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.04)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.circle, size: 8, color: Colors.redAccent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Colors.white54,
+                      fontWeight: FontWeight.w600,
+                      height: 1.2,
+                    ),
+                  ),
+                  Text(
+                    skip.reason,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      color: Colors.redAccent.withValues(alpha: 0.85),
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _installSharedCore(CoreRepoEntry entry) async {
+    if (_sharedBusyId.isNotEmpty) return;
+    final failure = _sharedGateFailure(entry);
+    if (failure != null) {
+      _toast(failure);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => _XpConfirmDialog(
+        title: '换用 ${entry.name}',
+        message: 'v${entry.version} · ${entry.sizeLabel} · '
+            '归属：${coreShellDisplayName(entry.shell)}\n\n'
+            '从三端共享仓库下载这个核心，先过归属/接口哈希/壳版本三道门，'
+            '再走与内置市场同一条导入校验链。通过了才落到 App 私有目录，'
+            '现在正在跑的核心不会被替换，重启之后才换。',
+        confirmText: '下载并校验',
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _sharedBusyId = entry.id);
+    try {
+      await _sharedInstaller.install(entry);
+      if (!mounted) return;
+      setState(() => _sharedBusyId = '');
+      await _askCoreRestart(entry.version);
+    } on CoreLibraryImportException catch (error) {
+      setState(() => _sharedBusyId = '');
+      _toast(error.message);
+    } on FormatException catch (error) {
+      setState(() => _sharedBusyId = '');
+      _toast(error.message);
+    } catch (_) {
+      setState(() => _sharedBusyId = '');
+      _toast('换核没成功，原来的核心没动');
     }
   }
 
@@ -569,6 +911,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
           else if (index != null)
             for (final release in index.releases)
               _coreRow(release, target, state),
+          _sharedCoreBlock(target),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -639,10 +982,14 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     final artifact = target == null ? null : release.artifactFor(target);
     final isCurrent = state.version != null && state.version == release.version;
     final busy = _coreBusyVersion == release.version;
+    // min_app 按底壳轨道基线判定（coreMinAppAllows）：凡人版号数字
+    // 比底版号小，错轨直比会把底自家的芯误拒，不许在此重蹈。
+    final minAppBlocked = !coreMinAppAllows(release.minApp);
     final meta = <String>[
       if (release.released != null) release.released!,
       if (artifact != null && artifact.sizeLabel.isNotEmpty) artifact.sizeLabel,
       if (target != null && artifact == null) '没有本机架构的包',
+      if (minAppBlocked) '需要更高版本的底壳，当前装不了',
     ].join(' · ');
     final notes = release.notes ?? '';
     return Padding(
@@ -711,7 +1058,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                 width: 50,
                 height: 24,
                 fontSize: 11,
-                enabled: _coreBusyVersion.isEmpty && artifact != null,
+                enabled:
+                    _coreBusyVersion.isEmpty && artifact != null && !minAppBlocked,
                 onTap: () => unawaited(_installCore(release)),
               ),
           ],
@@ -728,6 +1076,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     final artifact = target == null ? null : release.artifactFor(target);
     if (artifact == null) {
       _toast('这个版本没有本机架构的包');
+      return;
+    }
+    if (!coreMinAppAllows(release.minApp)) {
+      _toast('这个核心要求更高版本的底壳（min_app ${release.minApp}），当前装不了');
       return;
     }
     final confirmed = await showDialog<bool>(
@@ -1044,7 +1396,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   _category = name;
                   _pageSize = _pageStep;
                 });
-                if (name == '内核') unawaited(_loadCores());
+                if (name == '内核') {
+                  unawaited(_loadCores());
+                  unawaited(_loadSharedCores());
+                }
               },
               child: Container(
                 height: 26,

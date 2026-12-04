@@ -398,7 +398,7 @@ class SharedCoreMarket {
 
   Future<SharedCoreIndex> fetchIndex({String? overrideUrl}) async {
     final candidates = <String>[
-      if (overrideUrl != null) overrideUrl,
+      ?overrideUrl,
       kPluginMarketIndexUrl,
       _mirrorIndexUrl,
     ];
