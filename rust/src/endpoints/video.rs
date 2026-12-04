@@ -3730,7 +3730,7 @@ pub async fn probe_playback_doors(
             &model_body,
             &mut anon_device_id,
         )
-            .await
+        .await
         {
             PlaybackDoorOutcome::Body(raw) => {
                 let head =
