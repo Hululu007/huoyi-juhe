@@ -51,6 +51,9 @@
 -keep class com.fanren.yingshi.NativeVideoOutput { *; }
 -keep class com.fanren.yingshi.ReaderBrightnessSession { *; }
 
+# Issue #551: exported audio logs must identify WSOLA EOS checks without a mapping file.
+-keep class com.fanrenxiuxianguanyingchuan.SpeechTempoProcessor { *; }
+
 # --- Flutter embedding ---------------------------------------------------
 # The embedding is reached from the generated registrant and from native code
 # in libflutter.so; keep it whole, as the Flutter release guidance advises.
@@ -83,4 +86,4 @@
 # Signature/annotations are needed by reflection in the AndroidX and Media3
 # stack; EnclosingMethod/InnerClasses keep Kotlin lambdas and nested types
 # consistent in crash reports.
--keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
+-keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*, SourceFile, LineNumberTable
