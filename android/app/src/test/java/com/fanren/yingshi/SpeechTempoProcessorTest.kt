@@ -1,4 +1,4 @@
-package com.fanrenxiuxianguanyingchuan
+package com.fanren.yingshi
 
 import android.util.Log
 import androidx.media3.common.C

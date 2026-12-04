@@ -1,4 +1,4 @@
-package com.fanrenxiuxianguanyingchuan
+package com.fanren.yingshi
 
 private val diagnosticUrl = Regex("""(?i)\b(?:https?|file)://[^\s"'<>]+""")
 

@@ -52,7 +52,7 @@
 -keep class com.fanren.yingshi.ReaderBrightnessSession { *; }
 
 # Issue #551: exported audio logs must identify WSOLA EOS checks without a mapping file.
--keep class com.fanrenxiuxianguanyingchuan.SpeechTempoProcessor { *; }
+-keep class com.fanren.yingshi.SpeechTempoProcessor { *; }
 
 # --- Flutter embedding ---------------------------------------------------
 # The embedding is reached from the generated registrant and from native code

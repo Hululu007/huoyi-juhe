@@ -1283,7 +1283,7 @@ class NativePlayerPlugin internal constructor(
                             httpError?.responseCode
                                 ?: diagnosticUrl?.let(cryptoStream::lastHttpStatus)
                             ),
-                        "decoder" to decoderDiagnostics(error)
+                        "decoder" to decoderDiagnostics(error),
                         "exceptionChain" to nativePlaybackExceptionChain(error),
                     )
                 )
