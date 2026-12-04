@@ -195,12 +195,13 @@ abstract class PanScrapeCache {
   Future<void> remove(String itemKey);
 }
 
-/// SharedPreferences 实现：容量上限只作安全阀（先淘汰
+/// SharedPreferences 实现：容量上限出厂 0＝不限（不淘
+/// 汰任何记录）；只有显式设为正数时才作安全阀（先淘汰
 /// 负记录、正记录最后才动）。
 class PanScrapePrefsCache implements PanScrapeCache {
   PanScrapePrefsCache({
     Future<SharedPreferences> Function()? prefsProvider,
-    this.maxEntries = 50000,
+    this.maxEntries = 0,
     int Function()? nowMs,
   }) : _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
@@ -212,6 +213,8 @@ class PanScrapePrefsCache implements PanScrapeCache {
   static const String corruptBackupKey = '${storageKey}_corrupt_backup';
 
   final Future<SharedPreferences> Function() _prefsProvider;
+
+  /// 条数上限：0＝不限（出厂默认）；正数才启用安全阀淘汰。
   final int maxEntries;
   final int Function() _nowMs;
 
@@ -362,9 +365,10 @@ class PanScrapePrefsCache implements PanScrapeCache {
       modifiedMs: modifiedMs > 0 ? modifiedMs : (previous?.modifiedMs ?? 0),
     );
     if (identityKey.isNotEmpty) _identityIndex![identityKey] = itemKey;
-    while (_items!.length > maxEntries) {
+    while (maxEntries > 0 && _items!.length > maxEntries) {
       // 安全阀淘汰（2026-12-04 修复批改口径，与四端同
-      // 修定版一致）：按档丢最旧——负记录（没刮到不是
+      // 修定版一致；上限对齐批补正数守卫：0＝不限、本
+      // 循环不跑，只有显式正数才淘汰）：按档丢最旧——负记录（没刮到不是
       // 成果、6 小时后本就会重试）→ 未归档正记录 →
       // 已归档正记录。旧口径不分正负按时间一刀切，正
       // 记录（刮削成果、含已归档的）会被新条目滚动挤
