@@ -16,24 +16,14 @@
 // 统），档案 JSON 落真临时目录、跨实例重读。
 import 'dart:io';
 
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 // ignore: implementation_imports
 import 'package:sqflite_common/src/mixin/factory.dart'
     show buildDatabaseFactory;
 import 'package:path/path.dart' as path;
 
-import 'package:fqapp/actress/actress_adapter_models.dart';
-import 'package:fqapp/actress/actress_adapter_repository.dart';
-import 'package:fqapp/actress/actress_adapter_store.dart';
-import 'package:fqapp/actress/actress_database.dart';
-import 'package:fqapp/actress/actress_film_library.dart';
 import 'package:fqapp/actress/actress_generic_db.dart';
-import 'package:fqapp/actress/actress_nvku_cache.dart';
-import 'package:fqapp/actress/actress_nvku_page.dart';
 import 'package:fqapp/actress/mounted_library.dart';
 import 'package:fqapp/actress/mounted_open_profile.dart';
 
@@ -173,99 +163,6 @@ void _installBackend(_CountingBackend backend) {
   databaseFactory = buildDatabaseFactory(invokeMethod: backend.invoke);
 }
 
-class _FakeRepository extends AppRepository {
-  @override
-  Future<List<CatalogCategory>> categories(
-    String source, {
-    bool force = false,
-  }) async => const [];
-
-  @override
-  Future<CatalogPage> catalog(
-    String source, {
-    int page = 1,
-    String query = '',
-    String category = '',
-    bool force = false,
-    Map<String, String> filters = const {},
-  }) async => CatalogPage(const [], page: page);
-
-  @override
-  Future<CatalogPage> searchAcross(List<String> sources, String query) async =>
-      CatalogPage(const []);
-
-  @override
-  Future<void> searchAcrossProgressive(
-    List<String> sources,
-    String query, {
-    required void Function(String source, List<Drama> items) onSite,
-    bool Function()? shouldStop,
-  }) async {}
-
-  @override
-  Future<String> cover(Drama drama, {bool force = false}) async => drama.cover;
-
-  @override
-  Future<DramaDetail> detail(Drama drama) async =>
-      DramaDetail(drama, const []);
-
-  @override
-  Future<PlaybackPlan> resolve(
-    Drama drama,
-    Episode episode, {
-    int quality = 0,
-    int route = 0,
-    bool adBlock = true,
-  }) async => const PlaybackPlan(url: '');
-}
-
-class _FakeFilmService extends FilmLibraryService {
-  _FakeFilmService({required super.database});
-
-  @override
-  Future<FilmLibraryOpenResult> open() async {
-    return const FilmLibraryOpenResult(
-      dbPath: '/fake/女优库.db',
-      displayPath: '女优库.db',
-      strict: true,
-      total: 0,
-      schema: GenericDbSchema(tables: [], fingerprint: 'test'),
-      domain: '',
-    );
-  }
-
-  @override
-  Future<({String key, List<(String, int)> values})> tags() async =>
-      (key: '', values: const <(String, int)>[]);
-
-  @override
-  Future<List<(String, int)>> typeFolders({
-    String videoTag = '',
-    String category = '',
-    String genericTagKey = '',
-  }) async => const [];
-
-  @override
-  Future<Map<String, String>> typeFolderCovers({
-    required List<String> typeNames,
-    String videoTag = '',
-    String category = '',
-    String genericTagKey = '',
-  }) async => const {};
-
-  @override
-  Future<List<FilmLibraryEntry>> listFilms({
-    String category = '',
-    String site = '',
-    String actress = '',
-    String query = '',
-    String typeName = '',
-    String videoTag = '',
-    String genericTagKey = '',
-    int offset = 0,
-    int limit = 60,
-  }) async => const [];
-}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

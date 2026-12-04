@@ -58,8 +58,6 @@ import 'home_provider.dart';
 import 'home_tab_switch.dart';
 import 'video_page.dart';
 import '../widgets/site_import_flow.dart';
-import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
-import 'package:fqapp/widgets/xp/xp_window_kit.dart';
 
 /// 书城首页：以书为主的书架。
 ///
