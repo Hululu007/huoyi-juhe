@@ -151,6 +151,8 @@ class CommentEmojiText extends StatelessWidget {
     required this.text,
     required this.style,
     this.mentionColor,
+    this.maxLines,
+    this.overflow,
   });
 
   final String text;
@@ -159,13 +161,22 @@ class CommentEmojiText extends StatelessWidget {
   /// Theme colour for `@昵称` runs (official `mentionColor`); null keeps
   /// mentions plain.
   final Color? mentionColor;
+  final int? maxLines;
+  final TextOverflow? overflow;
 
   @override
   Widget build(BuildContext context) {
     final decorated =
         hasCommentEmoji(text) ||
         (mentionColor != null && hasCommentMention(text));
-    if (!decorated) return Text(text, style: style);
+    if (!decorated) {
+      return Text(
+        text,
+        style: style,
+        maxLines: maxLines,
+        overflow: overflow,
+      );
+    }
     return Text.rich(
       TextSpan(
         style: style,
@@ -175,6 +186,8 @@ class CommentEmojiText extends StatelessWidget {
           mentionColor: mentionColor,
         ),
       ),
+      maxLines: maxLines,
+      overflow: overflow,
     );
   }
 }

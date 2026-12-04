@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -435,6 +437,18 @@ class _CommentRow extends StatefulWidget {
 }
 
 class _CommentRowState extends State<_CommentRow> {
+  /// 官方 `ParaExpandableText` 的可见行为：长评论先折起，点「展开」看全。
+  ///
+  /// 服务端没有可用的折叠开关——捕获到的 payload 里 `comment_expand_status`
+  /// 一次都没出现——所以按篇幅在客户端折；若服务端真的下发了折叠标记
+  /// ([BookComment.collapsedByServer])，以它为准并额外标注一行。
+  static const _collapseChars = 160;
+  bool _bodyExpanded = false;
+
+  bool get _folded => widget.comment.collapsedByServer;
+  bool get _long => widget.comment.text.length > _collapseChars;
+  bool get _bodyCollapsed => !_bodyExpanded && (_folded || _long);
+
   CommentReplyPage? _replies;
   bool _expanded = false;
   bool _loading = false;
@@ -534,40 +548,63 @@ class _CommentRowState extends State<_CommentRow> {
     );
   }
 
-  Widget _avatarFallback() => ColoredBox(
-    color: mutedColor.withValues(alpha: 0.12),
-    child: Icon(LucideIcons.user, size: 18, color: mutedColor),
-  );
-
   @override
   Widget build(BuildContext context) {
-    final time = comment.paragraphTime();
+    // 官方优先用服务端下发的时间文案（`date_suffix_text`），没有才本地算。
+    final time = comment.dateSuffixText.isNotEmpty
+        ? comment.dateSuffixText
+        : comment.paragraphTime();
     final metaStyle = TextStyle(color: mutedColor, fontSize: 12.5, height: 1.3);
+    // 官方 `permission_executed_by`：被管理员隐藏的评论只留一行态，不再展示正文。
+    // 列表接口不会回「已删除」的评论，所以这里没有对应的已删形态。
+    if (comment.hiddenByPermission) {
+      return Padding(
+        key: ValueKey('reader_ideas_hidden_${comment.id}'),
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _IdeaAvatar(
+              url: comment.userAvatar,
+              size: 32,
+              mutedColor: mutedColor,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    comment.userName.isEmpty ? '读者' : comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: mutedColor,
+                      fontSize: 14,
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '已为你隐藏不可见评论',
+                    style: TextStyle(color: mutedColor, fontSize: 14),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipOval(
-            child: SizedBox.square(
-              dimension: 32,
-              child: comment.userAvatar.isEmpty
-                  ? _avatarFallback()
-                  : Image.network(
-                      comment.userAvatar,
-                      fit: BoxFit.cover,
-                      // The upstream serves 144px avatars for a 32dp slot;
-                      // decode once at the display size instead of keeping
-                      // full-size surfaces alive for every row.
-                      cacheWidth: (32 * MediaQuery.devicePixelRatioOf(context))
-                          .round(),
-                      gaplessPlayback: true,
-                      filterQuality: FilterQuality.low,
-                      frameBuilder: (context, child, frame, _) =>
-                          frame == null ? _avatarFallback() : child,
-                      errorBuilder: (context, _, _) => _avatarFallback(),
-                    ),
-            ),
+          _IdeaAvatar(
+            url: comment.userAvatar,
+            size: 32,
+            mutedColor: mutedColor,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -601,14 +638,38 @@ class _CommentRowState extends State<_CommentRow> {
                   ],
                 ),
                 const SizedBox(height: 6),
+                if (_folded)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '已为你折叠该评论',
+                      style: TextStyle(color: mutedColor, fontSize: 12.5),
+                    ),
+                  ),
                 if (comment.text.isNotEmpty)
                   CommentEmojiText(
+                    key: ValueKey('reader-ideas-body-${comment.id}'),
                     text: comment.text,
                     mentionColor: widget.mentionColor,
+                    maxLines: _bodyCollapsed ? 6 : null,
+                    overflow: _bodyCollapsed ? TextOverflow.ellipsis : null,
                     style: TextStyle(
                       color: textColor,
                       fontSize: 16,
                       height: 1.5,
+                    ),
+                  ),
+                if (_folded || _long)
+                  GestureDetector(
+                    key: ValueKey('reader_ideas_expand_${comment.id}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _bodyExpanded = !_bodyExpanded),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        _bodyExpanded ? '收起' : '展开',
+                        style: TextStyle(color: mutedColor, fontSize: 12.5),
+                      ),
                     ),
                   ),
                 if (comment.imageUrls.isNotEmpty) ...[
@@ -667,6 +728,26 @@ class _CommentRowState extends State<_CommentRow> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    // 官方更多菜单里能用的只有「复制」：api_client 只有
+                    // list / replies / add / reply / digg，没有举报、屏蔽、
+                    // 不喜欢的接口，所以那几项不放——不放点了没反应的入口。
+                    IconButton(
+                      key: ValueKey('reader_ideas_more_${comment.id}'),
+                      onPressed: _openMoreMenu,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      icon: Icon(
+                        LucideIcons.ellipsis,
+                        size: 18,
+                        color: mutedColor,
+                        semanticLabel: '更多',
+                      ),
+                    ),
                   ],
                 ),
               ],
@@ -676,8 +757,78 @@ class _CommentRowState extends State<_CommentRow> {
       ),
     );
   }
+
+  /// 更多菜单：只有「复制」是真能用的，其余官方项没有接口支撑。
+  Future<void> _openMoreMenu() async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const Key('reader_ideas_more_copy'),
+              leading: const Icon(LucideIcons.copy, size: 20),
+              title: const Text('复制'),
+              onTap: () => Navigator.pop(sheetContext, 'copy'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action != 'copy' || !mounted) return;
+    await Clipboard.setData(ClipboardData(text: widget.comment.text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已复制'), behavior: SnackBarBehavior.floating),
+    );
+  }
 }
 
+/// Round commenter avatar, shared by the comment row, the hidden-comment
+/// placeholder and the scroll rail. Extracted from the row's inline avatar
+/// so the three call sites render the same fallback instead of drifting.
+class _IdeaAvatar extends StatelessWidget {
+  const _IdeaAvatar({
+    required this.url,
+    required this.size,
+    required this.mutedColor,
+  });
+
+  final String url;
+  final double size;
+  final Color mutedColor;
+
+  Widget _fallback() => ColoredBox(
+    color: mutedColor.withValues(alpha: 0.12),
+    child: Icon(LucideIcons.user, size: 18, color: mutedColor),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipOval(
+      child: SizedBox.square(
+        dimension: size,
+        child: url.isEmpty
+            ? _fallback()
+            : Image.network(
+                url,
+                fit: BoxFit.cover,
+                // The upstream serves 144px avatars for a 32dp slot;
+                // decode once at the display size instead of keeping
+                // full-size surfaces alive for every row.
+                cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
+                    .round(),
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.low,
+                frameBuilder: (context, child, frame, _) =>
+                    frame == null ? _fallback() : child,
+                errorBuilder: (context, _, _) => _fallback(),
+              ),
+      ),
+    );
+  }
+}
 /// Read-only reply list under an expanded paragraph comment.
 class _ReplyList extends StatelessWidget {
   final CommentReplyPage page;
@@ -751,6 +902,12 @@ class _ReplyTile extends StatelessWidget {
               text: reply.userName.isEmpty ? '读者' : reply.userName,
               style: TextStyle(color: mutedColor, fontWeight: FontWeight.w600),
             ),
+            // 官方 `reply_to_user_info`：楼中楼回答的是谁。
+            if (reply.replyToUserName.isNotEmpty)
+              TextSpan(
+                text: ' 回复 @${reply.replyToUserName}：',
+                style: TextStyle(color: mentionColor),
+              ),
             if (time.isNotEmpty)
               TextSpan(
                 text: '  $time',
