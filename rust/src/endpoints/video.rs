@@ -57,6 +57,15 @@ const VIDEO_MODEL_PATH: &str = "/novel/player/video_model/v1/";
 const VIDEO_TAB_BASE: &str =
     "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
 
+/// Request flag by which the caller declares it decodes `bytevc2` itself (it
+/// ships a transcoder). Without it the codec gate stays as strict as
+/// `CRIT-004` left it, so every existing caller keeps its current verdict.
+const TRANSCODE_PARAM: &str = "transcode";
+
+/// Codec name reported back for the one stream that only plays after the
+/// caller's own transcode.
+const BYTEVC2_CODEC: &str = "bytevc2";
+
 /// Reading directory endpoint used as the primary pseries directory source.
 const DIRECTORY_READING_URL: &str =
     "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/directory/all_items/v?";
@@ -152,6 +161,9 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
         }
 
         let stream_mode = params.get_str("mode") == "stream";
+        // A client that transcodes `bytevc2` itself says so here; the strict
+        // gate below is what every other caller keeps.
+        let transcodes_bytevc2 = params.get_str(TRANSCODE_PARAM) == "1";
         let source_trace_id =
             STREAM_TRACE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let work_started = Instant::now();
@@ -181,8 +193,27 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             &parsed,
             &fallback_bodies,
             resolution_deadline,
+            transcodes_bytevc2,
         )
         .await;
+
+        // 编码门把所有原生可解码档拒完之后，声明了自带转码器的调用方还有
+        // 最后一条路：从本次已取回的正文里挑最佳 bytevc2 档，把地址与内容
+        // 密钥连同 codec 标记回给它自己转码（上游 #485／df57bc3 同款口径）。
+        // 未声明的调用方永远走不到这里，原拒绝结论不变。
+        let mut codec = "";
+        let resolved =
+            if transcodes_bytevc2 && !matches!(resolved, VideoSourceResolution::Found(_, _)) {
+                match transcodable_source(&parsed, &fallback_bodies) {
+                    VideoSourceResolution::Found(url, key) => {
+                        codec = BYTEVC2_CODEC;
+                        VideoSourceResolution::Found(url, key)
+                    }
+                    _ => resolved,
+                }
+            } else {
+                resolved
+            };
 
         // 官方 `wp3/o1.java:301-347` 的 `isSupportShowLandIcon` 按服务端
         // `vertical` 决定竖屏剧集是否给「全屏观看」（竖屏不给）。该字段随
@@ -242,7 +273,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             .collect::<Vec<_>>()
             .join(",");
         log::info!(
-            "stream trace request={source_trace_id} event=final mode={} selected_source=v5 bodies=1 fallback_bodies={} quality_count={} qualities=[{quality_trace}] primary_in_variants={primary_in_variants}",
+            "stream trace request={source_trace_id} event=final mode={} selected_source=v5 bodies=1 fallback_bodies={} quality_count={} qualities=[{quality_trace}] primary_in_variants={primary_in_variants} codec={codec}",
             if stream_mode { "stream" } else { "single" },
             fallback_bodies
                 .lock()
@@ -251,11 +282,23 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
             variants.len(),
         );
 
+        // 主地址那一档的备用地址：从变体行里按主地址认领（主源与变体同出
+        // 一份模型时必然有一行同址）。主源走 legacy/fallback 拼凑路、变体
+        // 行里找不到同址行时为空串，客户端不排备用地址回退步。
+        let primary_backup_url = variants
+            .iter()
+            .find(|variant| variant.get("url").and_then(Value::as_str) == Some(video_url.as_str()))
+            .and_then(|variant| variant.get("backup_url").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+
         let source = json!({
             "video_url": video_url,
+            "backup_url": primary_backup_url,
             "key_hex": hex::encode(&content_key),
             "video_id": video_id,
             "source_trace_id": source_trace_id,
+            "codec": codec,
             // 分集方向（官方 `VideoInfo.vertical`）：缺字段时 null，客户端
             // 据此保持旧行为（显示「全屏观看」）。
             "vertical": vertical,
@@ -274,6 +317,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
                     "video_url": local_path,
                     "video_id": video_id,
                     "source_trace_id": source_trace_id,
+                    "codec": codec,
                     "vertical": vertical,
                     "video_info": {
                         "data": {
@@ -336,6 +380,51 @@ fn anonymous_playback_body(video_id: &str) -> ApiResult<Vec<u8>> {
     gzip_playback_body(&value)
 }
 
+/// Single-episode door body for the `video_model` doors (model-a/model-c).
+///
+/// This door family does not take the multi-video body: the official shape
+/// (upstream fqapp `video_model_body`, verified against the official
+/// capture) carries a top-level `video_id` and `content_type: 1004`, with
+/// `device_level: 3`, `video_platform: 3` and `source: 9` in `biz_param`.
+/// The ladder used to post the multi-video body to these doors, so they
+/// were being asked for a shape they do not serve.
+fn video_model_body(video_id: &str) -> ApiResult<Vec<u8>> {
+    let value = json!({
+        "biz_param": {
+            "detail_page_version": 0,
+            "device_level": 3,
+            "disable_digg_stat": false,
+            "from_video_id": "",
+            "need_all_video_definition": true,
+            "need_mp4_align": false,
+            "source": 9,
+            "use_os_player": false,
+            "use_server_dns": false,
+            "video_platform": 3,
+        },
+        "content_type": 1004,
+        "video_id": video_id,
+    });
+    gzip_playback_body(&value)
+}
+
+/// The `video_tab` door's own query fields: the official app's snake_case
+/// `GetVideoModelRequest` parameters (upstream fqapp `video_tab_query`).
+/// The ladder used to sign this GET with `video_id` alone.
+fn video_tab_query(video_id: &str) -> Vec<(&str, &str)> {
+    vec![
+        ("video_id", video_id),
+        ("video_id_type", "0"),
+        ("device_level", "1"),
+        ("need_all_video_definition", "1"),
+        ("need_mp4_align", "0"),
+        ("use_os_player", "0"),
+        ("video_platform", "1024"),
+        ("source", "0"),
+        ("from_video_id", ""),
+    ]
+}
+
 /// One playback-door attempt: a usable body, an empty (HTTP 200 with zero
 /// bytes) body, or a hard failure. Empty is not an error by itself: the
 /// ladder re-probes the same door once before parking it.
@@ -385,6 +474,7 @@ async fn fetch_playback_door(
     video_id: &str,
     body: &[u8],
     anon_body: &[u8],
+    model_body: &[u8],
     anon_device_id: &mut Option<String>,
 ) -> PlaybackDoorOutcome {
     use crate::upstream::playback_routes::Door;
@@ -397,7 +487,9 @@ async fn fetch_playback_door(
         }
         Door::VideoModel => {
             let base = format!("{}{VIDEO_MODEL_PATH}", route.host());
-            Upstream::new(ctx.up.clone()).v5_playback(&base, body).await
+            Upstream::new(ctx.up.clone())
+                .v5_playback(&base, model_body)
+                .await
         }
         Door::VideoTab => fetch_video_tab_door(ctx, video_id).await,
     };
@@ -460,9 +552,12 @@ async fn fetch_video_tab_door(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
         install_id: &dev.install_id,
         cdid,
     };
-    let signed =
-        crate::sign::v5::sign_playback_v5_get(VIDEO_TAB_BASE, &[("video_id", video_id)], &identity)
-            .map_err(ApiError::Internal)?;
+    let signed = crate::sign::v5::sign_playback_v5_get(
+        VIDEO_TAB_BASE,
+        &video_tab_query(video_id),
+        &identity,
+    )
+    .map_err(ApiError::Internal)?;
     let (_, query) = signed
         .url
         .split_once('?')
@@ -489,6 +584,7 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
 
     let body = v5_playback_body(video_id)?;
     let anon_body = anonymous_playback_body(video_id)?;
+    let model_body = video_model_body(video_id)?;
     // Ladder order (upstream routes()): anon -> v5 -> model-a -> model-c ->
     // tab-b. Cooling doors are skipped by plan(); an all-blocked plan falls
     // back to the cooling doors ordered by recovery time.
@@ -507,8 +603,16 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     let mut all_empty = true;
     let mut anon_device_id: Option<String> = None;
     for route in plan {
-        match fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id)
-            .await
+        match fetch_playback_door(
+            ctx,
+            route,
+            video_id,
+            &body,
+            &anon_body,
+            &model_body,
+            &mut anon_device_id,
+        )
+        .await
         {
             PlaybackDoorOutcome::Body(raw) => {
                 with_state(|state| state.success(route, now_ms()));
@@ -896,6 +1000,7 @@ async fn resolve_video_source_fallback_status(
     parsed: &ParsedVideoResponse,
     fallback_bodies: Option<&FallbackBodyCache>,
     deadline: Instant,
+    transcodes_bytevc2: bool,
 ) -> FallbackResolution {
     let mut codec_rejected = false;
     let mut conclusive = true;
@@ -934,7 +1039,20 @@ async fn resolve_video_source_fallback_status(
                     }
                     return FallbackResolution::Found(url, key);
                 }
-                VideoSourceResolution::CodecRejected => codec_rejected = true,
+                VideoSourceResolution::CodecRejected => {
+                    codec_rejected = true;
+                    // 自带转码器的调用方需要这份刚被编码门拒掉的正文：留在
+                    // 它自己的键下，最后手段直接从里面取 bytevc2 档，不必
+                    // 二次请求（上游 df57bc3 同款）。未声明时不留、行为不变。
+                    if transcodes_bytevc2 {
+                        if let Some(cache) = fallback_bodies {
+                            let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
+                            cache
+                                .entry(fallback_url.clone())
+                                .or_insert_with(|| fallback_data.clone());
+                        }
+                    }
+                }
                 VideoSourceResolution::NotFound => conclusive = false,
                 // 回退数据定不了性：与 NotFound 同口径记为未定局，
                 // 函数尾部据此回 Inconclusive。
@@ -975,6 +1093,7 @@ async fn resolve_video_source_until(
     parsed: &ParsedVideoResponse,
     fallback_bodies: &FallbackBodyCache,
     deadline: Instant,
+    transcodes_bytevc2: bool,
 ) -> VideoSourceResolution {
     let direct = resolve_video_source_direct(parsed);
     if matches!(direct, VideoSourceResolution::Found(_, _)) {
@@ -987,6 +1106,7 @@ async fn resolve_video_source_until(
         parsed,
         Some(fallback_bodies),
         deadline,
+        transcodes_bytevc2,
     )
     .await
     {
@@ -1035,6 +1155,62 @@ fn extract_shortplay_video_model_source(model: &Map<String, Value>) -> VideoSour
     }
 }
 
+/// One URL field of a `video_list` entry, decoded. `Playable` is a URL the
+/// player can open; `Unresolved` is a non-empty spade output that is not a
+/// playable URL (kept only as the legacy last-resort address).
+enum DecodedUrlField {
+    Playable(String),
+    Unresolved(String),
+    Skip,
+}
+
+/// Decodes a single URL field of a variant entry, applying the two `main_url`
+/// shapes: base64-wrapped plain URLs are unwrapped one layer, spade
+/// ciphertext is handed to the seed decryptor with its original base64
+/// intact (pre-decoding it destroys the ciphertext — the 2026-10-12 bug).
+fn decode_variant_url_field(
+    info: &Map<String, Value>,
+    field: &str,
+    key_seed: Option<&[u8]>,
+) -> DecodedUrlField {
+    let Some(raw_url) = info.get(field).and_then(Value::as_str) else {
+        return DecodedUrlField::Skip;
+    };
+    let mut raw_url = raw_url.trim().to_string();
+    // `main_url` 有两种形态，不能一律先解一层 base64：
+    //   1) base64 包着的明文地址（解码后以 `http` 开头）；
+    //   2) spade 密文（base64 解出来以 a8 00 01 00 开头），要用 key_seed 解。
+    // 旧实现无条件先解一层，把第 2 种毁成了不可再解的字节串——实测
+    // 2026-10-12：fallback 列表（含 1080p 那一档）全部解不出来，面板因此
+    // 拿到一个不是 URL 的垃圾串。这里只认第 1 种，第 2 种把**原始 base64**
+    // 交给 decrypt_spade_url 自己再解一层。
+    if !raw_url.is_empty() && !playable_url_text(&raw_url) {
+        if let Ok(dec) = audio_b64_decode(&raw_url) {
+            if dec.starts_with(b"http") {
+                raw_url = String::from_utf8_lossy(&dec).into_owned();
+            }
+        }
+    }
+    let url = if playable_url_text(&raw_url) {
+        raw_url
+    } else if let Some(key_seed) = key_seed {
+        decrypt_spade_url(&raw_url, key_seed)
+    } else {
+        return DecodedUrlField::Skip;
+    };
+    if playable_url_text(&url) {
+        DecodedUrlField::Playable(url)
+    } else if !url.is_empty() {
+        DecodedUrlField::Unresolved(url)
+    } else {
+        DecodedUrlField::Skip
+    }
+}
+
+/// The URL fields of one variant entry, in the order the resolver has always
+/// preferred them: the rendition's own address first, then its backups.
+const VARIANT_URL_FIELDS: [&str; 4] = ["main_url", "backup_url", "backup_url_1", "play_url"];
+
 /// Decrypts one `video_list` entry into a playable (url, content key) pair.
 /// Shared by the best-stream selector and the multi-variant listing so both
 /// apply the same URL decryption and per-variant spade key derivation.
@@ -1044,40 +1220,46 @@ fn decrypt_variant_entry(
     key_seed: Option<&[u8]>,
 ) -> Option<(String, Vec<u8>)> {
     let mut unresolved = None;
-    for field in ["main_url", "backup_url", "backup_url_1", "play_url"] {
-        let Some(raw_url) = info.get(field).and_then(Value::as_str) else {
-            continue;
-        };
-        let mut raw_url = raw_url.trim().to_string();
-        // `main_url` 有两种形态，不能一律先解一层 base64：
-        //   1) base64 包着的明文地址（解码后以 `http` 开头）；
-        //   2) spade 密文（base64 解出来以 a8 00 01 00 开头），要用 key_seed 解。
-        // 旧实现无条件先解一层，把第 2 种毁成了不可再解的字节串——实测
-        // 2026-10-12：fallback 列表（含 1080p 那一档）全部解不出来，面板因此
-        // 拿到一个不是 URL 的垃圾串。这里只认第 1 种，第 2 种把**原始 base64**
-        // 交给 decrypt_spade_url 自己再解一层。
-        if !raw_url.is_empty() && !playable_url_text(&raw_url) {
-            if let Ok(dec) = audio_b64_decode(&raw_url) {
-                if dec.starts_with(b"http") {
-                    raw_url = String::from_utf8_lossy(&dec).into_owned();
+    for field in VARIANT_URL_FIELDS {
+        match decode_variant_url_field(info, field, key_seed) {
+            DecodedUrlField::Playable(url) => {
+                return Some((url, derive_variant_content_key(info)));
+            }
+            DecodedUrlField::Unresolved(url) => {
+                if unresolved.is_none() {
+                    unresolved = Some(url);
                 }
             }
-        }
-        let url = if playable_url_text(&raw_url) {
-            raw_url
-        } else if let Some(key_seed) = key_seed {
-            decrypt_spade_url(&raw_url, key_seed)
-        } else {
-            continue;
-        };
-        if playable_url_text(&url) {
-            return Some((url, derive_variant_content_key(info)));
-        }
-        if !url.is_empty() && unresolved.is_none() {
-            unresolved = Some(url);
+            DecodedUrlField::Skip => {}
         }
     }
     unresolved.map(|url| (url, derive_variant_content_key(info)))
+}
+
+/// The same rendition's backup address: the first playable URL in field
+/// order that is not the URL [decrypt_variant_entry] selected. Upstream
+/// models carry `backup_url`/`backup_url_1` precisely so a client can fail
+/// over when the primary CDN object is gone (the official client does);
+/// until now the resolver dropped them whenever `main_url` decoded to a
+/// syntactically playable string, so an episode whose primary object 404s
+/// stayed unplayable through every app-level retry. `None` when the entry
+/// has no distinct playable backup.
+fn decrypt_variant_backup_url(
+    info: &Map<String, Value>,
+    key_seed: Option<&[u8]>,
+) -> Option<String> {
+    let chosen = decrypt_variant_entry(info, key_seed).map(|(url, _)| url);
+    if chosen.as_deref().is_some_and(|url| !playable_url_text(url)) {
+        return None;
+    }
+    for field in VARIANT_URL_FIELDS {
+        if let DecodedUrlField::Playable(url) = decode_variant_url_field(info, field, key_seed) {
+            if chosen.as_deref() != Some(url.as_str()) {
+                return Some(url);
+            }
+        }
+    }
+    None
 }
 
 /// The CENC key fixture may sit at the entry root or inside `encrypt_info`
@@ -1432,6 +1614,10 @@ fn variant_rows_from_entries(
                     "quality_height": short_edge,
                     "url": url,
                     "key_hex": hex::encode(&key),
+                    // 同档备用地址（主地址 CDN 对象缺失时客户端可换它起播）；
+                    // 没有可用的备用地址时为空串，客户端据此不排这一步回退。
+                    "backup_url": decrypt_variant_backup_url(info, key_seed.as_deref())
+                        .unwrap_or_default(),
                 }),
             ))
         })
@@ -1673,6 +1859,101 @@ fn extract_fallback_video_source(root: &Map<String, Value>) -> VideoSourceResolu
     })
 }
 
+/// Last resort for a caller that transcodes `bytevc2` itself.
+///
+/// Only reached once the strict selector has refused every tier of every body
+/// this request already holds, so it can only turn a refusal into a stream that
+/// was rejected for its codec alone, never in place of one that plays as-is. No
+/// extra request: it reads the bodies the request already fetched.
+fn transcodable_source(
+    parsed: &ParsedVideoResponse,
+    fallback_bodies: &FallbackBodyCache,
+) -> VideoSourceResolution {
+    for model in &parsed.models {
+        if let VideoSourceResolution::Found(url, key) =
+            extract_transcodable_video_model_source(model)
+        {
+            return VideoSourceResolution::Found(url, key);
+        }
+    }
+    let bodies: Vec<Arc<Map<String, Value>>> = fallback_bodies
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    for body in bodies {
+        if let VideoSourceResolution::Found(url, key) =
+            extract_transcodable_fallback_source(body.as_ref())
+        {
+            return VideoSourceResolution::Found(url, key);
+        }
+    }
+    VideoSourceResolution::NotFound
+}
+
+/// The model's own list read with the codec gate relaxed to `bytevc2`.
+/// URL decryption and content-key derivation use the shared entry extractor.
+fn extract_transcodable_video_model_source(model: &Map<String, Value>) -> VideoSourceResolution {
+    let key_seed = model
+        .get("key_seed")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| audio_b64_decode(s).ok());
+    // CENC encrypts the media, not necessarily its URL. Plain URLs need only
+    // the entry's spade content key; encrypted URLs still require key_seed.
+    let resolve = |info: &Map<String, Value>| decrypt_variant_entry(info, key_seed.as_deref());
+    transcodable_list_source(model.get("video_list"), resolve)
+}
+
+/// A `fallback_api` body read with the codec gate relaxed to `bytevc2`.
+fn extract_transcodable_fallback_source(root: &Map<String, Value>) -> VideoSourceResolution {
+    let Some(data_root) = root
+        .get("video_info")
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_object())
+    else {
+        return VideoSourceResolution::NotFound;
+    };
+    let key_seed = data_root
+        .get("key_seed")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| audio_b64_decode(s).ok());
+    let resolve = |info: &Map<String, Value>| decrypt_variant_entry(info, key_seed.as_deref());
+    transcodable_list_source(data_root.get("video_list"), resolve)
+}
+
+/// Picks the best `bytevc2` tier out of either `video_list` shape.
+///
+/// Ranking is [`video_quality_rank`], and only `bytevc2` entries are kept: a
+/// natively decodable tier never reaches here, because the strict pass would
+/// have returned it.
+fn transcodable_list_source(
+    video_list: Option<&Value>,
+    mut resolve: impl FnMut(&Map<String, Value>) -> Option<(String, Vec<u8>)>,
+) -> VideoSourceResolution {
+    let entries: Vec<&Map<String, Value>> = match video_list {
+        Some(Value::Object(list)) => list.values().filter_map(Value::as_object).collect(),
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_object).collect(),
+        _ => return VideoSourceResolution::NotFound,
+    };
+    let mut infos: Vec<(i64, &Map<String, Value>)> = entries
+        .into_iter()
+        .filter(|info| is_bytevc2(info))
+        .map(|info| (video_quality_rank(info), info))
+        .collect();
+    infos.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    for (_, info) in infos {
+        if let Some((url, key)) = resolve(info) {
+            if playable_url_text(&url) {
+                return VideoSourceResolution::Found(url, key);
+            }
+        }
+    }
+    VideoSourceResolution::NotFound
+}
+
 fn select_video_source<'a>(
     variants: impl Iterator<Item = &'a Value>,
     mut resolve: impl FnMut(&Map<String, Value>) -> Option<(String, Vec<u8>)>,
@@ -1711,36 +1992,60 @@ fn video_quality_metric(info: &Map<String, Value>, names: &[&str]) -> i64 {
     0
 }
 
+/// Every codec label an upstream entry carries, lowercased into one string:
+/// `codec_type` at the entry root and inside `video_meta`, plus `gear_des_key`
+/// (which spells the codec in the tier name, `bytevc2_1080p`).
+fn video_codec_text(info: &Map<String, Value>) -> String {
+    let mut value = String::new();
+    if let Some(v) = info.get("codec_type").and_then(|v| v.as_str()) {
+        value.push_str(&v.to_lowercase());
+    }
+    if let Some(meta) = info.get("video_meta").and_then(|v| v.as_object()) {
+        if let Some(v) = meta.get("codec_type").and_then(|v| v.as_str()) {
+            value.push(' ');
+            value.push_str(&v.to_lowercase());
+        }
+    }
+    if let Some(v) = info.get("gear_des_key").and_then(|v| v.as_str()) {
+        value.push(' ');
+        value.push_str(&v.to_lowercase());
+    }
+    value
+}
+
+/// The ByteDance VVC tier: no playback path decodes it without a client-side
+/// transcode, so the strict gate refuses it (`CRIT-004`).
+fn is_bytevc2(info: &Map<String, Value>) -> bool {
+    video_codec_text(info).contains(BYTEVC2_CODEC)
+}
+
+/// Quality rank without the codec gate. H.264 wins ties at equal quality
+/// because it decodes everywhere; `bytevc2` loses them, because playing it
+/// costs a transcode on top of the bytes it already needs.
+fn video_quality_rank(info: &Map<String, Value>) -> i64 {
+    let w = video_quality_metric(info, &["vwidth"]);
+    let h = video_quality_metric(info, &["vheight"]);
+    let b = video_quality_metric(info, &["bitrate", "real_bitrate"]);
+    let codec = video_codec_text(info);
+    let bonus = if codec.contains("h264") || codec.contains("avc1") {
+        1
+    } else if codec.contains(BYTEVC2_CODEC) {
+        -1
+    } else {
+        0
+    };
+    w * 1_000_000_000 + h * 1_000_000 + b + bonus
+}
+
 fn video_quality_score(info: &Map<String, Value>) -> Option<i64> {
     // Codec gates mirror the reference short-drama client: bytevc2
     // (H.266-class) has no decoder on the playback path, so a variant that
     // carries it must never win the quality race even as a last resort;
     // H.264 decodes everywhere, so it wins ties at equal quality.
-    let codec = {
-        let mut value = String::new();
-        if let Some(v) = info.get("codec_type").and_then(|v| v.as_str()) {
-            value.push_str(&v.to_lowercase());
-        }
-        if let Some(meta) = info.get("video_meta").and_then(|v| v.as_object()) {
-            if let Some(v) = meta.get("codec_type").and_then(|v| v.as_str()) {
-                value.push(' ');
-                value.push_str(&v.to_lowercase());
-            }
-        }
-        if let Some(v) = info.get("gear_des_key").and_then(|v| v.as_str()) {
-            value.push(' ');
-            value.push_str(&v.to_lowercase());
-        }
-        value
-    };
-    if codec.contains("bytevc2") {
+    if is_bytevc2(info) {
         return None;
     }
-    let w = video_quality_metric(info, &["vwidth"]);
-    let h = video_quality_metric(info, &["vheight"]);
-    let b = video_quality_metric(info, &["bitrate", "real_bitrate"]);
-    let bonus = i64::from(codec.contains("h264") || codec.contains("avc1"));
-    Some(w * 1_000_000_000 + h * 1_000_000 + b + bonus)
+    Some(video_quality_rank(info))
 }
 
 fn int64_from_any(v: &Value) -> i64 {
@@ -3397,6 +3702,18 @@ pub async fn probe_playback_doors(
             return out;
         }
     };
+    let model_body = match video_model_body(video_id) {
+        Ok(value) => value,
+        Err(error) => {
+            out.push((
+                "model body".into(),
+                error.message().to_string(),
+                0,
+                String::new(),
+            ));
+            return out;
+        }
+    };
     // speculative=false：要的是「全部可用门」，冷却中的门在全都不可用时
     // 由 plan 自己按恢复时间兜底返回，诊断不能只看一门。
     let plan = with_state(|state| state.plan(now_ms(), false));
@@ -3404,7 +3721,15 @@ pub async fn probe_playback_doors(
     for route in plan {
         let started = Instant::now();
         let tag = route.tag().to_string();
-        match fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id)
+        match fetch_playback_door(
+            ctx,
+            route,
+            video_id,
+            &body,
+            &anon_body,
+            &model_body,
+            &mut anon_device_id,
+        )
             .await
         {
             PlaybackDoorOutcome::Body(raw) => {
