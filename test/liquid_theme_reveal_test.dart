@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/main.dart' as app;
 import 'package:fqapp/services/app_theme.dart';
-import 'package:fqapp/services/game_service.dart';
 import 'package:fqapp/widgets/liquid_theme_reveal.dart';
 
 const snapshot = ValueKey('liquid-theme-snapshot');
@@ -213,7 +212,6 @@ void main() {
         themeTransitionEnabledNotifier.value = true;
         einkModeNotifier.value = false;
         themeModeNotifier.value = ThemeMode.system;
-        GameService.instance.stopTimerForTest();
       });
       await tester.pumpWidget(
         const ProviderScope(child: app.FqApp()),
@@ -235,7 +233,6 @@ void main() {
       await tester.pump();
       expect(materialDuration(), kThemeAnimationDuration);
       expect(find.byKey(snapshot), findsNothing);
-      GameService.instance.stopTimerForTest();
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(tester.takeException(), isNull);
