@@ -71,6 +71,30 @@ class EnginePluginHost {
     }
   }
 
+  /// 本包签名血统的全部证书 SHA-256（现行签名者＋历史签名者，
+  /// 归一化去重保序）。信任校验的血统感知口径用：引擎包由血统
+  /// 内任一把凡人钥签出（例如轮换前出厂的旧钥单签引擎包），与
+  /// 现行签名者同属一个签名身份。读不到回空列表，调用方按无历
+  /// 史处理、退回现行单值口径，绝不因此放宽。
+  Future<List<String>> ownCertLineageSha256() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final value = await _channel.invokeMethod<String>(
+        'ownCertLineageSha256',
+      );
+      if (value == null) return const [];
+      final seen = <String>{};
+      final out = <String>[];
+      for (final part in value.split('\n')) {
+        final text = part.trim().toLowerCase();
+        if (text.isNotEmpty && seen.add(text)) out.add(text);
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// 查一个包在系统里的登记状态（未装回 installed=false）。
   Future<EnginePackageInfo> packageInfo(String packageName) async {
     if (!Platform.isAndroid) return EnginePackageInfo(packageName: packageName);

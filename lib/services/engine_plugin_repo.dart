@@ -120,11 +120,14 @@ class EnginePluginRepo {
       await _deleteQuietly(file);
       return '引擎包与仓库登记对不上（包名或版本不一致），已取消安装';
     }
-    // 信任：包名登记表＋与宿主同钥，任一不过不给安装器。
+    // 信任：包名登记表＋与宿主同钥（血统感知：宿主血统内的凡
+    // 人钥同样放行），任一不过不给安装器。
     final ownCert = await _host.ownCertSha256();
+    final ownLineage = await _host.ownCertLineageSha256();
     final verdict = EngineTrust.evaluate(
       info: info,
       ownCertSha256: ownCert,
+      ownCertLineageSha256: ownLineage,
     );
     if (verdict != EngineTrustVerdict.trusted) {
       await _deleteQuietly(file);
