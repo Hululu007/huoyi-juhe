@@ -50,7 +50,7 @@ const adultSiteRegistryOrder = <String>[
   'aipornx', 'ywly', 'kankux', 'sexaix', 'heitao', 'hghub', 'jinguo', 'jinguo_jg',
   'legado_8008_0', 'legado_8010_0', 'legado_8114_0', 'legado_8140_0', 'lnkl', 'huangdou', 'javverse', 'v01',
   'hysxs', 'puapua', 'ns', 'coolinet', 'javpk', 'qmdj', 'hxc', 'uu',
-  'hj1', 'jav380', 'avbebe', 'avple', 'njav', 'baoyu', 'qysq', 'hgdjapp',
+  'hj1', 'jav380', 'avbebe', 'avple', 'njav', 'qysq', 'hgdjapp',
   'seku', 'kp14', '-yue2', 'ykf', 'kfz', 'cn', 'bnzb', 'supjav',
   'rohu', 'yporn', 'javdb', 'livetv', 'qishe', '52av', 'xiuguo', 'maiyoux',
   'user_m3u', 'm3u_zhubo', 'm3u_luanlun', 'm3u_huayu', 'm3u_guochan', 'm3u_xuesheng', 'm3u_tanhua', 'm3u_riben',
