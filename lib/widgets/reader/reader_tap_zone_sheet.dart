@@ -95,6 +95,8 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           child: Column(
             children: [
+              // 关窗只走 XP 标题栏 ✕：内容区原自带一颗 ✕ 图标
+              // 钮与标题栏同义重复，2026-12-05 同类清点收口删。
               Row(
                 children: [
                   Expanded(
@@ -106,11 +108,6 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '关闭',
-                    icon: Icon(LucideIcons.x, color: preset.textColor),
-                    onPressed: () => Navigator.pop(context),
                   ),
                 ],
               ),

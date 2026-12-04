@@ -39,7 +39,15 @@ class XpInstallProgressDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            XpTitleBar(title: title),
+            XpTitleBar(
+              title: title,
+              // 三键此前全是死键：—/▢ 隐藏，✕ 接真关闭（只
+              // 关窗、安装照跑；调用方的 dialogOpen 守卫保证
+              // 不会重复 pop）。
+              showMinimize: false,
+              showMaximize: false,
+              onClose: () => Navigator.of(context).maybePop(),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
               child: Column(
@@ -72,9 +80,8 @@ class XpInstallProgressDialog extends StatelessWidget {
                   const SizedBox(height: 14),
                   ValueListenableBuilder<double>(
                     valueListenable: progress,
-                    builder: (_, value, _) => XpSegmentedProgress(
-                      fraction: value.clamp(0.0, 1.0),
-                    ),
+                    builder: (_, value, _) =>
+                        XpSegmentedProgress(fraction: value.clamp(0.0, 1.0)),
                   ),
                 ],
               ),
@@ -129,6 +136,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   String _sharedBusyId = '';
   String _shellVersion = '';
   int? _shellFrbHash;
+
   /// 首屏只铺这么多张卡，剩下的点「显示更多」再铺：一百多张卡一次
   /// 全建出来，进页那一下就会明显卡（2026-12-15 卡顿优化）。
   int _pageSize = 24;
@@ -173,7 +181,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       final entries = await _store.load(refresh: true);
       final installed = await _store.installedVersions();
       if (!mounted) return;
-      final changed = entries.length != _entries.length ||
+      final changed =
+          entries.length != _entries.length ||
           installed.length != _installed.length;
       if (!changed) return;
       setState(() {
@@ -207,14 +216,16 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
 
   List<MarketPluginEntry> get _visible {
     final keyword = _keyword.trim().toLowerCase();
-    return _entries.where((entry) {
-      // 下架条目解析保留、列表不摆；其余全列（红绿点区分）。
-      if (entry.delisted) return false;
-      if (_category != '全部插件' && entry.category != _category) return false;
-      if (keyword.isEmpty) return true;
-      return entry.name.toLowerCase().contains(keyword) ||
-          entry.pluginId.toLowerCase().contains(keyword);
-    }).toList(growable: false);
+    return _entries
+        .where((entry) {
+          // 下架条目解析保留、列表不摆；其余全列（红绿点区分）。
+          if (entry.delisted) return false;
+          if (_category != '全部插件' && entry.category != _category) return false;
+          if (keyword.isEmpty) return true;
+          return entry.name.toLowerCase().contains(keyword) ||
+              entry.pluginId.toLowerCase().contains(keyword);
+        })
+        .toList(growable: false);
   }
 
   bool _isInstalled(MarketPluginEntry entry) =>
@@ -263,7 +274,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     await _load();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(outcome.message), duration: const Duration(seconds: 2)),
+      SnackBar(
+        content: Text(outcome.message),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
 
@@ -285,7 +299,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     await _load();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(outcome.message), duration: const Duration(seconds: 2)),
+      SnackBar(
+        content: Text(outcome.message),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
 
@@ -311,7 +328,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       context: context,
       builder: (_) => _XpConfirmDialog(
         title: '全部安装',
-        message: '将安装「$_category」下 ${targets.length} 个插件，'
+        message:
+            '将安装「$_category」下 ${targets.length} 个插件，'
             '装完这些插件带的站点会直接出现在站点列表里。',
         confirmText: '开始安装',
       ),
@@ -346,7 +364,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
           entry,
           onProgress: (value, text) {
             progress.value = (i + value) / targets.length;
-            label.value = '第 ${i + 1}/${targets.length} 个：${entry.name} · $text';
+            label.value =
+                '第 ${i + 1}/${targets.length} 个：${entry.name} · $text';
           },
         );
       } catch (error) {
@@ -359,7 +378,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       }
       progress.value = (i + 1) / targets.length;
     }
-    label.value = failed.isEmpty ? '全部装好了：$ok 个' : '装好 $ok 个，${failed.length} 个没装上';
+    label.value = failed.isEmpty
+        ? '全部装好了：$ok 个'
+        : '装好 $ok 个，${failed.length} 个没装上';
     await Future<void>.delayed(const Duration(milliseconds: 700));
     if (dialogOpen && mounted) Navigator.of(context, rootNavigator: true).pop();
     progress.dispose();
@@ -442,9 +463,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-                child: EnginePluginSection(
-                  onChanged: () => unawaited(_load()),
-                ),
+                child: EnginePluginSection(onChanged: () => unawaited(_load())),
               ),
             ],
           ],
@@ -770,7 +789,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       context: context,
       builder: (_) => _XpConfirmDialog(
         title: '换用 ${entry.name}',
-        message: 'v${entry.version} · ${entry.sizeLabel} · '
+        message:
+            'v${entry.version} · ${entry.sizeLabel} · '
             '归属：${coreShellDisplayName(entry.shell)}\n\n'
             '从三端共享仓库下载这个核心，先过归属/接口哈希/壳版本三道门，'
             '再走与内置市场同一条导入校验链。通过了才落到 App 私有目录，'
@@ -837,10 +857,14 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         state.version == null
                             ? '${state.activeSourceLabel}${state.pendingRestart ? ' · 待重启' : ''}'
                             : '${state.activeSourceLabel} · v${state.version}'
-                                '${state.pendingRestart ? ' · 待重启' : ''}',
+                                  '${state.pendingRestart ? ' · 待重启' : ''}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 10.5, color: muted, height: 1.2),
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: muted,
+                          height: 1.2,
+                        ),
                       ),
                     ],
                   ),
@@ -900,10 +924,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   ),
                   TextButton(
                     onPressed: () => unawaited(_loadCores(force: true)),
-                    child: const Text(
-                      '重试',
-                      style: TextStyle(fontSize: 11.5),
-                    ),
+                    child: const Text('重试', style: TextStyle(fontSize: 11.5)),
                   ),
                 ],
               ),
@@ -1059,7 +1080,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                 height: 24,
                 fontSize: 11,
                 enabled:
-                    _coreBusyVersion.isEmpty && artifact != null && !minAppBlocked,
+                    _coreBusyVersion.isEmpty &&
+                    artifact != null &&
+                    !minAppBlocked,
                 onTap: () => unawaited(_installCore(release)),
               ),
           ],
@@ -1086,7 +1109,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       context: context,
       builder: (_) => _XpConfirmDialog(
         title: '换用 v${release.version}',
-        message: '${_coreTargetLabel(target!)} · ${artifact.sizeLabel}\n\n'
+        message:
+            '${_coreTargetLabel(target!)} · ${artifact.sizeLabel}\n\n'
             '${release.notes ?? '从市场下载这个版本的核心引擎。'}\n\n'
             '下完会先校验格式、架构和接口指纹，通过了才落到 App 私有目录。'
             '现在正在跑的核心不会被替换，重启之后才换。',
@@ -1152,7 +1176,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       barrierDismissible: false,
       builder: (_) => _XpConfirmDialog(
         title: '核心已备好',
-        message: 'v$version 已经校验通过并保存。\n\n'
+        message:
+            'v$version 已经校验通过并保存。\n\n'
             '现在重启就立刻用新核心；不重启的话，下次打开 App 自动生效。',
         confirmText: '立即重启',
         cancelText: '下次打开时生效',
@@ -1299,7 +1324,11 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
             onPressed: _loading || _busyId.isNotEmpty
                 ? null
                 : () => unawaited(_installAll()),
-            icon: const Icon(Icons.download_done, size: 18, color: Colors.white70),
+            icon: const Icon(
+              Icons.download_done,
+              size: 18,
+              color: Colors.white70,
+            ),
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
@@ -1468,8 +1497,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   child: Center(
                     child: TextButton(
                       key: const ValueKey('plugin-market-more'),
-                      onPressed: () =>
-                          setState(() => _pageSize += _pageStep),
+                      onPressed: () => setState(() => _pageSize += _pageStep),
                       child: Text(
                         '显示更多（还有 $rest 个）',
                         style: const TextStyle(
@@ -1540,8 +1568,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                     entry.category,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style:
-                        const TextStyle(fontSize: 9, color: Colors.white38),
+                    style: const TextStyle(fontSize: 9, color: Colors.white38),
                   ),
                 ],
               ],
@@ -1573,16 +1600,16 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                     label: !supported
                         ? '不支持'
                         : installed
-                            ? '卸载'
-                            : '安装',
+                        ? '卸载'
+                        : '安装',
                     width: 52,
                     height: 24,
                     fontSize: 11,
                     onTap: !supported
                         ? () => _showUnsupported(entry)
                         : installed
-                            ? () => unawaited(_uninstall(entry))
-                            : () => unawaited(_install(entry)),
+                        ? () => unawaited(_uninstall(entry))
+                        : () => unawaited(_install(entry)),
                   ),
               ],
             ),
@@ -1611,8 +1638,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         InkWell(
-          onTap: () =>
-              setState(() => _expandedInstalled = !_expandedInstalled),
+          onTap: () => setState(() => _expandedInstalled = !_expandedInstalled),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 6, 12, 8),
             child: Row(
@@ -1632,7 +1658,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
           ),
         ),
         if (_expandedInstalled)
-          ...installedEntries.take(30).map(
+          ...installedEntries
+              .take(30)
+              .map(
                 (entry) => Padding(
                   padding: const EdgeInsets.fromLTRB(14, 0, 12, 6),
                   child: Row(
@@ -1650,8 +1678,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                       ),
                       Text(
                         'v${_installed[entry.pluginId] ?? entry.version}',
-                        style:
-                            const TextStyle(fontSize: 10, color: Colors.white30),
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: Colors.white30,
+                        ),
                       ),
                       const SizedBox(width: 8),
                       GestureDetector(
@@ -1718,7 +1748,14 @@ class _XpConfirmDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            XpTitleBar(title: title),
+            XpTitleBar(
+              title: title,
+              // 死键收口：—/▢ 隐藏，✕＝取消（与窗内「取消」
+              // 钮同义 pop(false)）。
+              showMinimize: false,
+              showMaximize: false,
+              onClose: () => Navigator.of(context).pop(false),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
               child: Text(
@@ -1777,17 +1814,21 @@ class _XpInputDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            XpTitleBar(title: title),
+            XpTitleBar(
+              title: title,
+              // 死键收口：—/▢ 隐藏，✕＝取消（与窗内「取消」
+              // 钮同义 pop() 回 null）。
+              showMinimize: false,
+              showMaximize: false,
+              onClose: () => Navigator.of(context).pop(),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
               child: TextField(
                 controller: controller,
                 autofocus: true,
                 style: const TextStyle(fontSize: 13, color: Color(0xFF1B1B18)),
-                decoration: InputDecoration(
-                  hintText: hint,
-                  isDense: true,
-                ),
+                decoration: InputDecoration(hintText: hint, isDense: true),
               ),
             ),
             Padding(

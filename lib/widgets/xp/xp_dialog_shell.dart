@@ -63,6 +63,9 @@ class XpDialogShell extends StatelessWidget {
             XpTitleBar(
               title: title,
               showMaximize: false,
+              // 本壳全是对话框类窗口：— 是死键，隐藏（真最小
+              // 化只有 whos 爬取窗那种带小条的窗才有）。
+              showMinimize: false,
               onClose: onClose ?? () => Navigator.of(context).maybePop(),
             ),
             Flexible(child: body),
@@ -103,8 +106,7 @@ class XpSimpleDialog extends StatelessWidget {
       contentColor: backgroundColor ?? XpPalette.beige,
       child: SingleChildScrollView(
         child: Padding(
-          padding: contentPadding ??
-              const EdgeInsets.symmetric(vertical: 8),
+          padding: contentPadding ?? const EdgeInsets.symmetric(vertical: 8),
           child: DefaultTextStyle.merge(
             style: const TextStyle(color: Color(0xFF1B1B18)),
             child: Column(
