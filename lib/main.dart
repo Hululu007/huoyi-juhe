@@ -39,6 +39,7 @@ import 'pages/bottom_nav_manage_page.dart';
 import 'services/app_log.dart';
 import 'services/bottom_nav_prefs.dart';
 import 'services/app_theme.dart';
+import 'widgets/liquid_theme_reveal.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
@@ -361,6 +362,11 @@ Future<void> _initializeLocalData() async {
     einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
     // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
     oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
+    // 主题切换动画开关：读不到（旧版偏好）默认开启。
+    themeTransitionEnabledNotifier.value =
+        sp.get(themeTransitionEnabledKey) is bool
+        ? sp.getBool(themeTransitionEnabledKey)!
+        : true;
     // 背景主题：读不到或非法值退化为默认，不拖住启动。
     backgroundNotifier.value = AppBackground.decode(
       sp.getString(backgroundKey),
@@ -406,6 +412,7 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
   final _navigatorKey = isWindowsDesktop
       ? DesktopPlatform.navigatorKey
       : GlobalKey<NavigatorState>();
+  bool _lastMaterialEink = einkModeNotifier.value;
 
   bool _fxpWizardOpen = false;
 
@@ -484,12 +491,21 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
               listenable: Listenable.merge([
                 oledModeNotifier,
                 backgroundNotifier,
+                themeTransitionEnabledNotifier,
               ]),
               builder: (context, _) {
                 final oled = oledModeNotifier.value;
                 final background = backgroundNotifier.value;
                 // 墨水屏强制浅色纯黑白：深色反白在墨水屏上残影最重。
                 final effectiveMode = eink ? ThemeMode.light : mode;
+                // 液体揭示接管主题过渡时，MaterialApp 内置补间必须为零，
+                // 否则旧主题快照下的新主题会先淡入一半；动画关 / 墨水屏 /
+                // 离墨水屏时走内置补间或零时长。
+                final suppressThemeTween =
+                    eink ||
+                    _lastMaterialEink ||
+                    themeTransitionEnabledNotifier.value;
+                _lastMaterialEink = eink;
                 return MaterialApp(
                   navigatorKey: _navigatorKey,
                   navigatorObservers: [_audioRoutes],
@@ -516,13 +532,14 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
                     );
                     // 图片背景：图片铺满 + 半透明罩（浅色罩白、深色罩黑），
                     // 正文颜色按主题亮度来，罩住后仍可读；墨水屏不铺图。
+                    final Widget content;
                     if (!eink &&
                         background.isImage &&
                         background.imagePath != null) {
                       final isDark =
                           Theme.of(context).brightness == Brightness.dark;
                       final scrim = isDark ? Colors.black : Colors.white;
-                      return Stack(
+                      content = Stack(
                         children: [
                           Positioned.fill(
                             child: Image.file(
@@ -540,8 +557,15 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
                           framed,
                         ],
                       );
+                    } else {
+                      content = framed;
                     }
-                    return framed;
+                    return LiquidThemeReveal(
+                      brightness: Theme.of(context).brightness,
+                      enabled: themeTransitionEnabledNotifier.value,
+                      eink: eink,
+                      child: content,
+                    );
                   },
                   title: '凡人影视',
                   debugShowCheckedModeBanner: false,
@@ -559,6 +583,11 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
                     background: background,
                   ),
                   themeMode: effectiveMode,
+                  // 旧主题快照拥有揭示动画；动画关时由内置补间接管，
+                  // 墨水屏 / 离墨水屏时不做任何主题补间。
+                  themeAnimationDuration: suppressThemeTween
+                      ? Duration.zero
+                      : kThemeAnimationDuration,
                   // 全 App 文案是中文，系统文本菜单（复制/粘贴/全选）与 Material
                   // 内置文案也必须跟着中文：缺 delegates 时一律回退英文（#79）。
                   locale: const Locale('zh', 'CN'),

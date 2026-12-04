@@ -1,5 +1,6 @@
 import '../services/desktop_platform.dart';
 import '../widgets/desktop_settings_body.dart';
+import '../widgets/liquid_theme_reveal.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -57,6 +58,7 @@ class SettingsPage extends StatelessWidget {
         // 仍是 PlayerLayoutPreferences 同一支偏好）。
         itemsBuilder: (context) => [
           _themeModeItem(),
+          _themeTransitionItem(),
           if (isDarkAppearance(
             systemBrightness: MediaQuery.platformBrightnessOf(context),
           ))
@@ -558,6 +560,7 @@ class SettingsPage extends StatelessWidget {
     BuildContext context,
     _AppearanceChoice choice,
   ) async {
+    LiquidThemeReveal.setOrigin(context);
     final eink = choice == _AppearanceChoice.eink;
     final mode = switch (choice) {
       _AppearanceChoice.system => ThemeMode.system,
@@ -583,6 +586,66 @@ class SettingsPage extends StatelessWidget {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
+      }
+    }
+  }
+
+  /// 主题切换动画（上游 abe78d56）：深浅色切换时以液体上涨揭示新主题。
+  /// 本树 SettingsItem 无 rowBuilder：副标题放常驻文案，墨水屏文案与
+  /// 开关放在 trailingBuilder 的 ListenableBuilder 里（分类页在测试
+  /// 壳里不重建时也能实时翻文案与禁用态）。
+  SettingsItem _themeTransitionItem() => SettingsItem(
+    icon: Icons.water_drop_outlined,
+    title: '主题切换动画',
+    subtitle: '深浅色切换时以液体上涨揭示新主题',
+    trailingBuilder: (context) => ListenableBuilder(
+      listenable: Listenable.merge([
+        themeTransitionEnabledNotifier,
+        einkModeNotifier,
+      ]),
+      builder: (context, _) {
+        final eink = einkModeNotifier.value;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (eink)
+              const Text(
+                '墨水屏模式下自动禁用',
+                style: TextStyle(fontSize: 12.5, color: moyiMutedOnDark),
+              ),
+            if (eink) const SizedBox(width: 8),
+            SettingsSwitch(
+              value: !eink && themeTransitionEnabledNotifier.value,
+              semanticLabel: '主题切换动画',
+              onChanged: eink
+                  ? null
+                  : (value) => unawaited(_setThemeTransition(context, value)),
+            ),
+          ],
+        );
+      },
+    ),
+    onTap: (context, setState) {
+      if (!einkModeNotifier.value) {
+        unawaited(
+          _setThemeTransition(context, !themeTransitionEnabledNotifier.value),
+        );
+      }
+    },
+  );
+
+  Future<void> _setThemeTransition(BuildContext context, bool value) async {
+    themeTransitionEnabledNotifier.value = value;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (!await sp.setBool(themeTransitionEnabledKey, value)) {
+        throw StateError('Theme animation preference not saved');
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('动画设置已更新，但未能保存')),
+        );
       }
     }
   }

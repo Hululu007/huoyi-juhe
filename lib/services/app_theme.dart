@@ -16,6 +16,12 @@ final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(
   ThemeMode.system,
 );
 
+const themeTransitionEnabledKey = 'theme_transition_enabled';
+
+/// Device-local preference; e-ink and reduced motion override it without
+/// changing the saved choice.
+final ValueNotifier<bool> themeTransitionEnabledNotifier = ValueNotifier(true);
+
 /// Persisted e-ink mode key: 'eink_mode' = bool.
 /// #15/#9：墨水屏模式（设置 → 外观 → 主题模式的第四项）。开启时全应用
 /// 纯黑白、无毛玻璃、无过渡动画，避免墨水屏量化灰阶 / 残影。切回其它

@@ -22,12 +22,14 @@ void main() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
     themeModeNotifier.value = ThemeMode.light;
+    themeTransitionEnabledNotifier.value = true;
   });
 
   tearDown(() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
     themeModeNotifier.value = ThemeMode.system;
+    themeTransitionEnabledNotifier.value = true;
   });
 
   Future<void> pumpSettings(WidgetTester tester, {bool eink = false}) async {
@@ -68,6 +70,19 @@ void main() {
     await tester.pumpAndSettle();
     final value = tester.widget<Text>(find.text('浅色'));
     expect(value.style?.color, moyiMutedOnDark);
+    expect(find.text('主题切换动画'), findsOneWidget);
+    await tester.tap(find.text('主题切换动画'));
+    await tester.pumpAndSettle();
+    expect(themeTransitionEnabledNotifier.value, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(themeTransitionEnabledKey), isFalse);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('墨水屏模式下自动禁用'), findsOneWidget);
+    await tester.tap(find.text('主题切换动画'));
+    await tester.pumpAndSettle();
+    expect(themeTransitionEnabledNotifier.value, isFalse);
+    expect(prefs.getBool(themeTransitionEnabledKey), isFalse);
   });
 
   // 墨水屏现状：设置页仍走魔蚁深底（MoyiPageBackground 无墨水屏分支），
