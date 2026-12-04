@@ -55,11 +55,18 @@ async fn send(
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Content-Encoding"));
     }
     let body = if wire.is_empty() { None } else { Some(wire) };
-    match http.request(method, &signed.url, &headers, body, None).await {
+    match http
+        .request(method, &signed.url, &headers, body, None)
+        .await
+    {
         Ok(resp) => {
             let text = String::from_utf8_lossy(&resp.body).to_string();
             let head: String = text.chars().take(300).collect();
-            println!("[{tag}] status={} len={} {head}", resp.status, resp.body.len());
+            println!(
+                "[{tag}] status={} len={} {head}",
+                resp.status,
+                resp.body.len()
+            );
             if resp.body.len() > 120 {
                 std::fs::write(format!("/tmp/fq_post_{tag}.json"), &resp.body).ok();
             }
@@ -136,16 +143,21 @@ async fn live_post_plain() {
             false,
             true,
         ),
-        (
-            "bare-video",
-            json!({"video_id": vid}),
-            false,
-            true,
-        ),
+        ("bare-video", json!({"video_id": vid}), false, true),
     ];
 
     for (tag, body, gzip, strip) in shapes {
-        send(&http, &identity, tag, Some(&body), gzip, strip, "POST", PLAYER).await;
+        send(
+            &http,
+            &identity,
+            tag,
+            Some(&body),
+            gzip,
+            strip,
+            "POST",
+            PLAYER,
+        )
+        .await;
     }
     // sanity: same door as GET with the extra query
     send(

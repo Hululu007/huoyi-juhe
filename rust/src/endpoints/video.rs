@@ -3376,7 +3376,12 @@ pub async fn probe_playback_doors(
     let body = match v5_playback_body(video_id) {
         Ok(value) => value,
         Err(error) => {
-            out.push(("v5 body".into(), error.message().to_string(), 0, String::new()));
+            out.push((
+                "v5 body".into(),
+                error.message().to_string(),
+                0,
+                String::new(),
+            ));
             return out;
         }
     };
@@ -3399,11 +3404,12 @@ pub async fn probe_playback_doors(
     for route in plan {
         let started = Instant::now();
         let tag = route.tag().to_string();
-        match fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id).await
+        match fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id)
+            .await
         {
             PlaybackDoorOutcome::Body(raw) => {
-                let head = String::from_utf8_lossy(&raw[..raw.len().min(240)])
-                    .replace(['\n', '\r'], " ");
+                let head =
+                    String::from_utf8_lossy(&raw[..raw.len().min(240)]).replace(['\n', '\r'], " ");
                 out.push((
                     tag,
                     format!("BODY after {:?}", started.elapsed()),

@@ -48,7 +48,13 @@ async fn hit(
     body: Option<Vec<u8>>,
 ) {
     match http
-        .request(method, url, &headers, body, Some(std::time::Duration::from_secs(15)))
+        .request(
+            method,
+            url,
+            &headers,
+            body,
+            Some(std::time::Duration::from_secs(15)),
+        )
         .await
     {
         Ok(resp) => {
@@ -104,14 +110,30 @@ async fn live_gate_status() {
     println!("[body] gz len={}", body.len());
 
     let candidates = [
-        (format!("{HOST_A}/novel/player/multi_video_model/player/v1"), "v5-a"),
-        (format!("{HOST_A}/novel/player/multi_video_model/player/v1/"), "v5-a-slash"),
+        (
+            format!("{HOST_A}/novel/player/multi_video_model/player/v1"),
+            "v5-a",
+        ),
+        (
+            format!("{HOST_A}/novel/player/multi_video_model/player/v1/"),
+            "v5-a-slash",
+        ),
         (format!("{HOST_A}/novel/player/video_model/v1/"), "model-a"),
         (format!("{HOST_C}/novel/player/video_model/v1/"), "model-c"),
     ];
     for (url, tag) in candidates {
         match sign_playback_v5(&url, &body, &identity) {
-            Ok(signed) => hit(&http, tag, "POST", &signed.url, signed.headers, Some(body.clone())).await,
+            Ok(signed) => {
+                hit(
+                    &http,
+                    tag,
+                    "POST",
+                    &signed.url,
+                    signed.headers,
+                    Some(body.clone()),
+                )
+                .await
+            }
             Err(error) => println!("[{tag}] sign error: {error}"),
         }
     }

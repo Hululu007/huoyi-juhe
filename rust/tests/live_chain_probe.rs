@@ -97,14 +97,22 @@ async fn live_chain() {
     let srv = common::build_server(&dir2, None, &[], &[], &raw_pool).await;
 
     // 1) home feed, short-drama tab
-    let feed = srv.handler("homepage_recommend").expect("homepage_recommend");
-    let home = feed(&srv.ctx, &pairs(&[("tab_type", "8"), ("tab_index", "2"), ("offset", "0")]))
-        .await
-        .expect("home feed");
+    let feed = srv
+        .handler("homepage_recommend")
+        .expect("homepage_recommend");
+    let home = feed(
+        &srv.ctx,
+        &pairs(&[("tab_type", "8"), ("tab_index", "2"), ("offset", "0")]),
+    )
+    .await
+    .expect("home feed");
     let mut series_ids = Vec::new();
     collect("series_id", &home, &mut series_ids);
     series_ids.dedup();
-    println!("[home] series ids: {:?}", &series_ids.iter().take(5).collect::<Vec<_>>());
+    println!(
+        "[home] series ids: {:?}",
+        &series_ids.iter().take(5).collect::<Vec<_>>()
+    );
     let home_text = serde_json::to_string(&home).unwrap_or_default();
     std::fs::write("/tmp/fq_chain_home.json", &home_text).ok();
 
@@ -121,13 +129,13 @@ async fn live_chain() {
                     "[detail {series_id}] len={} video_id_count={} head={}",
                     text.len(),
                     vids.len(),
-                    value
-                        .get("code")
-                        .map(|c| c.to_string())
-                        .unwrap_or_default()
+                    value.get("code").map(|c| c.to_string()).unwrap_or_default()
                 );
                 std::fs::write(
-                    format!("/tmp/fq_chain_detail_{}.json", series_ids.iter().position(|x| x == series_id).unwrap_or(0)),
+                    format!(
+                        "/tmp/fq_chain_detail_{}.json",
+                        series_ids.iter().position(|x| x == series_id).unwrap_or(0)
+                    ),
                     &text,
                 )
                 .ok();
@@ -135,7 +143,10 @@ async fn live_chain() {
                     std::fs::write("/tmp/fq_chain_detail.json", &text).ok();
                     std::fs::write("/tmp/fq_chain_vid.txt", &vids[0]).ok();
                     working_series = Some(series_id.clone());
-                    println!("[detail] first vids {:?}", &vids.iter().take(5).collect::<Vec<_>>());
+                    println!(
+                        "[detail] first vids {:?}",
+                        &vids.iter().take(5).collect::<Vec<_>>()
+                    );
                     break;
                 }
             }
@@ -159,20 +170,36 @@ async fn live_chain() {
     };
     let body = body_for(vid);
     let post_doors = [
-        (format!("{HOST_A}/novel/player/multi_video_model/player/v1"), "v5"),
-        (format!("{HOST_A}/novel/player/multi_video_model/player/v1/"), "v5-slash"),
+        (
+            format!("{HOST_A}/novel/player/multi_video_model/player/v1"),
+            "v5",
+        ),
+        (
+            format!("{HOST_A}/novel/player/multi_video_model/player/v1/"),
+            "v5-slash",
+        ),
         (format!("{HOST_A}/novel/player/video_model/v1/"), "model-a"),
     ];
     for (url, tag) in post_doors {
         match sign_playback_v5(&url, &body, &identity) {
             Ok(signed) => match http
-                .request("POST", &signed.url, &signed.headers, Some(body.clone()), None)
+                .request(
+                    "POST",
+                    &signed.url,
+                    &signed.headers,
+                    Some(body.clone()),
+                    None,
+                )
                 .await
             {
                 Ok(resp) => {
                     let text = String::from_utf8_lossy(&resp.body).to_string();
                     let head: String = text.chars().take(300).collect();
-                    println!("[{tag}] status={} len={} body={head}", resp.status, resp.body.len());
+                    println!(
+                        "[{tag}] status={} len={} body={head}",
+                        resp.status,
+                        resp.body.len()
+                    );
                     if !resp.body.is_empty() {
                         std::fs::write(format!("/tmp/fq_door_{tag}.json"), &resp.body).ok();
                     }
@@ -185,11 +212,18 @@ async fn live_chain() {
 
     let tab = format!("{HOST_B}/reading/bookapi/video_tab/multi_video_model/v1/");
     match sign_playback_v5_get(&tab, &[("video_id", vid)], &identity) {
-        Ok(signed) => match http.request("GET", &signed.url, &signed.headers, None, None).await {
+        Ok(signed) => match http
+            .request("GET", &signed.url, &signed.headers, None, None)
+            .await
+        {
             Ok(resp) => {
                 let text = String::from_utf8_lossy(&resp.body).to_string();
                 let head: String = text.chars().take(400).collect();
-                println!("[tab-b] status={} len={} body={head}", resp.status, resp.body.len());
+                println!(
+                    "[tab-b] status={} len={} body={head}",
+                    resp.status,
+                    resp.body.len()
+                );
                 std::fs::write("/tmp/fq_door_tab.json", &resp.body).ok();
             }
             Err(error) => println!("[tab-b] transport {error:?}"),

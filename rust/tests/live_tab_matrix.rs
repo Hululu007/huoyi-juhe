@@ -55,7 +55,10 @@ async fn live_tab_matrix() {
     let shapes: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("video_id", vec![("video_id", vid.as_str())]),
         ("vid", vec![("vid", vid.as_str())]),
-        ("video_id+type", vec![("video_id", vid.as_str()), ("content_type", "1004")]),
+        (
+            "video_id+type",
+            vec![("video_id", vid.as_str()), ("content_type", "1004")],
+        ),
         (
             "video_id+platform",
             vec![("video_id", vid.as_str()), ("video_platform", "1024")],

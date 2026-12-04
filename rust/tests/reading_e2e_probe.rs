@@ -50,7 +50,13 @@ fn summarize(url: &str) -> String {
         format!("novel 正文 {content_len} 字 head={head:?}")
     } else if let Some(rest) = url.strip_prefix("pics://") {
         let n = rest.split("&&").filter(|s| !s.trim().is_empty()).count();
-        let first = rest.split("&&").next().unwrap_or("").chars().take(60).collect::<String>();
+        let first = rest
+            .split("&&")
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(60)
+            .collect::<String>();
         format!("pics {n} 张 first={first}")
     } else if url.starts_with("http") {
         format!("http {} 字 {}", url.len(), &url[..url.len().min(70)])
@@ -115,7 +121,12 @@ async fn live_probe_play_end_to_end() {
         };
         let video_id = ep["video_id"].as_str().unwrap_or("");
         let ep_title = ep["title"].as_str().unwrap_or("");
-        match play(&srv.ctx, &pairs(&[("site_id", site_id), ("episode_id", video_id)])).await {
+        match play(
+            &srv.ctx,
+            &pairs(&[("site_id", site_id), ("episode_id", video_id)]),
+        )
+        .await
+        {
             Ok(v) => {
                 let url = v["url"].as_str().unwrap_or("");
                 if url.is_empty() {

@@ -131,7 +131,9 @@ async fn probe_audio(
     url: &str,
     headers: &BTreeMap<String, String>,
 ) -> String {
-    let mut req = http.get(url).header(reqwest::header::RANGE, "bytes=0-65535");
+    let mut req = http
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-65535");
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
     }
@@ -238,12 +240,7 @@ async fn live_probe_comic_images() {
         // 用第一集所在书的详情，取前 2 章 + 中间一章，专治「某几章不出图」。
         let series_id = video_id.split(':').nth(1).unwrap_or("").to_string();
         let mut picks: Vec<(String, String)> = vec![(video_id.clone(), ep_title.clone())];
-        if let Ok(det) = detail(
-            &srv.ctx,
-            &pairs(&[("site_id", site), ("id", &series_id)]),
-        )
-        .await
-        {
+        if let Ok(det) = detail(&srv.ctx, &pairs(&[("site_id", site), ("id", &series_id)])).await {
             let list = det["episodes"].as_array().cloned().unwrap_or_default();
             let mut add = |i: usize| {
                 if let Some(ep) = list.get(i) {
@@ -268,7 +265,10 @@ async fn live_probe_comic_images() {
             };
             let url = out["url"].as_str().unwrap_or("");
             if !url.starts_with("pics://") {
-                println!("{site} [{title}]: 不是 pics:// → {}", &url[..url.len().min(70)]);
+                println!(
+                    "{site} [{title}]: 不是 pics:// → {}",
+                    &url[..url.len().min(70)]
+                );
                 continue;
             }
             let pics: Vec<&str> = url["pics://".len()..]
@@ -351,8 +351,20 @@ async fn live_probe_audio_error_chain() {
     ];
     for (name, url) in cases {
         let c = client();
-        match c.get(url).header(reqwest::header::RANGE, "bytes=0-65535").send().await {
-            Ok(r) => println!("{name}: OK {} {}", r.status(), r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("-")),
+        match c
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-65535")
+            .send()
+            .await
+        {
+            Ok(r) => println!(
+                "{name}: OK {} {}",
+                r.status(),
+                r.headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("-")
+            ),
             Err(e) => {
                 let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&e);
                 let mut depth = 0;
@@ -395,7 +407,12 @@ async fn live_probe_chapter_page_raw() {
         match resp {
             Ok(r) => {
                 let status = r.status().as_u16();
-                let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("-").to_string();
+                let ct = r
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("-")
+                    .to_string();
                 let body = r.text().await.unwrap_or_default();
                 let re = regex::Regex::new(pat).unwrap();
                 let hits: Vec<String> = re
@@ -403,7 +420,12 @@ async fn live_probe_chapter_page_raw() {
                     .take(3)
                     .map(|c| c[1].to_string())
                     .collect();
-                println!("{name}: {status} ct={ct} len={} 命中={}\n   {:?}", body.chars().count(), re.captures_iter(&body).count(), hits);
+                println!(
+                    "{name}: {status} ct={ct} len={} 命中={}\n   {:?}",
+                    body.chars().count(),
+                    re.captures_iter(&body).count(),
+                    hits
+                );
                 let head: String = body.chars().take(160).collect();
                 println!("   head={head:?}");
             }

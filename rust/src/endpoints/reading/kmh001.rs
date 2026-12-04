@@ -319,7 +319,8 @@ fn mirror_pages(page: &str) -> Vec<String> {
 /// 镜像页里的正文图：常见的 img src（jpg/jpeg/png/webp），去掉站点
 /// logo / 广告位这类小图与重复项，保持页面顺序。
 fn images_from_mirror(page: &str) -> Vec<String> {
-    let re = must_re(r#"(?:data-src|data-original|src)="(https?://[^"]+?\.(?:jpg|jpeg|png|webp))""#);
+    let re =
+        must_re(r#"(?:data-src|data-original|src)="(https?://[^"]+?\.(?:jpg|jpeg|png|webp))""#);
     let mut out: Vec<String> = Vec::new();
     for caps in re.captures_iter(page) {
         let img = caps[1].to_string();

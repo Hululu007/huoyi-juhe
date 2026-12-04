@@ -34,19 +34,45 @@ fn gz(plain: &[u8]) -> Vec<u8> {
 async fn live_door_retry() {
     let dir = TempDir::new("retry-pool");
     std::fs::create_dir_all(dir.join("config")).unwrap();
-    let pool = DevicePool::new(dir.join("config/device_pool.json")).await.expect("pool");
+    let pool = DevicePool::new(dir.join("config/device_pool.json"))
+        .await
+        .expect("pool");
     pool.refill(1).await.expect("register");
     let dev = pool.get().await.expect("device");
-    let cdid = if dev.cdid.is_empty() { dev.openudid.clone() } else { dev.cdid.clone() };
-    let identity = V5Identity { device_id: &dev.device_id, install_id: &dev.install_id, cdid: &cdid };
+    let cdid = if dev.cdid.is_empty() {
+        dev.openudid.clone()
+    } else {
+        dev.cdid.clone()
+    };
+    let identity = V5Identity {
+        device_id: &dev.device_id,
+        install_id: &dev.install_id,
+        cdid: &cdid,
+    };
     let vid = std::env::var("FQ_VID").unwrap_or_default();
     let http = HttpTransport::new(15).expect("transport");
 
     let gets: Vec<(&str, Vec<(&str, &str)>)> = vec![
-        ("/novel/player/video_model/v1/", vec![("video_id", vid.as_str()), ("need_all_video_definition", "1"), ("video_platform", "1024")]),
-        ("/novel/player/multi_video_model/player/v1/", vec![("video_id", vid.as_str())]),
-        ("/novel/player/multi_video_model/player/v1", vec![("video_id", vid.as_str())]),
-        ("/novelfm/playerapi/video_model/mget/v1", vec![("video_id", vid.as_str()), ("tone_id", "0")]),
+        (
+            "/novel/player/video_model/v1/",
+            vec![
+                ("video_id", vid.as_str()),
+                ("need_all_video_definition", "1"),
+                ("video_platform", "1024"),
+            ],
+        ),
+        (
+            "/novel/player/multi_video_model/player/v1/",
+            vec![("video_id", vid.as_str())],
+        ),
+        (
+            "/novel/player/multi_video_model/player/v1",
+            vec![("video_id", vid.as_str())],
+        ),
+        (
+            "/novelfm/playerapi/video_model/mget/v1",
+            vec![("video_id", vid.as_str()), ("tone_id", "0")],
+        ),
     ];
     for host in HOSTS {
         for (path, extra) in &gets {
@@ -56,7 +82,10 @@ async fn live_door_retry() {
                         "[GET {host} {path}] status={} len={} {}",
                         r.status,
                         r.body.len(),
-                        String::from_utf8_lossy(&r.body).chars().take(160).collect::<String>()
+                        String::from_utf8_lossy(&r.body)
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
                     ),
                     Err(e) => println!("[GET {host} {path}] transport {e:?}"),
                 },
@@ -76,12 +105,18 @@ async fn live_door_retry() {
         .unwrap();
         let wire = gz(&plain);
         match sign_playback_v5(&format!("{host}{path}"), &wire, &identity) {
-            Ok(s) => match http.request("POST", &s.url, &s.headers, Some(wire), None).await {
+            Ok(s) => match http
+                .request("POST", &s.url, &s.headers, Some(wire), None)
+                .await
+            {
                 Ok(r) => println!(
                     "[POST {host} {path}] status={} len={} {}",
                     r.status,
                     r.body.len(),
-                    String::from_utf8_lossy(&r.body).chars().take(160).collect::<String>()
+                    String::from_utf8_lossy(&r.body)
+                        .chars()
+                        .take(160)
+                        .collect::<String>()
                 ),
                 Err(e) => println!("[POST {host} {path}] transport {e:?}"),
             },

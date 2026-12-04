@@ -34,7 +34,11 @@ async fn live_reading_player() {
         .expect("pool");
     pool.refill(1).await.expect("register");
     let dev = pool.get().await.expect("device");
-    let cdid = if dev.cdid.is_empty() { dev.openudid.clone() } else { dev.cdid.clone() };
+    let cdid = if dev.cdid.is_empty() {
+        dev.openudid.clone()
+    } else {
+        dev.cdid.clone()
+    };
     let identity = V5Identity {
         device_id: &dev.device_id,
         install_id: &dev.install_id,
@@ -69,12 +73,18 @@ async fn live_reading_player() {
         let plain = serde_json::to_vec(&body).unwrap();
         let wire = gz(&plain);
         match sign_playback_v5(&format!("{HOST_A}{path}"), &wire, &identity) {
-            Ok(s) => match http.request("POST", &s.url, &s.headers, Some(wire), None).await {
+            Ok(s) => match http
+                .request("POST", &s.url, &s.headers, Some(wire), None)
+                .await
+            {
                 Ok(r) => println!(
                     "[POST {path}] status={} len={} {}",
                     r.status,
                     r.body.len(),
-                    String::from_utf8_lossy(&r.body).chars().take(200).collect::<String>()
+                    String::from_utf8_lossy(&r.body)
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
                 ),
                 Err(e) => println!("[POST {path}] transport {e:?}"),
             },
@@ -109,7 +119,10 @@ async fn live_reading_player() {
                     extra.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
                     r.status,
                     r.body.len(),
-                    String::from_utf8_lossy(&r.body).chars().take(200).collect::<String>()
+                    String::from_utf8_lossy(&r.body)
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
                 ),
                 Err(e) => println!("[GET {path}] transport {e:?}"),
             },

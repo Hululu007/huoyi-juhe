@@ -322,10 +322,8 @@ fn total_pages(page: &str) -> i64 {
 /// 单页的那张图：优先 JSON-LD ImageObject.contentUrl（正文图），
 /// 拿不到再退到 preload 的那张 <img>。
 fn page_image(page: &str) -> Option<String> {
-    if let Some(caps) = must_re(
-        r#""@type"\s*:\s*"ImageObject"\s*,\s*"contentUrl"\s*:\s*"([^"]+)""#,
-    )
-    .captures(page)
+    if let Some(caps) =
+        must_re(r#""@type"\s*:\s*"ImageObject"\s*,\s*"contentUrl"\s*:\s*"([^"]+)""#).captures(page)
     {
         return Some(caps[1].to_string());
     }
