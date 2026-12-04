@@ -13,8 +13,21 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
 import 'package:fqapp/widgets/mine/mine_entries.dart';
-import 'package:fqapp/widgets/mine/mine_plugin_section.dart';
+import 'package:fqapp/widgets/mine/plugin_market_xp.dart';
 import 'package:fqapp/widgets/mine/mine_summary.dart';
+
+/// 我的页现在有两个可滚动区（外层纵向列表 + 插件市场横向分类条），
+/// scrollUntilVisible 不指定 scrollable 会报「Too many elements」；
+/// 统一指定外层那一个（深度优先遍历里排第一的就是外层列表）。
+Future<void> _scrollPageTo(
+  WidgetTester tester,
+  Finder finder, [
+  double delta = 200,
+]) => tester.scrollUntilVisible(
+  finder,
+  delta,
+  scrollable: find.byType(Scrollable).first,
+);
 
 void main() {
   late Directory directory;
@@ -60,7 +73,7 @@ void main() {
       // 插件区段在两地标上方，先等它加载落定（高度不再变），
       // 再按页内顺序逐段滚到断言（大字号下地标不在首屏内）。
       await _settlePluginSection(tester);
-      await tester.scrollUntilVisible(find.text('阅读热力图'), 200);
+      await _scrollPageTo(tester, find.text('阅读热力图'), 200);
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('阅读热力图'), findsOneWidget);
       for (final weekday in {0: '周一', 2: '周三', 4: '周五'}.entries) {
@@ -76,7 +89,7 @@ void main() {
           reason: '${weekday.value} must align with its calendar row',
         );
       }
-      await tester.scrollUntilVisible(find.text('今日阅读'), 200);
+      await _scrollPageTo(tester, find.text('今日阅读'), 200);
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('今日阅读'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -95,7 +108,7 @@ void main() {
     final list = tester.widget<ListView>(find.byType(ListView).first);
     final children =
         (list.childrenDelegate as SliverChildListDelegate).children;
-    final pluginAt = children.indexWhere((w) => w is MinePluginSection);
+    final pluginAt = children.indexWhere((w) => w is PluginMarketSection);
     final summaryAt = children.indexWhere((w) => w is MineSummary);
     final entriesAt = children.indexWhere((w) => w is MineEntries);
     expect(pluginAt, isNonNegative);
@@ -117,7 +130,7 @@ void main() {
     expect(find.text('沉浸阅读，记录每一个好故事'), findsNothing);
     expect(find.text('每日记录'), findsNothing);
     expect(find.text('最近封面'), findsNothing);
-    await tester.scrollUntilVisible(find.text('备份与导入'), 200);
+    await _scrollPageTo(tester, find.text('备份与导入'), 200);
     for (final label in ['离线缓存', '备份与导入']) {
       expect(find.text(label), findsOneWidget);
     }
@@ -143,7 +156,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: MinePage()));
     await tester.pump(const Duration(milliseconds: 100));
     await _settlePluginSection(tester);
-    await tester.scrollUntilVisible(find.text('离线缓存'), 200);
+    await _scrollPageTo(tester, find.text('离线缓存'), 200);
     await _dragIntoView(tester, find.text('离线缓存'));
     await tester.tap(find.text('离线缓存'));
     await tester.pump(const Duration(milliseconds: 100));
@@ -175,7 +188,7 @@ void main() {
     expect(tester.widget<Text>(readout).data, '今天 · 1分钟');
     // Column 0 is fifteen weeks back, so its Monday is never today.
     final cell = find.byKey(const ValueKey('reading-heatmap-cell-0'));
-    await tester.scrollUntilVisible(cell, 200);
+    await _scrollPageTo(tester, cell, 200);
     await _dragIntoView(tester, cell);
     await tester.tap(cell);
     await tester.pump();
@@ -237,7 +250,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
     final showAll = find.text('全部');
-    await tester.scrollUntilVisible(showAll, 200);
+    await _scrollPageTo(tester, showAll, 200);
     await _dragIntoView(tester, showAll);
     expect(find.text('听书 book6'), findsNothing, reason: 'preview stops at 5');
     await tester.tap(showAll);
@@ -324,7 +337,7 @@ Future<DetailPage> _openRankedTitle(WidgetTester tester, String title) async {
   );
   await tester.pump(const Duration(milliseconds: 100));
   final row = find.text(title);
-  await tester.scrollUntilVisible(row, 200);
+  await _scrollPageTo(tester, row, 200);
   await _dragIntoView(tester, row);
   final context = tester.element(find.byType(MinePage));
   await tester.tap(row);

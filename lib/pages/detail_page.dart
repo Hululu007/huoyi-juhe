@@ -1227,10 +1227,6 @@ class _DetailPageState extends State<DetailPage> {
           historyStore: widget.readerStore,
           chapters: _allChapters,
           startIndex: index,
-          // 听书换源（2026-12-03 漫画批同病延伸）：与详情页换源钮同一
-          // 换源面、同一行为，点后按当前节目下标换源；站源链
-          // ListenModePage 早有同款，官方宇宙这面此前没有。
-          onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
         ),
       );
     } finally {
@@ -1474,7 +1470,7 @@ class _DetailPageState extends State<DetailPage> {
     await _openLastPosition();
   }
 
-  void _openSourceSwitch({int? currentIndex}) {
+  void _openSourceSwitch() {
     final types = switch (widget.item.kind) {
       'manga' => {ContentType.comic, ContentType.mixed},
       'audio' => {ContentType.audio, ContentType.mixed},
@@ -1484,7 +1480,7 @@ class _DetailPageState extends State<DetailPage> {
       showEngineSourceSwitch(
         context,
         title: widget.item.title,
-        currentIndex: currentIndex ?? _resumeIndex ?? 0,
+        currentIndex: _resumeIndex ?? 0,
         currentSiteId: '',
         types: types,
       ),
@@ -1547,10 +1543,6 @@ class _DetailPageState extends State<DetailPage> {
         chapters: _allChapters,
         startIndex: startIndex,
         resumeSession: false,
-        // 听书换源（2026-12-03 漫画批同病延伸）：与详情页换源钮同一
-        // 换源面、同一行为，点后按当前节目下标换源；站源链
-        // ListenModePage 早有同款，官方宇宙这面此前没有。
-        onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
       ),
       'manga' => ComicReaderPage(
         bookId: _contentId,
@@ -1561,10 +1553,6 @@ class _DetailPageState extends State<DetailPage> {
         startIndex: startIndex,
         // 阅读器内「加入书架」沿用它：书架 key 需要 seriesId/kind 一致（#103）。
         shelfItem: widget.item,
-        // 阅读器内换源（2026-12-03 主聊裁决「补」）：与详情页底栏同一
-        // 换源面、同一行为，点后按当前章节下标换源；站源链 PicsViewerPage
-        // 早有同款，官方宇宙这面此前没有。
-        onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
       ),
       _ => ReaderPage(
         bookId: _contentId,
@@ -1574,11 +1562,6 @@ class _DetailPageState extends State<DetailPage> {
         chapters: _allChapters,
         startIndex: startIndex,
         shelfItem: widget.item,
-        // 阅读器内换源（2026-12-03 漫画批同病延伸）：与详情页底栏同一
-        // 换源面、同一行为，点后按当前章节下标换源；站源链 ReaderPage
-        // 早有同款接线（reader_page_build.dart 工具栏），官方宇宙这面
-        // 此前未传回调。
-        onSwitchSource: (index) => _openSourceSwitch(currentIndex: index),
         // 详情页注入的缓存（离线下载/测试用内存缓存）即阅读器的缓存；
         // 生产调用方不传时为 null，阅读器沿用默认的 ChapterCacheStore。
         chapterCache: widget.chapterCache,
@@ -1655,6 +1638,14 @@ Future<void> openBookDetail(
   MediaItem item, {
   BookOpenEntry entry = BookOpenEntry.discover,
 }) async {
+  // 站内条目（内置源加书架的书 / 漫画 / 听书）不能进番茄详情页：它的 id
+  // 是 `engine:站:书`，番茄接口必然查不到，只会弹「小说不存在或已停止合
+  // 作」。这里统一转给站内播放页。
+  final engineRef = engineItemRef(item);
+  if (engineRef != null) {
+    await openEngineShelfItem(context, item, ref: engineRef);
+    return;
+  }
   // 书旗条目走自己的详情页：它的 bookId 是另一套命名空间，番茄的 DetailPage
   // 会拿这个 id 去查番茄接口，必然查不到。
   if (isShuqiItem(item)) {

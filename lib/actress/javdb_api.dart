@@ -39,30 +39,14 @@
 //   道实测通过；apidd 域名与 v4 详情在本机未跑通（整波超
 //   时），按 jar 版实证实现、手机终验为准（界面照标未验）。
 //   未验的是连通性，不是登录——用户从没下过 JavDB 登录令。
-// - 2026-11-30 复探（火蚁侧同日晚间实探、本机同账号同签
-//   名逐环核对，凡人两侧客户端登录字段与火蚁逐字相同）：
-//   ①搜索接口 api/v2/search 现已必须登录——无令牌带合法
-//   签名回 success=0 / action=JWTVerificationError /「請
-//   登錄帳號」（主域名与兜底域名同）；②机会性登录用的
-//   jar 版内置账号已被 JavDB 封禁（sessions 回「帳號已被
-//   禁用：判定為異常採集行為」），令牌恒空；③于是凡走搜
-//   索的补全链（剧照补图、片库/作品详情补充）恒失败，且
-//   旧实现把失败静默吞掉、零日志。修法（同火蚁）：接口路
-//   语义逐字保留，同链加网页路兜底（searchMovieOnWeb /
-//   movieExtraOnWeb，镜像免登录、番号等价才认）＋失败全
-//   程落盘日志 javdb_enrich_debug.log；磁力/评论/清单仍
-//   是接口路专属，封号期间保持空、不拿网页数据冒充。
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'actress_adapter_http.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_models.dart';
-import 'actress_models.dart' show avCodeKeysOverlap;
 
 /// API 主域名：jar 版 ZakaJavdbAmns 的 BASE_URL（已验证能
 /// 跑的路线，2026-11-27 对齐）。
@@ -733,161 +717,6 @@ List<JavdbMovie> javdbParseActorWorksHtml(String html) {
   return movies;
 }
 
-/// 网页作品详情页 HTML → JavdbMovieExtra（2026-11-30，与
-/// 接口路 movieExtra 同形产出，补全链两条路共用一份合并
-/// 逻辑）。只解页面真有的字段（火蚁侧本机实拉 javdb.pw
-/// 作品页逐项核对）：信息面板「演员」行的演员、预告图区
-/// tile-item 的大图作剧照、封面、评分、类别作标签、片商/
-/// 发行/导演/系列作信息行、<title> 的日文原题作
-/// originTitle。解不到的留空、绝不编造（评分人数网页没
-/// 有，留 0）。
-JavdbMovieExtra javdbParseMoviePageHtml(String html) {
-  if (html.length < 100) return const JavdbMovieExtra();
-  // 信息面板键值行：<strong>标签:</strong> 后跟值段（到本
-  // panel-block 的 </div> 收尾；标签行内无嵌套 div）。
-  final rows = <String, String>{};
-  for (final match in RegExp(
-    r'<strong>([^<]{1,12})[:：]</strong>([\s\S]{0,1500}?)</div>',
-  ).allMatches(html)) {
-    rows.putIfAbsent(match.group(1)!.trim(), () => match.group(2)!);
-  }
-  String? rowOf(List<String> labels) {
-    for (final label in labels) {
-      final row = rows[label];
-      if (row != null) return row;
-    }
-    return null;
-  }
-
-  String rowText(String rowHtml) => javdbHtmlUnescape(
-    rowHtml.replaceAll(RegExp(r'<[^>]+>'), ' '),
-  ).replaceAll(RegExp(r'\s+'), ' ').trim();
-
-  // 演员：演员行里的 /actors/ 链接（导航下拉的同名链接不
-  // 在信息面板行内，不会误收）。
-  final actors = <JavdbActor>[];
-  final actorRow = rowOf(const ['演员', '演員']);
-  if (actorRow != null) {
-    for (final match in RegExp(
-      r'<a[^>]*href="/actors/([^"]+)"[^>]*>([^<]+)</a>',
-    ).allMatches(actorRow)) {
-      final name = javdbHtmlUnescape(match.group(2)!).trim();
-      if (name.isEmpty) continue;
-      actors.add(JavdbActor(id: match.group(1)!, name: name));
-    }
-  }
-
-  // 剧照：预告图区（preview-images）里 tile-item 的大图
-  // href；预告片容器不是 tile-item、不会误收。紧随其后的
-  // 相关推荐区也用 tile-item、但链的是作品页（/v/…）——
-  // 只收图片地址、且收到第一张后遇到非图片 tile 即停
-  // （剧照是连续一段，实拉页 21 张后就是推荐区）。
-  final stills = <String>[];
-  final previewAt = html.indexOf('preview-images');
-  if (previewAt >= 0) {
-    final end = previewAt + 30000 > html.length
-        ? html.length
-        : previewAt + 30000;
-    final segment = html.substring(previewAt, end);
-    final imageTail = RegExp(
-      r'\.(?:jpg|jpeg|png|webp)(?:\?|$)',
-      caseSensitive: false,
-    );
-    for (final match in RegExp(r'<a\b[^>]*>').allMatches(segment)) {
-      final tag = match.group(0)!;
-      if (!tag.contains('tile-item')) continue;
-      final href = RegExp(r'href="([^"]+)"').firstMatch(tag);
-      if (href == null) continue;
-      final url = javdbWebAbs(href.group(1)!);
-      if (!imageTail.hasMatch(url)) {
-        if (stills.isNotEmpty) break;
-        continue;
-      }
-      if (url.startsWith('http') && !stills.contains(url)) {
-        stills.add(url);
-      }
-    }
-  }
-
-  // 封面：预告区 video-cover 图；没有就找页面里第一张
-  // covers/ 图。
-  var poster = '';
-  for (final match in RegExp(r'<img\b[^>]*>').allMatches(html)) {
-    final tag = match.group(0)!;
-    if (!tag.contains('video-cover')) continue;
-    final src = RegExp(r'src="([^"]+)"').firstMatch(tag);
-    if (src != null) poster = javdbWebAbs(src.group(1)!);
-    break;
-  }
-  if (poster.isEmpty) {
-    final cover = RegExp(r'https?://[^"]+/covers/[^"]+').firstMatch(html);
-    if (cover != null) poster = javdbWebAbs(cover.group(0)!);
-  }
-
-  // 评分：评分行文本里的第一个小数/整数（星标是图标、无
-  // 数字）；评分人数网页没有，不编、留 0。
-  var score = '';
-  final scoreRow = rowOf(const ['评分', '評分']);
-  if (scoreRow != null) {
-    final number = RegExp(r'\d+(?:\.\d+)?').firstMatch(rowText(scoreRow));
-    if (number != null) score = number.group(0)!;
-  }
-
-  // 类别 → 标签（照接口路 tags 口径，只取名字）。
-  final tags = <String>[];
-  final tagRow = rowOf(const ['类别', '類別']);
-  if (tagRow != null) {
-    for (final match in RegExp(
-      r'<a[^>]*href="/tags[^"]*"[^>]*>([^<]+)</a>',
-    ).allMatches(tagRow)) {
-      final name = javdbHtmlUnescape(match.group(1)!).trim();
-      if (name.isNotEmpty && !tags.contains(name)) tags.add(name);
-    }
-  }
-
-  // 信息行：片商/发行/导演/系列（与接口路 extraInfo 同键）。
-  final extraInfo = <(String, String)>[];
-  void addRow(List<String> labels, String key) {
-    final row = rowOf(labels);
-    if (row == null) return;
-    final value = rowText(row);
-    if (value.isNotEmpty) extraInfo.add((key, value));
-  }
-
-  addRow(const ['导演', '導演'], '导演');
-  addRow(const ['片商'], '制作商');
-  addRow(const ['发行', '發行'], '发行商');
-  addRow(const ['系列'], '系列');
-
-  // 原题：<title> 是「番号 原题 | JavDB …」形，去站名后
-  // 缀与打头的番号，剩下的就是日文原题。
-  var originTitle = '';
-  final titleMatch = RegExp(r'<title>([\s\S]*?)</title>').firstMatch(html);
-  if (titleMatch != null) {
-    var text = javdbHtmlUnescape(titleMatch.group(1)!).trim();
-    final bar = text.indexOf(' | ');
-    if (bar >= 0) text = text.substring(0, bar).trim();
-    text = text
-        .replaceFirst(RegExp(r'^[A-Za-z]{2,7}-\d{2,7}\s+'), '')
-        .replaceFirst(
-          RegExp(r'^FC2[- ]?PPV[- ]?\d{5,7}\s+', caseSensitive: false),
-          '',
-        )
-        .trim();
-    originTitle = text;
-  }
-
-  return JavdbMovieExtra(
-    actors: actors,
-    stills: stills,
-    extraInfo: extraInfo,
-    score: score,
-    poster: poster,
-    originTitle: originTitle,
-    tags: tags,
-  );
-}
-
 /// 可注入取数（测试用）：给 URL 回响应文本。
 typedef JavdbFetch = Future<String> Function(String url);
 
@@ -903,33 +732,6 @@ typedef JavdbPostFetch =
 /// 它接口取数（jar 版 failHint 口径：只有个别分类要 JWT，
 /// 其它分类正常）。主域名网络层失败自动切兜底域名。令牌
 /// 只存内存、不落盘不打日志；用户侧没有任何登录界面/提示。
-/// 补全链失败落盘日志（2026-11-30）：JavDB 补全（接口路/
-/// 网页路）真失败时记一行到应用文档目录的
-/// javdb_enrich_debug.log。口径：补全失败永远不挡页面，但
-/// 不许再静默吞掉——此前接口路断链（账号被封）页面无声无
-/// 息、日志里查不到任何痕迹。只记路段、番号与失败摘要，
-/// 不记令牌/账号。写日志本身失败静默（绝不反拖页面）。
-/// 测试可注入 [javdbEnrichLogSink] 截获、免走真文件。
-void Function(String line)? javdbEnrichLogSink;
-
-Future<void> javdbEnrichFailureLog(String line) async {
-  final sink = javdbEnrichLogSink;
-  if (sink != null) {
-    sink(line);
-    return;
-  }
-  try {
-    final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/javdb_enrich_debug.log');
-    await file.writeAsString(
-      '${DateTime.now().toIso8601String()} $line\n',
-      mode: FileMode.append,
-    );
-  } catch (_) {
-    // 日志写不进去也保持静默：补全链的失败处理不许再生事。
-  }
-}
-
 class JavdbApiClient {
   JavdbApiClient({JavdbFetch? fetch, JavdbPostFetch? post, ContentHttp? http})
     : _fetch = fetch,
@@ -1186,55 +988,6 @@ class JavdbApiClient {
           },
         )
         .timeout(const Duration(seconds: 25));
-  }
-
-  /// 网页路按番号找作品（2026-11-30）：接口路现要登录、内
-  /// 置账号被封后整链恒失败（见文件头复探），网页镜像免登
-  /// 录、是同一个 JavDB——搜索页卡片与演员页同构，复用卡
-  /// 片解析（javdbParseActorWorksHtml），番号等价键命中才
-  /// 认（近似番号不冒充）。逐镜像试：第一个有效搜索页定结
-  /// 果（没命中就是没命中，不换镜像碰运气）；全镜像都取不
-  /// 到有效页回 null。失败不抛错（调用方负责记日志）。
-  Future<JavdbMovie?> searchMovieOnWeb(String code) async {
-    final query = code.trim();
-    if (query.isEmpty) return null;
-    final path = '/search?q=${Uri.encodeQueryComponent(query)}&f=all';
-    for (final mirror in javdbWebMirrors) {
-      final String html;
-      try {
-        html = await _fetchWebPage('$mirror$path', mirror);
-      } catch (_) {
-        continue;
-      }
-      if (!javdbLooksLikeActorPage(html)) continue;
-      for (final movie in javdbParseActorWorksHtml(html)) {
-        if (movie.id.isNotEmpty && avCodeKeysOverlap(movie.number, query)) {
-          return movie;
-        }
-      }
-      return null;
-    }
-    return null;
-  }
-
-  /// 网页路作品详情（2026-11-30）：按网页作品 id 取详情
-  /// 页，解析成与接口路 movieExtra 同形的 JavdbMovieExtra
-  /// （演员/剧照/封面/评分/标签/信息行），补全链两条路共
-  /// 用一份合并逻辑。逐镜像试、第一个有效页为准；全灭回
-  /// 空（不抛错）。
-  Future<JavdbMovieExtra> movieExtraOnWeb(String webId) async {
-    if (webId.isEmpty) return const JavdbMovieExtra();
-    for (final mirror in javdbWebMirrors) {
-      final String html;
-      try {
-        html = await _fetchWebPage('$mirror/v/$webId', mirror);
-      } catch (_) {
-        continue;
-      }
-      if (html.length < 2000 || !html.contains('panel-block')) continue;
-      return javdbParseMoviePageHtml(html);
-    }
-    return const JavdbMovieExtra();
   }
 
   /// 作品详情补充（api/v4/movies/{id}，jar 版 detailContent

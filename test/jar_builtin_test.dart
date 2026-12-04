@@ -9,27 +9,23 @@ import 'package:fqapp/services/zakatv_builtin.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  // jar 站登记自 2026-11-30 起走新 manifest 注册，本文件查
-  // manifest 的 jar 行；注册对账/幂等/关站不复活的 lifecycle
-  // 覆盖在 test/builtin_stations_test.dart（syncBuiltinStations 组）。
-  test('jar 登记在 manifest 里：29 行、键唯一、排除站 6 个仍在账', () {
-    // 2026-11-30 内置站改版：jar 站登记由旧站点库名单换成新
-    // manifest（assets/stations/manifest.json）——现行只有演员
-    // 库内部借用的 29 个 zakatv jar 行（28 桥接 + ZakaZwwm）。
-    final raw = File('assets/stations/manifest.json').readAsStringSync();
-    final stations = jsonDecode(raw) as List<dynamic>;
+  // 站点库批（2026-11-27）：jar 站登记表已移出包、进站点库
+  // （seg_site_stations 的 jarImport 行），本文件原先查包内登记表
+  // 与 ensureBuiltinJarSites 补齐 lifecycle 的用例改查随包名单；
+  // 注册对账/幂等/关站不复活的 lifecycle 覆盖已移
+  // test/site_library_registry_test.dart（syncSqlSites 对账组）。
+  test('jar 登记在站点库名单里：248 行、键唯一、排除站 6 个仍在账', () {
+    final raw = File('assets/site_library/roster.json').readAsStringSync();
+    final stations =
+        (jsonDecode(raw) as Map<String, dynamic>)['stations'] as List;
     final jarRows = stations
         .where((s) => (s as Map<String, dynamic>)['kind'] == 'jarImport')
         .toList();
-    expect(jarRows.length, 29);
-    final ids = <String>{};
+    expect(jarRows.length, 248);
     for (final row in jarRows) {
       final s = row as Map<String, dynamic>;
-      expect(s['id'], startsWith('jar:'), reason: '${s['id']}');
-      expect(ids.add(s['id'] as String), isTrue, reason: '${s['id']}');
+      expect(s['siteId'], startsWith('jar:'), reason: '${s['id']}');
       expect((s['name'] as String).isNotEmpty, isTrue, reason: '${s['id']}');
-      expect(s['jarAssetId'], 'zakatv', reason: '${s['id']}');
-      expect(s['internal'], isTrue, reason: '${s['id']}');
     }
     // 排除站清单仍留在包里（历史账，恢复须用户另行下令）。
     expect(zakatvExcludedSites.length, 6);

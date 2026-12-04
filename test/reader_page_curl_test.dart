@@ -167,7 +167,6 @@ void main() {
       required List<int> pages,
       required List<int> boundaries,
       bool tapTurns = false,
-      ReaderPageTurnStyle turnStyle = ReaderPageTurnStyle.curl,
     }) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -199,7 +198,7 @@ void main() {
                   },
                   onBoundary: (direction) async => boundaries.add(direction),
                   onDragStart: () {},
-                  turnStyle: turnStyle,
+                  turnStyle: ReaderPageTurnStyle.curl,
                   backgroundColor: Colors.white,
                 ),
               ),
@@ -277,87 +276,6 @@ void main() {
         expect(find.byType(ReaderPageCurl), findsNothing);
       }
       expect(pages, [1, 2, 1, 0]);
-      expect(boundaries, isEmpty);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('a swipe during a curl turn runs after it settles', (
-      tester,
-    ) async {
-      final pages = <int>[];
-      final boundaries = <int>[];
-      final state = await pumpPaged(
-        tester,
-        pages: pages,
-        boundaries: boundaries,
-      );
-
-      unawaited(state.turnPage(1));
-      await tester.pump(const Duration(milliseconds: 60));
-      final gesture = await tester.startGesture(
-        tester.getCenter(find.byType(ReaderPagedView)),
-      );
-      await gesture.moveBy(const Offset(-150, 0));
-      await gesture.up();
-      await tester.pumpAndSettle();
-
-      expect(pages, [1, 2]);
-      expect(state.currentPage, 2);
-      expect(boundaries, isEmpty);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('a swipe during a slide turn runs after it settles', (
-      tester,
-    ) async {
-      final pages = <int>[];
-      final boundaries = <int>[];
-      final state = await pumpPaged(
-        tester,
-        pages: pages,
-        boundaries: boundaries,
-        turnStyle: ReaderPageTurnStyle.slide,
-      );
-
-      unawaited(state.turnPage(1));
-      await tester.pump(const Duration(milliseconds: 60));
-      final gesture = await tester.startGesture(
-        tester.getCenter(find.byType(ReaderPagedView)),
-      );
-      await gesture.moveBy(const Offset(-150, 0));
-      await gesture.up();
-      await tester.pumpAndSettle();
-
-      expect(pages, [1, 2]);
-      expect(state.currentPage, 2);
-      expect(boundaries, isEmpty);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('opposite queued swipes run in order after the pending turn', (
-      tester,
-    ) async {
-      final pages = <int>[];
-      final boundaries = <int>[];
-      final state = await pumpPaged(
-        tester,
-        pages: pages,
-        boundaries: boundaries,
-      );
-
-      unawaited(state.turnPage(1));
-      await tester.pump(const Duration(milliseconds: 60));
-      for (final delta in [const Offset(-150, 0), const Offset(150, 0)]) {
-        final gesture = await tester.startGesture(
-          tester.getCenter(find.byType(ReaderPagedView)),
-        );
-        await gesture.moveBy(delta);
-        await gesture.up();
-      }
-      await tester.pumpAndSettle();
-
-      expect(pages, [1, 2, 1]);
-      expect(state.currentPage, 1);
       expect(boundaries, isEmpty);
       expect(tester.takeException(), isNull);
     });

@@ -1,60 +1,52 @@
 import 'dart:io';
 
-/// 流式拷贝被取消（调用方置了取消口径）：目标半截文件已删，
-/// 调用方按「已取消」收尾，不当失败报错。
+/// 流式拷贝取消（导入加固批）：拷贝被 [copyFileStreaming] 的
+/// isCancelled 喊停时抛这个，调用方按「已取消」收尾（区别于
+/// 真失败，不落失败记录）。
 class StreamCopyCancelled implements Exception {
   const StreamCopyCancelled();
+
+  @override
+  String toString() => 'StreamCopyCancelled';
 }
 
-/// 流式分块拷贝（导入落槽专用，2026-12-01 导入闪退修复批）：
-/// 源文件再大也只按块过——源流给的块若超过 [chunkSize] 再切
-/// 细，保证单次驻留内存有界，整文件永不入内存（对照旧路：
-/// file_selector 选文件时整本读入、GB 级文件点选即撑死进
-/// 程，见 actress_db_import 的类注释实证）。
+/// 分块流式拷贝：整文件不进内存，进度按已拷字节增量回调，
+/// 每块之间查一次取消；失败/取消都删半截目标文件，目标不留
+/// 半成品。回实际拷贝的字节数。
 ///
-/// - [onProgress] 每过一块报一次累计字节（增量恒 ≤
-///   [chunkSize]，测试据此断言读取有界）；
-/// - [isCancelled] 在块间检查，取消即关流、删半截目标、抛
-///   [StreamCopyCancelled]；
-/// - 任何失败同样删半截目标再抛原异常：落槽目录里不留残件。
+/// 导入链里大文件（GB 级 .db）落槽专用：dart:io 的
+/// [File.copy] 没有进度也没有取消，长拷贝在界面上就是无声
+/// 卡死，低内存机型上更分不清是慢还是死。
 Future<int> copyFileStreaming(
-  String sourcePath,
-  String destPath, {
-  int chunkSize = 1024 * 1024,
-  void Function(int copiedBytes)? onProgress,
+  File source,
+  File dest, {
+  void Function(int copiedBytes)? onProgressBytes,
   bool Function()? isCancelled,
 }) async {
-  final source = File(sourcePath);
-  final dest = File(destPath);
   await dest.parent.create(recursive: true);
   final sink = dest.openWrite();
-  var total = 0;
+  var copied = 0;
   try {
     await for (final chunk in source.openRead()) {
-      var offset = 0;
-      while (offset < chunk.length) {
-        if (isCancelled?.call() == true) {
-          throw const StreamCopyCancelled();
-        }
-        final end = offset + chunkSize > chunk.length
-            ? chunk.length
-            : offset + chunkSize;
-        sink.add(chunk.sublist(offset, end));
-        total += end - offset;
-        offset = end;
-        onProgress?.call(total);
+      if (isCancelled?.call() ?? false) {
+        throw const StreamCopyCancelled();
       }
+      // 块大小由平台流决定（64KB 量级），驻留内存有界；进度
+      // 按实际增量逐块回调。
+      sink.add(chunk);
+      copied += chunk.length;
+      onProgressBytes?.call(copied);
     }
     await sink.flush();
-    await sink.close();
   } catch (_) {
     try {
       await sink.close();
     } catch (_) {}
     try {
-      if (await dest.exists()) await dest.delete();
+      if (dest.existsSync()) await dest.delete();
     } catch (_) {}
     rethrow;
   }
-  return total;
+  await sink.close();
+  return copied;
 }

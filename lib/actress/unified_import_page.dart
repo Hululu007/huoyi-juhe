@@ -9,13 +9,10 @@ import 'actress_neon.dart';
 /// 选、也不用分清这是哪个库。
 ///
 /// 页尾一行次要入口「选择其他文件」：文件不在 MYTV/db 里时
-/// 从这里走系统选择器授权、原生流式拷进应用再导（2026-12
-/// -01 起不再整份读进内存）。点它时本页以 [pickOtherFile]
-/// 作为结果返回，调用方据此走选择器流程。
-///
-/// 列表走懒构建（ListView.builder）：目录里文件再多也只构
-/// 建看得见的行，不整表一次性铺开（2026-12-01 导入闪退修
-/// 复批）。
+/// 从这里走系统选择器。导入加固批（2026-12-01）后选择器走
+/// SAF 原生流式拷贝，大文件也不整份进内存（旧 file_selector
+/// 口径「只适合小文件」作废）。点它时本页以 [pickOtherFile]
+/// 作为结果返回，调用方据此走 SAF 流程。
 class UnifiedImportListPage extends StatelessWidget {
   const UnifiedImportListPage({super.key, required this.files});
 
@@ -28,6 +25,9 @@ class UnifiedImportListPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 懒构建（导入加固批）：行 = 头文案 + 文件行（或空态行）
+    // + 页尾入口，文件再多也不一口气全建。
+    final itemCount = files.isEmpty ? 3 : files.length + 2;
     return Scaffold(
       backgroundColor: Neon.bg,
       appBar: AppBar(
@@ -39,9 +39,7 @@ class UnifiedImportListPage extends StatelessWidget {
         child: ListView.builder(
           key: const ValueKey('unified-import-list'),
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          // 行序：0=页首说明；1..files.length=文件行（空目录
-          // 时第 1 行是空提示）；最后一行=「选择其他文件」。
-          itemCount: files.length + 2 + (files.isEmpty ? 1 : 0),
+          itemCount: itemCount,
           itemBuilder: (context, index) {
             if (index == 0) {
               return const Padding(
@@ -55,7 +53,7 @@ class UnifiedImportListPage extends StatelessWidget {
                 ),
               );
             }
-            if (index == files.length + 1 + (files.isEmpty ? 1 : 0)) {
+            if (index == itemCount - 1) {
               return Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Material(
@@ -79,7 +77,7 @@ class UnifiedImportListPage extends StatelessWidget {
                       style: TextStyle(color: Neon.text, fontSize: 13.5),
                     ),
                     subtitle: const Text(
-                      '文件不在 MYTV/db 里时用（会先拷进应用再导入）',
+                      '文件不在 MYTV/db 里时从这里选（流式读取，大文件也可以）',
                       style: TextStyle(
                         color: Neon.textFaint,
                         fontSize: 11.5,
@@ -95,7 +93,10 @@ class UnifiedImportListPage extends StatelessWidget {
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Text(
                   'MYTV/db 里暂时没有可导入的文件（.db、.sql 或 .sql.gz）。'
-                  '先把文件放进 MYTV/db 再回来，或者用下面「选择其他文件」。',
+                  '先把文件放进 MYTV/db 再回来，或者用下面「选择其他文件」。'
+                  '文件明明在 MYTV/db 里却看不到时，多半是还没给读取权限：'
+                  '回数据库管理页外置库区点「开启所有文件访问权限」，'
+                  '或用同区的「授权文件夹读取」授权后，再回来这里。',
                   key: ValueKey('unified-import-empty'),
                   style: TextStyle(color: Neon.textDim, fontSize: 12.5),
                 ),

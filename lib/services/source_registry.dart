@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../cloud_drive/cloud_drive_client.dart';
 import '../cloud_drive/cloud_drive_stations.dart';
-import 'adult_site_ids.dart';
+import 'cultivation.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import 'engine_site_content.dart';
@@ -18,8 +18,9 @@ import 'local_db_site_content.dart';
 import 'm3u_export_db.dart';
 import 'site_health_tracking_client.dart';
 import 'site_identity.dart';
-import 'builtin_stations.dart';
-import 'apk_plugin_stations.dart';
+import 'import_failure_record.dart';
+import 'site_library.dart';
+import 'sql_text_stream.dart' show importFailureZh;
 import 'zakatv_builtin.dart';
 import 'idj_plugin_store.dart';
 import 'idj_runtime.dart';
@@ -269,6 +270,129 @@ bool isMidnightJarBuiltin(SourceEntry entry) {
   return type == ContentType.video || type == ContentType.mixed;
 }
 
+/// 站点库 jar 资产对位：jarAssetId（'jar:zakatv' 或 'zakatv'）→
+/// (configId, asset 路径, md5)。md5 与 asset 取 zakatv_builtin.dart
+/// 的三 jar 常量表（瘦身阶段总管把常量迁到 site_library 侧后，
+/// 这里改从那边取；引用点就是本函数这一处）。
+({String configId, String asset, String md5}) sqlJarSpecForAssetId(
+  String jarAssetId,
+) {
+  final id = jarAssetId.startsWith('jar:')
+      ? jarAssetId.substring('jar:'.length)
+      : jarAssetId;
+  return switch (id) {
+    'zakatv' => (
+      configId: zakatvJarId,
+      asset: zakatvJarAsset,
+      md5: zakatvJarMd5,
+    ),
+    'youtube' => (
+      configId: youtubeJarId,
+      asset: youtubeJarAsset,
+      md5: youtubeJarMd5,
+    ),
+    'one' => (configId: oneJarId, asset: oneJarAsset, md5: oneJarMd5),
+    _ => (configId: id, asset: 'assets/jars/$id.jar', md5: ''),
+  };
+}
+
+/// 站点库行 → 登记条目的纯函数构建（syncSqlSites 的对账 wanted
+/// 来源，单测直接测这里）：条目 id 就用 station.siteId（seed_/
+/// jar: 形态，与旧 ensure* 产出一致，老墓碑/禁用键无缝衔接）；
+/// 只动 extra['sqlManaged'] == true 的行由 syncSqlSites 负责。
+/// 代码本体不进 extra（只存路径指针，见评估报告第 2 节铁律）。
+/// [bundled] 为真（当前装载的是包内打包站点库）时给每行加
+/// `extra['bundled']=true` 标记，影视区分区据此把打包站计入
+/// 内置区；不改 `builtin`（会撞 load() 一次性迁移摘行与第四
+/// 路排除逻辑）。
+List<SourceEntry> buildSqlSiteEntries(
+  List<SiteLibraryStation> stations, {
+  bool bundled = false,
+}) {
+  final entries = <SourceEntry>[];
+  for (final station in stations) {
+    final rawType = station.contentType;
+    final contentType = (rawType == null || rawType.isEmpty)
+        ? 'video'
+        : rawType;
+    final verifyNote = station.verifyNote;
+    switch (station.kind) {
+      case 'pyImport':
+      case 'legadoImport':
+        final kind = station.kind == 'pyImport'
+            ? SourceKind.pyImport
+            : SourceKind.legadoImport;
+        entries.add(
+          SourceEntry(
+            id: station.siteId,
+            name: station.name,
+            kind: kind,
+            address: station.fileName ?? '',
+            detail: verifyNote != null && verifyNote.isNotEmpty
+                ? '站点库 · 未验通：$verifyNote'
+                : '站点库导入站',
+            extra: {
+              'path': station.codeFilePath ?? '',
+              'ext': '',
+              'contentType': contentType,
+              'builtin': false,
+              'sqlManaged': true,
+              if (bundled) 'bundled': true,
+              'sqlCanon': station.canonId,
+              // 站点库自带的成人标记：内置站自动分类（site_category）
+              // 以此为准，不靠旧成人分档表反推（两边口径有差，见
+              // xiuxian_station_list_cats_20261128 报告）。
+              'isAdult': station.isAdult,
+              if (kind == SourceKind.legadoImport) 'hasExplore': true,
+              if (verifyNote != null && verifyNote.isNotEmpty)
+                'verifyNote': verifyNote,
+            },
+          ),
+        );
+      case 'jarImport':
+        final jar = sqlJarSpecForAssetId(station.jarAssetId ?? '');
+        final extPath = station.extFilePath;
+        entries.add(
+          SourceEntry(
+            id: station.siteId,
+            name: station.name,
+            kind: SourceKind.jarImport,
+            address: jar.asset,
+            detail: '站点库 jar · ${station.className ?? ''}',
+            extra: {
+              'configId': jar.configId,
+              'className': station.className ?? '',
+              'jarUrl': 'asset:${jar.asset}',
+              'md5': jar.md5,
+              // 小 ext 直带；大 ext（如 YouTube 配置）只存文件路径，
+              // clientFor 取数时现读（extra['extPath'] 分支）。
+              'ext': extPath != null && extPath.isNotEmpty
+                  ? ''
+                  : (station.ext ?? ''),
+              if (extPath != null && extPath.isNotEmpty) 'extPath': extPath,
+              'contentType': contentType,
+              'builtin': false,
+              'sqlManaged': true,
+              if (bundled) 'bundled': true,
+              'sqlCanon': station.canonId,
+              // 站点库自带的成人标记：内置站自动分类（site_category）
+              // 以此为准，不靠旧成人分档表反推（两边口径有差，见
+              // xiuxian_station_list_cats_20261128 报告）。
+              'isAdult': station.isAdult,
+              if (verifyNote != null && verifyNote.isNotEmpty)
+                'verifyNote': verifyNote,
+            },
+          ),
+        );
+      default:
+        // 原生站（kind 非导入型）不建登记行：它们只有名单，
+        // 取数仍走工厂回落。
+        break;
+    }
+  }
+  return entries;
+}
+
 class SourceRegistry {
   SourceRegistry._();
 
@@ -276,6 +400,16 @@ class SourceRegistry {
 
   /// 插件仓库（登记对账与插件站客户端共用一个实例）。
   final IdjPluginStore idjStore = IdjPluginStore();
+
+  /// 站点库对账的测试接缝：非 null 时 syncSqlSites 用注入值
+  /// 代替 SiteLibraryService 单例（生产恒为 null）。
+  List<SiteLibraryStation>? debugSqlStationsOverride;
+  bool? debugSqlImportedOverride;
+  bool? debugSqlBundledOverride;
+
+  /// 对账撤行护栏的测试接缝：非 null 时 syncSqlSites 用它代替
+  /// SiteLibraryService 的「盘上库还在但本程装载失败」实值。
+  bool? debugSqlLoadFailedOverride;
 
   /// 测试专用重置：清掉已加载状态与全部登记行，让单测能模拟
   /// 全新安装态重新 load。生产代码不调。
@@ -285,12 +419,20 @@ class SourceRegistry {
     _disabledBuiltin = {};
     _deletedBuiltin = {};
     _deletedSeeds = {};
+    _sqlMigrationRemoved = false;
+    debugSqlStationsOverride = null;
+    debugSqlImportedOverride = null;
+    debugSqlBundledOverride = null;
+    debugSqlLoadFailedOverride = null;
   }
 
   static const _customKey = 'juhe_custom_sources';
   static const _disabledKey = 'juhe_disabled_builtin_sites';
   static const _deletedBuiltinKey = 'juhe_deleted_builtin_jar';
   static const _deletedSeedKey = 'juhe_deleted_builtin_seeds';
+  static const _sqlMigrationKey = 'juhe_sql_builtin_migration_v1';
+
+  bool _sqlMigrationRemoved = false;
 
   List<SourceEntry> _custom = const [];
 
@@ -310,6 +452,37 @@ class SourceRegistry {
   bool _loaded = false;
 
   List<SourceEntry> get custom => List.unmodifiable(_custom);
+
+  /// 弹窗组表用的条目表：登记表本体 [custom] 已含站点库行时
+  /// 原样返回；一行 sql 行都没有时（首启静默装库失败/未成，
+  /// 登记表里没有内置站行），并上包内资产直读的打包行兜底
+  /// （仅内存拼表，不进登记表、不落盘）——内置站显示不再押
+  /// 在装库成败上（2026-11-29 考古定案＋用户「内置站零数据
+  /// 库依赖」令）。兜底行与登记行同 id 时以登记行为准。站点
+  /// 真正打开走登记行：装库链之外还有资产直读装载
+  /// （SiteLibraryService 的纯 Dart 直读，2026-11-30 治本）
+  /// 产出带落盘代码文件的真登记行；本兜底只在直读也失败时
+  /// 作显示保底（那种行点开仍可能无客户端，失败原因会上
+  /// 屏，不再无声）。
+  Future<List<SourceEntry>> customWithBundledRosterFallback() async {
+    final base = custom;
+    if (base.any((entry) => entry.extra['sqlManaged'] == true)) {
+      return base;
+    }
+    try {
+      final stations =
+          await SiteLibraryService.instance.bundledRosterStations();
+      if (stations.isEmpty) return base;
+      final existingIds = {for (final entry in base) entry.id};
+      return [
+        ...base,
+        for (final entry in buildSqlSiteEntries(stations, bundled: true))
+          if (!existingIds.contains(entry.id)) entry,
+      ];
+    } catch (_) {
+      return base;
+    }
+  }
 
   Future<void> load() async {
     if (_loaded) return;
@@ -356,27 +529,45 @@ class SourceRegistry {
           };
         }
       }
+      // 一次性迁移清理（站点库新口径）：旧内置行（builtin==true 且
+      // 带 seedId 的种子行、全部 jarImport 内置行）从登记表摘除——
+      // 新口径下它们只能由站点库导入激活（syncSqlSites 建行）。
+      // 用户自导站 builtin 不为 true、不受影响；墓碑集
+      // （_deletedSeeds/_deletedBuiltin）与禁用集保留不动，用户按
+      // id 记的关/删状态继续生效。标记存 prefs 防重复执行。
+      if (preferences.getBool(_sqlMigrationKey) != true) {
+        final before = _custom.length;
+        _custom = [
+          for (final entry in _custom)
+            if (!(entry.extra['builtin'] == true &&
+                (entry.extra['seedId'] != null ||
+                    entry.kind == SourceKind.jarImport)))
+              entry,
+        ];
+        _sqlMigrationRemoved = _custom.length != before;
+        await preferences.setBool(_sqlMigrationKey, true);
+      }
     } catch (_) {}
     _loaded = true;
+    if (_sqlMigrationRemoved) {
+      _sqlMigrationRemoved = false;
+      await _persist();
+    }
+    // 站点库服务先行加载（读名单资产＋库状态，fail-soft）：后面的
+    // syncSqlSites 对账读它的内存状态。
+    try {
+      await SiteLibraryService.instance.load();
+    } catch (_) {}
     _registerCustomSites();
     await _autoClassifyMixedPy();
     await syncIdjPluginSites();
-    // APK 站点插件对账兜底（与 syncIdjPluginSites 同落点）：按落盘
-    // 安装账校准 apkPluginManaged 行；失败不打断 load（装载器内部
-    // 已对账目读取 fail-soft，这里再包一层防其余异常拖住启动）。
-    try {
-      await ApkPluginStations.instance.syncIntoRegistry();
-    } catch (_) {}
-    // 内置站对账（新 manifest 注册）：走尾链专用口直调对账
-    // 本体（不走共飞口，防自等死锁，见 BuiltinStations 注释）。
-    await BuiltinStations.instance.syncBuiltinStationsForRegistryLoad();
+    // 走对账本体不走共飞口：本体开头会 await load()，若这里走
+    // 共飞口、对账在飞时 load 尾链会等一程正在等 load 的对账，
+    // 自等死锁。本体内部的 load() 此时已 _loaded、直接返回。
+    await _syncSqlSitesImpl();
     // 网盘当站：启动加载后按登录状态刷新内存站表（登录/退出后
     // 由登录界面另行调用 refresh）。fail-soft 在 refresh 内部。
     unawaited(CloudDriveStations.refresh());
-    // 投放夹扫描（启动时机，用户 2026-11-30 20:26 定版）：异步
-    // 不挡首屏——只读头对账，高版静默装、新包留待装给插件管理
-    // 面列。fail-soft 在 scanDropFolder 内部。
-    unawaited(ApkPluginStations.instance.scanDropFolder());
   }
 
   /// 存量 mixed py 站的一次性自动分类：读已导入文件跑检测，
@@ -1421,13 +1612,157 @@ class SourceRegistry {
     }
   }
 
-  /// 内置站对账落位口（BuiltinStations.syncBuiltinStations 专用）：
-  /// 调用方已算好新登记表（只替换 builtinManaged 行、其余行原样），
-  /// 这里整表落位＋重新注册＋落盘。
-  Future<void> applyBuiltinSync(List<SourceEntry> next) async {
-    _custom = next;
-    _registerCustomSites();
-    await _persist();
+  Future<void>? _syncSqlFlight;
+
+  /// 站点库对账（公开口）：并发调用共飞——冷启链、登记表
+  /// load() 尾链、切站弹窗、导入任务四路都可能同时调到，只跑
+  /// 一程，其余等同一程的结果（2026-11-29 复查：真机上多程
+  /// 交错时，其中一程若在装载中途读到 imported=false，会把
+  /// 已建好的 SQL 行按「未导入」全撤并落盘，桌面窗口窄测不出、
+  /// 真机重装耗时秒级窗口宽）。load() 尾链调本体
+  /// [_syncSqlSitesImpl]，不走此口（防自等死锁，见 load 内注）。
+  Future<void> syncSqlSites() {
+    final inFlight = _syncSqlFlight;
+    if (inFlight != null) return inFlight;
+    final flight = _syncSqlSitesImpl().whenComplete(() {
+      _syncSqlFlight = null;
+    });
+    _syncSqlFlight = flight;
+    return flight;
+  }
+
+  /// 站点库对账本体：仿 syncIdjPluginSites 的 wanted-map 模式，
+  /// 只动 extra['sqlManaged'] == true 的行，用户自导站/插件站
+  /// 不碰。已导入 → 按站点库 stations 建行
+  /// （buildSqlSiteEntries）；未导入 → wanted 为空、SQL 行全撤
+  /// （删库回名单态靠这条）——**例外（撤行护栏）**：未导入是
+  /// 「盘上库还在、本程装载失败」且存量行非空时保留存量行、
+  /// 不落盘清除（见本体注释）。整体 fail-soft：站点库服务读
+  /// 失败不动现有行。load 末尾调一次；导入/删除站点库后由数
+  /// 据库管理页再调。已存在行的 enabled（用户开关）按 id 保
+  /// 留，不因对账复活。
+  Future<void> _syncSqlSitesImpl() async {
+    try {
+      await load();
+      final List<SiteLibraryStation> stations;
+      final bool imported;
+      final bool bundled;
+      final bool loadFailed;
+      if (debugSqlStationsOverride != null ||
+          debugSqlImportedOverride != null ||
+          debugSqlBundledOverride != null ||
+          debugSqlLoadFailedOverride != null) {
+        stations = debugSqlStationsOverride ?? const [];
+        imported = debugSqlImportedOverride ?? false;
+        bundled = debugSqlBundledOverride ?? false;
+        loadFailed = debugSqlLoadFailedOverride ?? false;
+      } else {
+        await SiteLibraryService.instance.load();
+        imported = SiteLibraryService.instance.imported;
+        bundled = SiteLibraryService.instance.isBundledLoad;
+        stations = SiteLibraryService.instance.stations;
+        loadFailed =
+            !imported &&
+            SiteLibraryService.instance.loadFailedWithLibraryOnDisk;
+      }
+      final wanted = <String, SourceEntry>{};
+      if (imported) {
+        final oldById = {for (final entry in _custom) entry.id: entry};
+        for (final entry in buildSqlSiteEntries(stations, bundled: bundled)) {
+          final old = oldById[entry.id];
+          var merged = entry;
+          // 分类提取后来补进 extra 的真实分类不因对账丢失。
+          final extracted = old?.extra['extractedCategories'];
+          if (extracted != null) {
+            merged = SourceEntry(
+              id: entry.id,
+              name: entry.name,
+              kind: entry.kind,
+              address: entry.address,
+              detail: entry.detail,
+              enabled: entry.enabled,
+              extra: {...entry.extra, 'extractedCategories': extracted},
+            );
+          }
+          wanted[entry.id] =
+              old != null && !old.enabled
+                  ? merged.copyWith(enabled: false)
+                  : merged;
+        }
+      }
+      final oldSql = <String, SourceEntry>{
+        for (final entry in _custom)
+          if (entry.extra['sqlManaged'] == true) entry.id: entry,
+      };
+      if (!imported && loadFailed && oldSql.isNotEmpty) {
+        // 撤行护栏（2026-11-29 考古定案）：盘上库还在、只是本
+        // 程装载失败——保留存量行原样（内存与落盘都不动），
+        // 不许把一程失败放大成永久全空。库被删/从未导入（文
+        // 件不在）时 loadFailed 为假，照旧撤行回名单态。
+        return;
+      }
+      var changed = oldSql.length != wanted.length;
+      if (!changed) {
+        for (final item in wanted.entries) {
+          final old = oldSql[item.key];
+          if (old == null ||
+              old.name != item.value.name ||
+              old.kind != item.value.kind ||
+              old.address != item.value.address ||
+              old.enabled != item.value.enabled ||
+              !_sqlExtraEquals(old.extra, item.value.extra)) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (!changed) return;
+      _custom = [
+        for (final entry in _custom)
+          if (entry.extra['sqlManaged'] != true) entry,
+        ...wanted.values,
+      ];
+      _registerCustomSites();
+      await _persist();
+    } catch (e) {
+      // 对账失败不打断启动与选站；下次导入/删库/启动会再触发。
+      // 2026-11-29 复查补：失败必须可见——落盘一条中文记录，
+      // 站源管理页顶部失败卡会展示，不再全吞无痕（三区全 0
+      // 时至少能看到为什么）。
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点登记同步失败：${importFailureZh(e)}',
+      );
+    }
+  }
+
+  /// SQL 行对账的 extra 比较：只比 syncSqlSites 自己写的那批键，
+  /// 分类提取后来补的 extractedCategories 不算变化（否则每次对账
+  /// 都会把提取出的分类冲掉再重写）。
+  static bool _sqlExtraEquals(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
+  ) {
+    const keys = [
+      'path',
+      'ext',
+      'extPath',
+      'contentType',
+      'builtin',
+      'sqlManaged',
+      'bundled',
+      'sqlCanon',
+      'hasExplore',
+      'verifyNote',
+      'configId',
+      'className',
+      'jarUrl',
+      'md5',
+    ];
+    for (final key in keys) {
+      if (a[key] != b[key]) return false;
+    }
+    return true;
   }
 
   Future<void> removeCustom(String id) async {
@@ -1575,7 +1910,23 @@ class SourceRegistry {
       );
     }
     await load();
-    final custom = customById(siteId);
+    var custom = customById(siteId);
+    if (custom == null && !SiteLibraryService.instance.imported) {
+      // 冷启竞态兜底（2026-11-30 站点打不开）：包内站点库要解析
+      // 45MB 转储再落 588 份代码，真机首启要几十秒。这期间登记
+      // 行还没建好，点站会直接得到「该站源当前不可用」——用户看
+      // 到的就是站打不开。这里先等装载那一程（多路共飞，不会重
+      // 复跑），装完再对一次账并重查；超时按原样收尾，不无限挂。
+      try {
+        await SiteLibraryService.instance
+            .ensureLoadedForRead()
+            .timeout(const Duration(seconds: 120));
+      } catch (_) {}
+      if (SiteLibraryService.instance.imported) {
+        await syncSqlSites();
+        custom = customById(siteId);
+      }
+    }
     if (custom != null) {
       if (!custom.enabled) return null;
       if (custom.kind == SourceKind.customMaccms) {
@@ -1674,91 +2025,9 @@ class SourceRegistry {
     return null;
   }
 
-  /// 站点客户端取不到时的具体中文原因（2026-11-30 真机三报
-  /// 修复批）：与 [_clientForRaw] 的拒绝分支逐项对位——打开
-  /// 失败时失败卡直接显示本原因，不再只有「该站源当前不可
-  /// 用」一句兜底话；调用方同时把原因落盘（SiteOpenDebugLog），
-  /// 用户截图或回传日志即可定点。本方法只做诊断回走，不构造
-  /// 客户端、不改变任何打开行为。
-  Future<String> clientUnavailableReasonZh(String siteId) async {
-    if (siteId.startsWith('cloud:')) {
-      return '网盘站入口异常：网盘内容客户端没有建起来，请先确认对应网盘已登录';
-    }
-    if (siteId.startsWith('localdb:')) {
-      return '本地库站入口异常：本地库内容客户端没有建起来';
-    }
-    await load();
-    final custom = customById(siteId);
-    if (custom == null) {
-      // 没有登记行：要么内置站还没装载完成（行还没建出来），
-      // 要么这个站根本不在当前登记表里。把装载侧的失败状态
-      // 一并带上，有就是它（站点库体系已删，原站点库失败提
-      // 示改由 manifest 装载状态接替——集成对账修）。
-      if (BuiltinStations.instance.loadFailed) {
-        return '内置站装载失败：包内站点清单没能读出，请重启应用再试（日志见 MYTV/db/site_open_debug.log）';
-      }
-      if (!isBuiltinEnabled(siteId)) {
-        return '这个站点已被停用或不在当前站点库里（登记表里没有这一站）';
-      }
-      return '站点没有登记：当前站点库里找不到这一站（可能站点库尚未装载完成，稍后重试）';
-    }
-    final name = custom.name;
-    if (!custom.enabled) {
-      return '站点「$name」处于停用状态：请在站源管理里把它启用';
-    }
-    switch (custom.kind) {
-      case SourceKind.pyImport:
-        final path = custom.extra['path'] as String? ?? '';
-        if (path.isEmpty) {
-          return '站点「$name」的代码文件没有落盘：站点库装载时这一站的代码没能写进应用目录（多为容器存储权限或空间问题），请看日志 MYTV/db/site_open_debug.log';
-        }
-        if (!await File(path).exists()) {
-          return '站点「$name」的代码文件不存在：$path（可能被清理或装载未完成）';
-        }
-        return '站点「$name」的代码客户端没有建起来（代码文件在，但初始化失败）';
-      case SourceKind.jsImport:
-      case SourceKind.legadoImport:
-      case SourceKind.xbpqImport:
-        final path = custom.extra['path'] as String? ?? '';
-        if (path.isEmpty) {
-          return '站点「$name」的规则文件没有落盘：站点库装载时这一站的规则没能写进应用目录';
-        }
-        if (!await File(path).exists()) {
-          return '站点「$name」的规则文件不存在：$path（可能被清理或装载未完成）';
-        }
-        return '站点「$name」的规则文件解析失败：文件在，但内容读不懂';
-      case SourceKind.jarImport:
-        final className = custom.extra['className'] as String? ?? '';
-        final jarUrl = custom.extra['jarUrl'] as String? ?? '';
-        final configId = custom.extra['configId'] as String? ?? '';
-        final missing = [
-          if (className.isEmpty) '蜘蛛类名',
-          if (jarUrl.isEmpty) 'jar 地址',
-          if (configId.isEmpty) '配置编号',
-        ];
-        if (missing.isNotEmpty) {
-          return '站点「$name」的 jar 配置不完整：缺${missing.join('、')}';
-        }
-        return '站点「$name」的 jar 客户端没有建起来（配置齐全，但桥接初始化失败）';
-      case SourceKind.idjPlugin:
-        final pluginId = custom.extra['pluginId'] as String? ?? '';
-        if (pluginId.isEmpty) {
-          return '站点「$name」的插件编号缺失，插件客户端没有建起来';
-        }
-        return '站点「$name」的插件客户端没有建起来（插件可能已被卸载）';
-      case SourceKind.customMaccms:
-        return '站点「$name」的采集客户端没有建起来（接口地址：${custom.address}）';
-      case SourceKind.builtinDrama:
-      case SourceKind.remoteJson:
-      case SourceKind.htmlImport:
-      case SourceKind.cloudDrive:
-        return '站点「$name」已登记，但没有可用的内容客户端（站实现缺失或已被移除）';
-    }
-  }
-
   Future<String?> checkSite(String siteId) async {
     final client = await clientFor(siteId);
-    if (client == null) return clientUnavailableReasonZh(siteId);
+    if (client == null) return '该站源当前不可用';
     try {
       final categories = await client.categories().timeout(
         const Duration(seconds: 20),

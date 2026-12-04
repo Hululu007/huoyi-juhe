@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/api_client.dart';
 import 'moyi_detail_theme.dart';
+import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 /// 影视区剧照全览页：网格看全部剧照，点一张进全屏看图。
 ///
@@ -80,9 +81,11 @@ class FilmStillsGalleryPage extends StatelessWidget {
   void _openStill(BuildContext context, String url) {
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(16),
+      builder: (dialogContext) => XpDialogShell(
+        title: '查看图片',
+        maxWidth: 620,
+        maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+        contentColor: Colors.black,
         child: Stack(
           children: [
             InteractiveViewer(

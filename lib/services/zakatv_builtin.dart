@@ -1,6 +1,6 @@
-// ZakaTV jar 常量：
-// jar 站登记自 2026-11-30 起由新内置站 manifest 注册
-// （BuiltinStations 按 manifest 行建登记行）；本文件只留
+// ZakaTV jar 常量（站点库批 2026-11-27 瘦身后）：
+// 站点登记表已移出包、进「凡人修仙站点.sql」站点库，导入激活后由
+// SourceRegistry.syncSqlSites 按库内登记行注册 jar 站；本文件只留
 // 三个 jar 本体（仍绑定在包里当公共引擎）的 id / asset / 指纹常量
 // 与被排除站清单（历史账，恢复须用户另行下令）。
 //
@@ -9,7 +9,7 @@
 // 不注册；火蚁TV +40/+41 已因此丢过 244 站）。
 
 const String zakatvJarAsset = 'assets/jars/zakatv.jar';
-const String zakatvJarMd5 = 'fd800a963fde845dd0a5fe797d7d7516';
+const String zakatvJarMd5 = '7da768524fb909880271eeb5e60dbbb4';
 const String zakatvJarId = 'zakatv';
 const String youtubeJarAsset = 'assets/jars/youtube.jar';
 const String youtubeJarMd5 = 'd294ce251d3b2aa8528efff12cc4bf19';

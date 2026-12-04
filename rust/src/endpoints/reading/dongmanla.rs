@@ -309,6 +309,76 @@ fn parse_images(page: &str) -> Vec<String> {
     imgs
 }
 
+/// 站方 2026-11 改版：阅读器改成**一页一张图**（`第 1 / 19 页`，
+/// 翻页走 `/manhua/chapter/{mid}/{cid}/{n}.html`）。老的 data-src
+/// 整章列表已经不存在，只剩每页的 JSON-LD ImageObject.contentUrl。
+fn total_pages(page: &str) -> i64 {
+    must_re(r"第\s*(\d+)\s*/\s*(\d+)\s*页")
+        .captures(page)
+        .and_then(|caps| caps[2].parse::<i64>().ok())
+        .unwrap_or(1)
+}
+
+/// 单页的那张图：优先 JSON-LD ImageObject.contentUrl（正文图），
+/// 拿不到再退到 preload 的那张 <img>。
+fn page_image(page: &str) -> Option<String> {
+    if let Some(caps) = must_re(
+        r#""@type"\s*:\s*"ImageObject"\s*,\s*"contentUrl"\s*:\s*"([^"]+)""#,
+    )
+    .captures(page)
+    {
+        return Some(caps[1].to_string());
+    }
+    must_re(r#"<img[^>]*src="(https://img\.dongman\.la/[^"]+)"[^>]*alt="preload""#)
+        .captures(page)
+        .map(|caps| caps[1].to_string())
+}
+
+/// 按页抓图：先拿首页判总页数，再并发（每批 8 页）把每页那张图收齐。
+async fn chapter_images(mid: &str, cid: &str) -> Vec<String> {
+    const MAX_PAGES: i64 = 120;
+    let first = fetch(&format!("/manhua/chapter/{mid}/{cid}/")).await;
+    if first.is_empty() {
+        return Vec::new();
+    }
+    let total = total_pages(&first);
+    if total <= 1 {
+        // 单页形态：老解析优先；新形态取这一页的正文图。
+        let mut old = parse_images(&first);
+        if old.is_empty() {
+            if let Some(img) = page_image(&first) {
+                old.push(img);
+            }
+        }
+        return old;
+    }
+    let mut imgs: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(img) = page_image(&first) {
+        if seen.insert(img.clone()) {
+            imgs.push(img);
+        }
+    }
+    let pages: Vec<i64> = (2..=total.min(MAX_PAGES)).collect();
+    for chunk in pages.chunks(8) {
+        let batch: Vec<_> = chunk
+            .iter()
+            .map(|p| {
+                let path = format!("/manhua/chapter/{mid}/{cid}/{p}.html");
+                async move { fetch(&path).await }
+            })
+            .collect();
+        for page in futures::future::join_all(batch).await {
+            if let Some(img) = page_image(&page) {
+                if seen.insert(img.clone()) {
+                    imgs.push(img);
+                }
+            }
+        }
+    }
+    imgs
+}
+
 fn category_list() -> Vec<Value> {
     let mut list: Vec<Value> = CATEGORIES
         .iter()
@@ -402,8 +472,7 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
     {
         return Err(ApiError::Internal("dongmanla分集编号无效".into()));
     }
-    let page = fetch(&format!("/manhua/chapter/{mid}/{cid}/")).await;
-    let imgs = parse_images(&page);
+    let imgs = chapter_images(&mid, &cid).await;
     if imgs.is_empty() {
         return Err(ApiError::Internal("dongmanla未返回图片".into()));
     }
@@ -547,6 +616,19 @@ mod tests {
                 "https://img.dongman.la/a/2.jpg".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn reader_pagination_reads_total_and_page_image() {
+        let page = r#"<p class="text-gray-400">第 3 / 19 页</p>
+            <script type="application/ld+json">{"@type":"ImageObject","contentUrl":"https://img.dongman.la/b/1/1/0003.jpg?v=1"}</script>"#;
+        assert_eq!(total_pages(page), 19);
+        assert_eq!(
+            page_image(page).as_deref(),
+            Some("https://img.dongman.la/b/1/1/0003.jpg?v=1")
+        );
+        // 单页/老结构：没有「第 x / y 页」时按 1 页处理，不炸。
+        assert_eq!(total_pages("<html></html>"), 1);
     }
 
     #[test]

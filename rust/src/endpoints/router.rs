@@ -533,12 +533,6 @@ fn match_recommend(parts: &[&str], q: &Params) -> Option<RouteMatch> {
             params: q.clone(),
         });
     }
-    if parts[0] == "ugc-stories" {
-        return Some(RouteMatch {
-            api: "ugc_stories",
-            params: q.clone(),
-        });
-    }
     // 番茄短剧新链路：plan 种子（fanqie-plan）与 plan→cell/change 合并
     // 路由（fanqie-feed），见 endpoints/home.rs。
     if parts[0] == "fanqie-plan" {

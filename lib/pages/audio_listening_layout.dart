@@ -39,12 +39,6 @@ extension _AudioListeningLayout on _AudioPageState {
             AudioTopBar(
               onCollapse: () => Navigator.maybePop(context),
               onMore: _showMore,
-              // 听书换源（2026-12-03 漫画批同病延伸）：详情页传入回调时
-              // 顶栏出现换源钮，点后回调当前节目下标、走详情页同一换源面；
-              // 不传时不显示，与 ListenModePage 同款。
-              onSwitchSource: widget.onSwitchSource == null
-                  ? null
-                  : () => widget.onSwitchSource!(c._index),
               center: modeSwitch
                   ? AudioModeSwitch(
                       realSelected: realAudio,

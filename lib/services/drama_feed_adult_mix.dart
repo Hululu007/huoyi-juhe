@@ -4,7 +4,7 @@ import 'dart:math';
 import '../models/media_item.dart';
 import '../pages/video_page.dart';
 import 'api_client.dart';
-import 'adult_site_ids.dart';
+import 'cultivation.dart';
 import 'drama_playback.dart';
 import 'drama_site_content.dart';
 import 'drama_site_play.dart';
@@ -82,17 +82,17 @@ class AdultMixEntry {
   final String keyHex;
 }
 
-/// 混入池：只留成人视频站（2026-11-30 取消门禁后不再有
-/// 「已解锁」概念，全量成人站都可入池）。
+/// 混入池：只留已解锁的成人视频站。
 ///
-/// [sites] 是 `visibleFilmZoneSites()` 的结果；这里只做成人/视频
-/// 筛选——在成人站登记名单里的才是成人站，不在名单里的视频站
-/// 不进混入池。
+/// [sites] 是 `visibleFilmZoneSites(xp)` 的结果（门禁已在该函数里按修为
+/// 读过）；这里只做成人/视频筛选——在分档表里（`adultTierForSiteId` 非空）
+/// 的才是成人站，不在表里的视频站不进混入池。
 List<({String id, String name})> adultMixPool(
   List<({String id, String name, String kind})> sites,
 ) => [
   for (final site in sites)
-    if (site.kind == 'video' && isAdultRegistrySite(site.id))
+    if (site.kind == 'video' &&
+        adultTierForSiteId(site.id, adultVideoSiteOrder) != null)
       (id: site.id, name: site.name),
 ];
 
@@ -119,7 +119,7 @@ List<MediaItem> interleaveAdultMix(
   return out;
 }
 
-/// 取一轮混入：从成人站里随机挑站，各取首分类第 1 页的视频验活，
+/// 取一轮混入：从已解锁成人站里随机挑站，各取首分类第 1 页的视频验活，
 /// 每站最多留 [adultMixItemsPerSite] 条已验活的。
 ///
 /// 首波 [adultMixSiteCount] 站不够 [adultMixMaxEntries] 条时，再按随机
@@ -131,6 +131,7 @@ List<MediaItem> interleaveAdultMix(
 /// 客户端）；`random` 为空时用默认随机源；`mapSource` 为空时走与详情页
 /// / 播放页同一套本地代理映射（测试传直通函数，避免起本地代理服务）。
 Future<List<AdultMixEntry>> fetchAdultMix({
+  required int xp,
   List<({String id, String name, String kind})>? sites,
   Future<DramaSiteContentClient?> Function(String siteId)? clientForSite,
   Random? random,
@@ -141,7 +142,7 @@ Future<List<AdultMixEntry>> fetchAdultMix({
   mapSource,
 }) async {
   try {
-    final pool = adultMixPool(sites ?? visibleFilmZoneSites());
+    final pool = adultMixPool(sites ?? visibleFilmZoneSites(xp));
     if (pool.isEmpty) return const [];
     final shuffled = pool.toList()..shuffle(random ?? Random());
     final map = mapSource ?? mapSitePlaySource;

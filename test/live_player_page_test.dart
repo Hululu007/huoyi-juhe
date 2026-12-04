@@ -51,13 +51,13 @@ Future<void> _openSheet(WidgetTester tester) async {
 
 
 /// 站点库批（2026-11-27）适配（组装 20261127+3 补）：直播 26 源
-/// （3 平台＋23 清单）已改由manifest 供数（LiveSources.manifestSources），
+/// （3 平台＋23 清单）已改由站点库供数（LiveSources.sqlSources），
 /// 未导入时 builtin 只剩原生 2 源。本文件验的是「导入后」的完整
 /// 源表行为，故在 setUp 注入与生产站点库等值的 26 源夹具（id/名/
 /// 协议与生成器 ACCOUNT 对账一致，与 live_port_verify_test 同款），
 /// tearDown 清空。断言一字未动。
 void injectSqlLiveFixture() {
-  LiveSources.manifestSources = <LiveSource>[
+  LiveSources.sqlSources = <LiveSource>[
     const LiveSource(
       id: 'xiuguo',
       name: '秀果',
@@ -122,7 +122,7 @@ void main() {
   setUp(injectSqlLiveFixture);
 
   tearDown(() {
-    LiveSources.manifestSources = <LiveSource>[];
+    LiveSources.sqlSources = <LiveSource>[];
   });
   test('内置直播源：内置片库、秀果、欲火聚合、百年直播、成人点播（至尊 m3u）与 22 个合入 m3u 源与哔哩哔哩', () {
     expect(

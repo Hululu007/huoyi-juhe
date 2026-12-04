@@ -179,6 +179,7 @@ class ActressDbSourceStatus {
     required this.imported,
     this.activation,
     this.fallbackActive = false,
+    this.externalNeedsPermission = false,
   });
 
   /// 用户存的选择（存量兼容字段，不再决定生效，见类注释）。
@@ -204,6 +205,14 @@ class ActressDbSourceStatus {
   final ActressDbSlotInfo external;
   final ActressDbSlotInfo imported;
 
+  /// 外置 MYTV/db 本轮解析是否明确卡在「缺所有文件访问权限」。
+  ///
+  /// 原先来源层只把绑定结果降成一个路径字符串，绑定里的
+  /// needsPermission 在这里被丢掉，管理页只能显示未绑定/不存在，
+  /// 没法主动提醒。现在随状态一并带出，界面据此走统一弹窗；
+  /// 它只表示本轮绑定结论，不代替弹窗展示前的实时授权复查。
+  final bool externalNeedsPermission;
+
   /// 当前激活记录（未激活为 null；含存量过渡的 legacy 记录）。
   final ActressDbActivation? activation;
 
@@ -227,6 +236,9 @@ typedef ActressExternalPathResolver = Future<String> Function();
 /// 导入槽路径解析（默认与 iOS 落点共用 [ActressMytvBind.iosDbPath]）。
 typedef ActressImportedPathResolver = Future<String> Function();
 
+/// 外置绑定是否明确缺所有文件访问权限（测试可注入）。
+typedef ActressExternalNeedsPermissionResolver = Future<bool> Function();
+
 /// 作品数统计（默认只读开库数行，数不出来回 null；测试可注入）。
 typedef ActressDbWorksCounter = Future<int?> Function(String dbPath);
 
@@ -238,18 +250,21 @@ class ActressDbSource {
     ActressDbWorksCounter? worksCounter,
     Future<SharedPreferences> Function()? preferences,
     bool Function()? isIOS,
+    ActressExternalNeedsPermissionResolver? externalNeedsPermission,
   }) : _externalPath = externalPath ?? _defaultExternalPath,
        _importedPath = importedPath ?? _defaultImportedPath,
        _worksCounter = worksCounter ?? _defaultWorksCounter,
        _preferences = preferences ?? SharedPreferences.getInstance,
-       _isIOS = isIOS ?? (() => Platform.isIOS);
+       _isIOS = isIOS ?? (() => Platform.isIOS),
+       _externalNeedsPermission = externalNeedsPermission;
 
   ActressDbSource._()
     : _externalPath = _defaultExternalPath,
       _importedPath = _defaultImportedPath,
       _worksCounter = _defaultWorksCounter,
       _preferences = SharedPreferences.getInstance,
-      _isIOS = (() => Platform.isIOS);
+      _isIOS = (() => Platform.isIOS),
+      _externalNeedsPermission = _defaultExternalNeedsPermission;
 
   static final ActressDbSource instance = ActressDbSource._();
 
@@ -258,6 +273,7 @@ class ActressDbSource {
   final ActressDbWorksCounter _worksCounter;
   final Future<SharedPreferences> Function() _preferences;
   final bool Function() _isIOS;
+  final ActressExternalNeedsPermissionResolver? _externalNeedsPermission;
 
   /// 变更代次：切换选择、导入落库、删除导入库后 +1（见类注释）。
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -276,6 +292,9 @@ class ActressDbSource {
 
   static Future<String> _defaultImportedPath() =>
       ActressMytvBind.instance.iosDbPath();
+
+  static Future<bool> _defaultExternalNeedsPermission() async =>
+      ActressMytvBind.instance.current?.needsPermission ?? false;
 
   /// 导入库固定落点（导入服务写它、管理页删它，都走这一处）。
   Future<String> importedDbPath() => _importedPath();
@@ -390,6 +409,13 @@ class ActressDbSource {
       ActressDbSlot.external,
       await _externalPath(),
     );
+    var externalNeedsPermission = false;
+    try {
+      externalNeedsPermission =
+          await _externalNeedsPermission?.call() ?? false;
+    } catch (_) {
+      externalNeedsPermission = false;
+    }
     // 换库窗口恢复（2026-11-29 批）：导入换库是「旧库改名
     // .bak → 新库改名就位」两步，进程恰好在两步之间被杀时
     // imported 缺失但 .bak 完好——先把 .bak 改名恢复再解析
@@ -446,6 +472,7 @@ class ActressDbSource {
       imported: importedInfo,
       activation: activated ? activation : null,
       fallbackActive: false,
+      externalNeedsPermission: externalNeedsPermission,
     );
   }
 

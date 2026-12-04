@@ -56,9 +56,6 @@ class PanLocalAdapter extends PanScrapeAdapter {
         cover: entry.vodPic,
         poster: entry.vodPic,
         overview: entry.vodContent,
-        // 库内分类名原样带回（源站分类，2026-12-02 分类
-        // 口径批；此前 typeName 在行里有、适配器没映射）。
-        genres: panCleanSiteGenres([entry.typeName]),
         actresses: actresses,
         actressAvatars: {
           if (actresses.length == 1 && entry.vodActressPic.isNotEmpty)
@@ -157,10 +154,6 @@ class PanJavdbAdapter extends PanScrapeAdapter {
           ? javdbNoWatermarkUrl(poster)
           : '',
       stills: extra.stills.isNotEmpty ? extra.stills : movie.previewImages,
-      // JavDB 详情的类别→标签名原样带回（源站分类，
-      // 2026-12-02 分类口径批；接口层 tags 早已解析、
-      // 此前丢在适配器门口）。
-      genres: panCleanSiteGenres(extra.tags),
       actresses: actresses,
       actressAvatars: {
         for (final a in extra.actors)
@@ -216,22 +209,9 @@ class PanDmmAdapter extends PanScrapeAdapter {
       }
     } catch (_) {}
     if (cover.isEmpty && poster.isEmpty) return null;
-    // 源站分类（2026-12-02 分类口径批）：详情页「ジャンル」
-    // 栏尽力取一趟——详情页需日本 IP 环境、未必可达，取不
-    // 到即空走本地补缺，绝不因分类丢掉已命中的图面结果。
-    var genres = const <String>[];
-    try {
-      final html = await ctx.deps.get(
-        'https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=$cid/',
-      );
-      genres = panGenreRowAnchors(html, ['ジャンル：', 'ジャンル:']);
-    } catch (_) {
-      // 详情页不可达：分类留空，不影响图面命中。
-    }
     return PanScrapedMeta(
       cover: cover,
       poster: poster,
-      genres: genres,
       code: identity.code ?? '',
       sourceSite: 'dmm',
     );
@@ -275,25 +255,11 @@ class PanR18DevAdapter extends PanScrapeAdapter {
         final image = panJsonStr(actor['image_url']);
         if (image.isNotEmpty) avatars[name] = image;
       }
-      // 源站分类：genres / categories 两键防御式取（条目
-      // 可为字符串或 {name} 对象），原样带回（2026-12-02
-      // 分类口径批；此前整组没取）。
-      final genreNames = <String>[];
-      for (final key in ['genres', 'categories']) {
-        for (final raw in panJsonList(data[key])) {
-          final name = raw is Map
-              ? panJsonStr(raw['name'])
-              : panJsonStr(raw);
-          if (name.isNotEmpty) genreNames.add(name);
-        }
-        if (genreNames.isNotEmpty) break;
-      }
       return PanScrapedMeta(
         title: panJsonStr(data['title']),
         cover: panJsonStr(images?['jacket_image_url']),
         poster: panJsonStr(images?['poster_url']),
         overview: panJsonStr(data['comment']),
-        genres: panCleanSiteGenres(genreNames),
         actresses: actresses,
         actressAvatars: avatars,
         releaseDate: panJsonStr(data['release_date']),
@@ -335,9 +301,6 @@ class PanJavbusAdapter extends PanScrapeAdapter {
         cover: cover,
         poster: cover,
         stills: stills,
-        // 详情页「類別」栏原样带回（源站分类，2026-12-02
-        // 分类口径批；此前整栏没提取）。
-        genres: panGenreRowAnchors(html, ['類別:', '類別：', '类别:', '类别：']),
         actresses: actresses,
         releaseDate: panHtmlAttr(html, r'發行日期:</span>\s*([\d-]+)'),
         series: panHtmlAttr(html, r'系列:</span>\s*<a[^>]*>([^<]+)</a>'),
@@ -374,24 +337,10 @@ class PanJavlibraryAdapter extends PanScrapeAdapter {
         r'id="video_title"[^>]*>\s*<h3[^>]*>([^<]+)</h3>',
       );
       if (cover.isEmpty && title.isEmpty) return null;
-      // 详情页 video_genres 区（类别）锚点原样带回（源站
-      // 分类，2026-12-02 分类口径批）。
-      var genres = const <String>[];
-      final genreAt = html.indexOf('video_genres');
-      if (genreAt >= 0) {
-        final tail = html.substring(
-          genreAt,
-          genreAt + 1200 > html.length ? html.length : genreAt + 1200,
-        );
-        genres = panCleanSiteGenres(
-          panHtmlAll(tail, r'<a[^>]*>([^<]+)</a>'),
-        );
-      }
       return PanScrapedMeta(
         title: title.replaceFirst(RegExp(r'^\S+\s+'), ''),
         cover: cover.startsWith('//') ? 'https:$cover' : cover,
         poster: cover.startsWith('//') ? 'https:$cover' : cover,
-        genres: genres,
         actresses: panHtmlAll(
           html,
           r'class="star"[^>]*>\s*<a[^>]*>([^<]+)</a>',
@@ -439,9 +388,6 @@ class PanAvsoxAdapter extends PanScrapeAdapter {
         title: title,
         cover: cover,
         poster: cover,
-        // 详情页类别栏原样带回（源站分类，2026-12-02 分类
-        // 口径批；取不到即空、不猜）。
-        genres: panGenreRowAnchors(html, ['类别:', '类别：', '類別:', '類別：']),
         actresses: panHtmlAll(html, r'/cn/star/[a-z0-9]+"[^>]*>([^<]+)</a>'),
         code: code,
         sourceSite: 'avsox',
@@ -515,16 +461,10 @@ class PanTmdbAdapter extends PanScrapeAdapter {
         cover: meta.backdropUrl(config),
         poster: meta.posterUrl(config),
         overview: meta.overview,
-        // TMDB 源站分类原样带回（2026-12-02 分类口径批；
-        // 模型层补 genres 后在此映射）。
-        genres: panCleanSiteGenres(meta.genres),
         actresses: [for (final c in meta.cast) c.name],
         rating: meta.voteAverage?.toString() ?? '',
         releaseDate: meta.year,
         tmdbId: meta.tmdbId,
-        // 站点直给的媒体类型带出去：分类判定的「站点
-        // 识别」证据（2026-12-01 刮削重做批）。
-        mediaType: meta.mediaType,
         sourceSite: 'tmdb',
       );
     } catch (_) {
@@ -535,11 +475,6 @@ class PanTmdbAdapter extends PanScrapeAdapter {
 
 /// 豆瓣适配器：subject_suggest 公开 JSON 接口（本机实拉
 /// 200）。按片名搜、年份对上优先。
-///
-/// 认领门槛（2026-12-01 刮削重做批）：建议条目标题必须
-/// 与搜索标题对得上（归一后互相包含）才认——旧口径无
-/// 条件拿首条建议，曾把容器夹名（「高清有码」之类）配
-/// 上毫不相干的作品与年份，是伪作品记录的编造路径。
 class PanDoubanAdapter extends PanScrapeAdapter {
   @override
   PanScrapeSiteSpec get spec => panScrapeSiteSpecs['douban']!;
@@ -554,16 +489,10 @@ class PanDoubanAdapter extends PanScrapeAdapter {
         '${Uri.encodeComponent(parsed.searchTitle)}',
       );
       final list = panJsonList(panDecodeJson(body));
-      final wanted = _normalizeTitle(parsed.searchTitle);
       Map<String, dynamic>? best;
       for (final raw in list) {
         final item = panJsonMap(raw);
         if (item == null) continue;
-        final candidate = _normalizeTitle(panJsonStr(item['title']));
-        if (candidate.isEmpty || wanted.isEmpty) continue;
-        if (!candidate.contains(wanted) && !wanted.contains(candidate)) {
-          continue;
-        }
         best ??= item;
         if (parsed.year != null && panJsonStr(item['year']) == parsed.year) {
           best = item;
@@ -582,11 +511,6 @@ class PanDoubanAdapter extends PanScrapeAdapter {
       return null;
     }
   }
-
-  /// 标题归一（认领比对用）：小写、只留字母数字与汉字。
-  static String _normalizeTitle(String title) => title
-      .toLowerCase()
-      .replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
 }
 
 /// Bangumi 适配器：api.bgm.tv 搜索接口（type=2 动画/

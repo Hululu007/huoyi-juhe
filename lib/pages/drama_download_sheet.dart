@@ -13,6 +13,7 @@ import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'cached_dramas_page.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 选集下载弹窗（官方 `lm3.q0`/ShortSeriesDownloadDialog 形态）：30 集一组
 /// 的区间 tab + 集数网格复选 + 全选 + 下载按钮；已缓存集置灰打勾，任务
@@ -198,7 +199,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
     if (connectivity.metered && mounted) {
       final proceed = await showDialog<bool>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => XpAlertDialog(
           backgroundColor: moyiSheetFill,
           title: const Text('流量提醒', style: TextStyle(color: Colors.white)),
           content: const Text(

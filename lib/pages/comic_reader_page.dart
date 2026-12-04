@@ -4,6 +4,7 @@ import '../widgets/desktop_chapter_sidebar.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/chapter_media.dart';
@@ -62,9 +63,10 @@ class ComicReaderPage extends StatefulWidget {
   /// 保留作者/徽标；其他入口省略，按 [bookId]/[title]/[cover] 兜底成漫画条目。
   final MediaItem? shelfItem;
 
-  /// 引擎漫画换源：顶栏出现换源按钮，点后回调当前章节下标（与站源链
-  /// PicsViewerPage 的 onSwitchSource 同款；详情页传入时走详情页同一
-  /// 换源面，缓存续读等不传时不显示按钮）。
+  /// 页内换源入口（与 ReaderPage 同款）：非空时顶栏挂「换源」钮，点开同一套
+  /// 引擎换源面（`showEngineSourceSwitch`，漫画取 `{comic, mixed}`）；
+  /// 为空时不挂钮——详情页直开等入口沿用旧态。补项裁决：主聊 2026-12-03
+  /// 13:50 定「补」（F2 换开原生面后页内换源钮不可悄悄丢掉）。
   final void Function(int index)? onSwitchSource;
 
   const ComicReaderPage({
@@ -156,6 +158,8 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   @override
   void initState() {
     super.initState();
+    // 看漫画整屏优先：系统栏收起，退出阅读器时还原。
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     WidgetsBinding.instance.addObserver(this);
     // 小米公平运行内存：KILL 广播到达时刷一次漫画进度，避免被杀丢进度。
     _unregisterFairMemoryFlush = FairMemoryService.instance
@@ -178,6 +182,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
 
   @override
   void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _imageRequest?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _unregisterFairMemoryFlush?.call();

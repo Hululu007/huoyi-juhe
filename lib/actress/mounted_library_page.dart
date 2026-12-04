@@ -16,6 +16,36 @@ import 'mounted_library_detail_page.dart';
 typedef MountedReaderOpener =
     Future<MountedOpenResult> Function(String path);
 
+/// 挂载库浏览器（分类条＋封面卡网格），**不带 Scaffold/标题**。
+///
+/// 2026-12-03 用户令：「本地数据库打开不要跳转页面，和女优那边
+/// 一样显示挂载 db 的分类数据，本地数据库标题名称不用显示」——
+/// 本组件就是给「本地数据库」页直接内嵌用的那一块，进页即见
+/// 分类条与封面网格，不再二次跳转。
+class MountedLibraryBrowser extends StatefulWidget {
+  const MountedLibraryBrowser({
+    super.key,
+    required this.entry,
+    required this.repository,
+    required this.store,
+    this.readerOpener,
+    this.overlayStore,
+  });
+
+  final MountedLibraryEntry entry;
+  final AppRepository repository;
+  final LocalStore store;
+
+  // —— 测试注入口 ——
+  final MountedReaderOpener? readerOpener;
+  final MountedOverlayStore? overlayStore;
+
+  @override
+  State<MountedLibraryBrowser> createState() => _MountedLibraryBrowserState();
+}
+
+/// 挂载库独立页：标题（挂载库 · 库名）＋浏览器本体。
+/// 本地数据库页现在直接内嵌浏览器，不再走这一页。
 class MountedLibraryPage extends StatefulWidget {
   const MountedLibraryPage({
     super.key,
@@ -39,6 +69,22 @@ class MountedLibraryPage extends StatefulWidget {
 }
 
 class _MountedLibraryPageState extends State<MountedLibraryPage> {
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('挂载库 · ${widget.entry.name}')),
+      body: MountedLibraryBrowser(
+        entry: widget.entry,
+        repository: widget.repository,
+        store: widget.store,
+        readerOpener: widget.readerOpener,
+        overlayStore: widget.overlayStore,
+      ),
+    );
+  }
+}
+
+class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
   static const _pageSize = 60;
 
   MountedLibraryReader? _reader;
@@ -199,12 +245,7 @@ class _MountedLibraryPageState extends State<MountedLibraryPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text('挂载库 · ${widget.entry.name}')),
-      body: _buildBody(context),
-    );
-  }
+  Widget build(BuildContext context) => _buildBody(context);
 
   Widget _buildBody(BuildContext context) {
     if (_loading) {

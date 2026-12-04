@@ -6,6 +6,7 @@ import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../series_detail/moyi_detail_theme.dart';
 import '../shelf/shelf_design.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 设置类页面的共享骨架。
 ///
@@ -329,7 +330,7 @@ Future<bool> showSettingsConfirmDialog({
     context: context,
     builder: (dialogContext) {
       final palette = HomePalette.of(dialogContext);
-      return AlertDialog(
+      return XpAlertDialog(
         backgroundColor: moyiSheetFill,
         title: Text(title, style: const TextStyle(color: Colors.white)),
         content: message == null

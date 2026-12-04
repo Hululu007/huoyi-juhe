@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/app_update.dart';
 import 'series_detail/moyi_detail_theme.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 启动更新弹窗（魔蚁同步批 B8）：标题「发现新版本 X」，正文
 /// 当前→最新 + 更新说明全文；安卓框内下载带进度、装系统安装器；
@@ -128,7 +129,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final latest = widget.latest;
-    return AlertDialog(
+    return XpAlertDialog(
       backgroundColor: moyiSheetFill,
       title: Text(
         '发现新版本 ${latest.version}',

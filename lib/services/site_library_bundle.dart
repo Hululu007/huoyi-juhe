@@ -10,225 +10,28 @@ import '../actress/actress_database.dart' show SqfliteActressDatabase;
 import '../actress/actress_db_import.dart';
 import '../actress/actress_db_source.dart';
 import '../actress/actress_magnet_library.dart';
+import 'gzip_sniff.dart';
 import 'import_debug_log.dart';
 import 'import_memory_pragmas.dart';
+import 'site_library.dart';
 import 'sql_text_stream.dart';
 
 /// 合并文件（bundle）分段导入器（2026-11-27 站点库续办批）：
-/// 一份合并文件装三段（site/actress/magnet），格式见
-/// SEGMENT_SPEC.md 段格式规格 v1。导入算法照规格 §5：
+/// 一份「凡人修仙站点.sql」装三段（site/actress/magnet），格式
+/// 见 SEGMENT_SPEC.md 段格式规格 v1。导入算法照规格 §5：
 /// 流式执行整文件进 staging 临时库 → 验整文件签名与清单
 /// （不过全拒；数据库版本门已全拆，2026-11-28 用户令，
 /// format_version 等版本字段只随清单留痕、不作比对）
-/// → 逐段完整性校验（计数/payload/签名，坏段定位到段、但
-/// 整库一体：一段不过整库不导）→ 逐段落位（actress 剥前缀
-/// 建段 .db 交女优库导入链；magnet 剥前缀建段 .db 交磁力
-/// 并存合并链）。**site 段自 2026-11-30 内置站改版起不再
-/// 校验、不再落位**：段结果只报「站点段已随内置站改版移除」
-/// 的中文提示，不算失败、不挡 actress/magnet 两段（站点改
-/// 随包内置，见 services/builtin_stations.dart）。粗扫误报时
-/// 本类 staging 后查无 bundle_manifest 表、回 null 交回
-/// 调用方按认不出处理。
+/// → 逐段完整性校验（计数/payload/签名/代码哈希，坏段定位
+/// 到段、但整库一体：一段不过整库不导）→ 逐段落位（actress
+/// 剥前缀建段 .db 交女优库导入链；magnet 剥前缀建段 .db 交
+/// 磁力并存合并链；site 段不落位、报「已跳过：站点已内置于
+/// 软件」）。旧无前缀单段文件不走这里（服务层粗扫不到
+/// bundle_manifest 字样时直接走现行单段路；粗扫误报时本类
+/// staging 后查无 bundle_manifest 表、回 null 交回单段路）。
 ///
 /// 落位三件都可注入（测试用假件）：段物化器、演员库落位、
 /// 磁力落位。生产缺省实现在本文件下半段。
-///
-/// 共享类型（SiteLibraryProgress / SiteLibraryImportOutcome /
-/// SiteLibrarySegmentResult / 执行器抽象 / 整库 payload 与签名
-/// 函数）原在已删除的 site_library.dart 里，2026-11-30 随删库
-/// 迁入本文件——合并文件整签仍要靠它们验。
-
-
-/// 站点库签名密钥（与生成器钉死）：HMAC-SHA256 的 key。
-/// （2026-11-30 自旧 site_library.dart 迁入：合并文件的整签与
-/// 段签仍用同一密钥验。）
-const siteLibrarySignKey = 'xiuxian-site-library-v1';
-
-/// 计算整库内容哈希（与生成器口径钉死）：
-/// parts ＝ 每站 `S|{site_id}|{kind}|{name}` ＋ 每代码行
-/// `C|{site_id}|{code_sha256}` ＋ 每资产 `A|{asset_id}|{md5}`
-/// ＋ 清单行 `M|{format_version}|{core_version}|{library_version}`；
-/// 全 parts 按 UTF-8 字节序排序、'\\n' 连接、UTF-8 取 sha256 hex。
-String computeSiteLibraryPayloadSha256({
-  required Iterable<({String siteId, String kind, String name})> stations,
-  required Iterable<({String siteId, String codeSha256})> codes,
-  required Iterable<({String assetId, String md5})> assets,
-  required ({
-    String formatVersion,
-    String coreVersion,
-    String libraryVersion,
-  })
-  manifest,
-}) {
-  final parts = <String>[
-    for (final s in stations) 'S|${s.siteId}|${s.kind}|${s.name}',
-    for (final c in codes) 'C|${c.siteId}|${c.codeSha256}',
-    for (final a in assets) 'A|${a.assetId}|${a.md5}',
-    'M|${manifest.formatVersion}|${manifest.coreVersion}'
-        '|${manifest.libraryVersion}',
-  ];
-  parts.sort(compareUtf8Bytes);
-  return sha256.convert(utf8.encode(parts.join('\n'))).toString();
-}
-
-/// 对 payload_sha256 的 HMAC-SHA256 签名（hex）。
-String computeSiteLibrarySignature(String payloadSha256) {
-  return Hmac(
-    sha256,
-    utf8.encode(siteLibrarySignKey),
-  ).convert(utf8.encode(payloadSha256)).toString();
-}
-
-/// 导入进度：阶段 + 已执行语句数 + 已读字节 + 文件总字节。
-class SiteLibraryProgress {
-  const SiteLibraryProgress({
-    required this.phase,
-    required this.statements,
-    required this.bytesRead,
-    required this.totalBytes,
-  });
-
-  final String phase;
-  final int statements;
-  final int bytesRead;
-  final int totalBytes;
-
-  double get fraction =>
-      totalBytes <= 0 ? 0 : (bytesRead / totalBytes).clamp(0, 1);
-}
-
-/// 合并文件里一段的落位结果（分段导入器产出）。
-class SiteLibrarySegmentResult {
-  const SiteLibrarySegmentResult({
-    required this.segment,
-    required this.ok,
-    this.error,
-    this.detail,
-  });
-
-  final String segment;
-  final bool ok;
-  final String? error;
-  final String? detail;
-
-  /// 段的人话名（界面用）。
-  String get segmentLabel => switch (segment) {
-    'site' => '站点库',
-    'actress' => '演员库',
-    'magnet' => '磁力库',
-    _ => segment,
-  };
-}
-
-/// 导入结果：失败时 [error] 为中文原因、旧库不动。合并文件
-/// 导入时 [segmentResults] 逐段带结果。
-class SiteLibraryImportOutcome {
-  const SiteLibraryImportOutcome({
-    required this.ok,
-    this.error,
-    this.stationCount = 0,
-    this.libraryVersion,
-    this.segmentResults = const [],
-  });
-
-  final bool ok;
-  final String? error;
-  final int stationCount;
-  final String? libraryVersion;
-  final List<SiteLibrarySegmentResult> segmentResults;
-}
-
-/// SQL 执行器抽象：生产用 sqflite，测试用假实现。
-abstract class SiteLibrarySqlExecutor {
-  Future<void> execute(String sql);
-  Future<void> executeBatch(List<String> statements);
-  Future<List<Map<String, Object?>>> query(String sql);
-  Future<void> close();
-}
-
-/// sqflite 实现：批处理走 Batch，一次通道调用交一整批。
-class SqfliteSiteLibraryExecutor implements SiteLibrarySqlExecutor {
-  SqfliteSiteLibraryExecutor(this._db);
-
-  final Database _db;
-
-  @override
-  Future<void> execute(String sql) => _db.execute(sql);
-
-  @override
-  Future<void> executeBatch(List<String> statements) async {
-    final batch = _db.batch();
-    for (final statement in statements) {
-      batch.execute(statement);
-    }
-    await batch.commit(noResult: true);
-  }
-
-  @override
-  Future<List<Map<String, Object?>>> query(String sql) => _db.rawQuery(sql);
-
-  @override
-  Future<void> close() => _db.close();
-}
-
-/// 取消导入时抛这个，调用方按“已取消，数据库未改动”收尾。
-class SiteLibraryImportCancelled implements Exception {}
-
-/// SQL 语句切分器（2026-11-30 自旧 site_library.dart 迁入：
-/// 合并文件 staging 流式执行要用它按行切语句）。
-class SiteLibrarySqlSplitter {
-  final _buffer = StringBuffer();
-  var _inString = false;
-
-  List<String> addLine(String line) {
-    final out = <String>[];
-    var i = 0;
-    while (i < line.length) {
-      final c = line[i];
-      if (_inString) {
-        if (c == "'") {
-          if (i + 1 < line.length && line[i + 1] == "'") {
-            _buffer.write("''");
-            i += 2;
-            continue;
-          }
-          _inString = false;
-        }
-        _buffer.write(c);
-        i++;
-        continue;
-      }
-      if (c == '-' && i + 1 < line.length && line[i + 1] == '-') {
-        break;
-      }
-      if (c == "'") {
-        _inString = true;
-        _buffer.write(c);
-        i++;
-        continue;
-      }
-      if (c == ';') {
-        _buffer.write(c);
-        final statement = _buffer.toString().trim();
-        _buffer.clear();
-        if (statement.isNotEmpty) out.add(statement);
-        i++;
-        continue;
-      }
-      _buffer.write(c);
-      i++;
-    }
-    if (_inString) _buffer.write('\n');
-    return out;
-  }
-
-  String? flush() {
-    final rest = _buffer.toString().trim();
-    _buffer.clear();
-    _inString = false;
-    return rest.isEmpty ? null : rest;
-  }
-}
 
 /// actress/magnet 段的标准索引（与女优库/磁力库源文件同款六条）：
 /// 段物化只搬表不搬索引（生成器并段口径），落位前按此补建，
@@ -686,16 +489,14 @@ class SiteLibraryBundleImporter {
 
   static const _knownSegments = ['site', 'actress', 'magnet'];
 
-  /// 粗扫：文件里有没有 bundle_manifest 字样（流式、认 .gz）。
+  /// 粗扫：文件里有没有 bundle_manifest 字样（流式、内容嗅探解压）。
   /// 只是路由提示——权威判定是 staging 后查 sqlite_master；
   /// 粗扫命中但查无此表时 importBundle 回 null 交回单段路。
   static Future<bool> mightBeBundle(String sqlPath) async {
     final file = File(sqlPath);
     if (!await file.exists()) return false;
-    Stream<List<int>> stream = file.openRead();
-    if (sqlPath.toLowerCase().endsWith('.gz')) {
-      stream = stream.transform(gzip.decoder);
-    }
+    // 解压按内容嗅探不按扩展名（明文 .gz 直通，见 gzip_sniff.dart）。
+    final stream = maybeGunzipStream(file.openRead());
     // 按字节找 ASCII 标记（不解码，2026-11-28 解码修复批：
     // 不再依赖运行时的分块 UTF-8 解码器）。
     final needle = utf8.encode('bundle_manifest');
@@ -887,17 +688,6 @@ class SiteLibraryBundleImporter {
       final results = <String, SiteLibrarySegmentResult>{};
       String? firstRejection;
       for (final seg in segmentNames) {
-        if (seg == 'site') {
-          // site 段已随内置站改版移除（2026-11-30）：不校验、
-          // 不落位、不算失败，只给中文提示，actress/magnet
-          // 两段照常走完整校验与落位。
-          results[seg] = const SiteLibrarySegmentResult(
-            segment: 'site',
-            ok: true,
-            detail: '站点段已随内置站改版移除，已跳过未导入',
-          );
-          continue;
-        }
         final plan = plans[seg]!;
         final label =
             SiteLibrarySegmentResult(segment: seg, ok: false).segmentLabel;
@@ -926,15 +716,6 @@ class SiteLibraryBundleImporter {
             error: '本段完整性已通过，但整库校验未通过，没有导入',
           );
         }
-        // site 段虽已随改版移除、不参与校验，但整库被拒时
-        // 它同样没有落位，段结果照实标未成功（整库一体口径）。
-        if (results.containsKey('site')) {
-          results['site'] = const SiteLibrarySegmentResult(
-            segment: 'site',
-            ok: false,
-            error: '整库校验未通过，没有导入（站点段已随内置站改版移除）',
-          );
-        }
         final ordered = [
           for (final seg in segmentNames)
             if (results[seg] != null) results[seg]!,
@@ -946,10 +727,11 @@ class SiteLibraryBundleImporter {
         );
       }
 
-      // ---- 逐段落位（actress → magnet） ----
-      // site 段已在校验环里直接给了「已随内置站改版移除」的
-      // 段结果，不进 verified、不走落位；actress/magnet 两段
-      // 照常落位。
+      // ---- 逐段落位（actress → magnet；site 段跳过） ----
+      // 站点已回包内置（2026-11-28 用户令：取消整套激活方案、
+      // 内置站点直接显示）：site 段只做完整性校验、不再落位
+      // 站点库，段结果报「已跳过」；actress/magnet 两段照常
+      // 落位。
       await executor.close();
       executor = null;
       for (final seg in _knownSegments) {
@@ -967,11 +749,17 @@ class SiteLibraryBundleImporter {
             totalBytes: await sqlFile.length(),
           ),
         );
-        final result = await _landSegment(
-          stagingPath: stagingPath,
-          workDir: workDir,
-          plan: plan,
-        );
+        final result = seg == 'site'
+            ? const SiteLibrarySegmentResult(
+                segment: 'site',
+                ok: true,
+                detail: '已跳过：站点已内置于软件',
+              )
+            : await _landSegment(
+                stagingPath: stagingPath,
+                workDir: workDir,
+                plan: plan,
+              );
         results[seg] = result;
         if (!result.ok) {
           await ImportDebugLog.record(
@@ -1050,9 +838,9 @@ class SiteLibraryBundleImporter {
     return tables;
   }
 
-  /// 逐段完整性：行数对账 → payload 重算 → 签名。过关回
-  /// null，不过回中文拒因（写明段名）。版本字段在段层只作
-  /// 记录、不设门（见文件头）。site 段不走这里（已移除）。
+  /// 逐段完整性：行数对账 → payload 重算 → 签名（站点段另
+  /// 含代码逐行哈希）。过关回 null，不过回中文拒因（写明
+  /// 段名）。版本字段在段层只作记录、不设门（见文件头）。
   Future<String?> _verifySegment(
     SiteLibrarySqlExecutor executor,
     _SegmentPlan plan,
@@ -1071,7 +859,35 @@ class SiteLibraryBundleImporter {
           '已拒收这一段';
     }
     final String payload;
-    {
+    if (seg == 'site') {
+      payload = await _siteSegmentPayload(executor, plan);
+      // 代码逐行哈希（与单段路同尺）：code_text 与 code_sha256
+      // 对不上＝段被动过。按 rowid 分页逐行验（2026-11-28
+      // 流式口径：不把全段代码一次性查进内存）。
+      var codeLastRowid = 0;
+      var codeFirstPage = true;
+      while (true) {
+        final codeRows = await executor.query(
+          'SELECT rowid AS __seg_rid, site_id, code_sha256, code_text '
+          'FROM seg_site_station_code '
+          '${codeFirstPage ? '' : 'WHERE rowid > $codeLastRowid '}'
+          'ORDER BY rowid LIMIT 200',
+        );
+        if (codeRows.isEmpty) break;
+        codeFirstPage = false;
+        for (final row in codeRows) {
+          final rid = row['__seg_rid'];
+          if (rid is num) codeLastRowid = rid.toInt();
+          final codeText = row['code_text'];
+          if (codeText == null) continue;
+          final actual = sha256.convert(utf8.encode('$codeText')).toString();
+          if (actual != '${row['code_sha256']}') {
+            return '站点库段代码哈希对不上：${row['site_id']}，已拒收这一段';
+          }
+        }
+        if (codeRows.length < 200) break;
+      }
+    } else {
       payload = await computeBundleSegmentPayload(
         executor,
         segment: seg,
@@ -1091,7 +907,48 @@ class SiteLibraryBundleImporter {
     return null;
   }
 
-  /// 一段落位（actress/magnet）。物化→补索引→交
+  /// site 段 payload：沿单段口径（S/C/A/M parts），数据读
+  /// seg_site_ 前缀表，M 行用段 manifest 的版本三字段。
+  Future<String> _siteSegmentPayload(
+    SiteLibrarySqlExecutor executor,
+    _SegmentPlan plan,
+  ) async {
+    final stationRows = await executor.query(
+      'SELECT site_id, kind, name FROM seg_site_stations',
+    );
+    final codeRows = await executor.query(
+      'SELECT site_id, code_sha256 FROM seg_site_station_code',
+    );
+    final assetRows = await executor.query(
+      'SELECT asset_id, md5 FROM seg_site_station_assets',
+    );
+    return computeSiteLibraryPayloadSha256(
+      stations: [
+        for (final row in stationRows)
+          (
+            siteId: '${row['site_id']}',
+            kind: '${row['kind']}',
+            name: '${row['name']}',
+          ),
+      ],
+      codes: [
+        for (final row in codeRows)
+          (siteId: '${row['site_id']}', codeSha256: '${row['code_sha256']}'),
+      ],
+      assets: [
+        for (final row in assetRows)
+          (assetId: '${row['asset_id']}', md5: '${row['md5']}'),
+      ],
+      manifest: (
+        formatVersion: plan.formatVersion,
+        coreVersion: plan.coreVersion,
+        libraryVersion: plan.libraryVersion,
+      ),
+    );
+  }
+
+  /// 一段落位（actress/magnet；site 段不走这里，落位已取消、
+  /// 在 importBundle 里直接报「已跳过」）。物化→补索引→交
   /// 各自落位链。失败回该段的拒因，已落位的别段不回滚（各
   /// 段独立、与规格口径一致）。
   Future<SiteLibrarySegmentResult> _landSegment({
@@ -1189,10 +1046,8 @@ class SiteLibraryBundleImporter {
       }
     }
 
-    Stream<List<int>> byteStream = sqlFile.openRead();
-    if (sqlPath.toLowerCase().endsWith('.gz')) {
-      byteStream = byteStream.transform(gzip.decoder);
-    }
+    // 解压按内容嗅探不按扩展名（明文 .gz 直通，见 gzip_sniff.dart）。
+    Stream<List<int>> byteStream = maybeGunzipStream(sqlFile.openRead());
     final wrapper = decodedStreamWrapper;
     if (wrapper != null) byteStream = wrapper(byteStream);
     final lines = sqlTextLines(

@@ -11,6 +11,7 @@ import 'package:lottie/lottie.dart';
 import '../models/audio_extra.dart';
 import '../models/media_item.dart';
 import '../services/episode_source_cache.dart';
+import '../services/fullscreen_orientation.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/playback_gesture_levels.dart';
@@ -559,18 +560,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   bool _splitHintVisible = false;
   Timer? _splitHintTimer;
 
-  /// 横版片源的全屏方向：manifest 把 `ShortSeriesLandActivity` 锁成
-  /// `userLandscape`，横版片源照旧横过来。
-  ///
-  /// Note: .agents/notes/implemented/bug-fix/2026-10-19-fullscreen-landscape-alignment.md
-  static const _fullScreenLandscapeOrientations = [
-    DeviceOrientation.landscapeLeft,
-    DeviceOrientation.landscapeRight,
-  ];
-
-  /// 竖版片源（短剧主流形态）的全屏方向：铺满竖屏，不强行横过来。
-  static const _fullScreenPortraitOrientations = [DeviceOrientation.portraitUp];
-
   double get _panelFraction => _panelExtent.value;
 
   /// 视频区宽度：分屏左右分栏时只有左半区，不能用整窗宽度映射进度。
@@ -612,29 +601,24 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   );
 
   /// 全屏请求的方向：feed 的「横屏钮」进来（[openFullScreen]）一律横屏；
-  /// 其余按片源的**显示**宽高比，竖版片源铺满竖屏。
-  ///
-  /// 显示宽高按片源旋转元数据折算：编码竖版＋90/270 旋转标记的片源实际
-  /// 显示为横版，只按原始编码尺寸判会永远请求竖屏、横不过来。
+  /// 其余按片源宽高比，竖版片源铺满竖屏。
   ///
   /// 尺寸未知时返回 null，即不发新请求、保持当前方向。未知在连播切集时
   /// 最常见（新播放器还没解码）：无论按哪边兜底，都会让正在看的方向突然
   /// 翻一下（issue #59 是竖屏兜底造成的回弹）。
-  List<DeviceOrientation>? get _fullScreenOrientationsForSource {
-    if (_entryLandscape) return _fullScreenLandscapeOrientations;
-    var width = widget.player?.videoWidth ?? 0;
-    var height = widget.player?.videoHeight ?? 0;
-    if (width <= 0 || height <= 0) return null;
-    final formatRotation = widget.player?.videoFormatRotation ?? 0;
-    if (formatRotation == 90 || formatRotation == 270) {
-      final swap = width;
-      width = height;
-      height = swap;
-    }
-    return height > width
-        ? _fullScreenPortraitOrientations
-        : _fullScreenLandscapeOrientations;
-  }
+  ///
+  /// 宽高必须按**显示**尺寸比：原生上报的是编码尺寸，带 90/270 旋转
+  /// 元数据的片源显示宽高与编码宽高互换——此前直接比编码宽高，这类
+  /// 片源（编码竖版、实际横着放）进全屏会被钉回竖屏。决策抽到
+  /// [fullscreenOrientationsFor] 与测试共用，旋转口径与
+  /// `NativePlayer.displayAspectRatio` 一致。
+  List<DeviceOrientation>? get _fullScreenOrientationsForSource =>
+      fullscreenOrientationsFor(
+        entryLandscape: _entryLandscape,
+        videoWidth: widget.player?.videoWidth ?? 0,
+        videoHeight: widget.player?.videoHeight ?? 0,
+        rotationCorrection: widget.player?.videoRotationCorrection ?? 0,
+      );
 
   String get _episodeTitle => widget.episodes.isEmpty
       ? '暂无剧集'
@@ -2445,6 +2429,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   bool get _portraitBrowse =>
       !_splitActive && !_windowLandscape && !_fullScreen;
 
+  /// 竖屏短剧浏览态是否强制铺满：面板未展开、非分屏时，画面恒按
+  /// fillFrame 铺满视口（与魔蚁全屏流一致），竖屏 9:16 片源不再左右
+  /// 留黑边。面板展开/横屏/全屏/分屏/非短剧播放器一律走原有填充规则；
+  /// 「完整画面/等比铺满」开关在该态下不再改变填充（开关本身与存储
+  /// 默认值不动，在其余形态里仍有效）。
+  bool _forcePortraitFill({required bool compact}) =>
+      !compact && widget.shortSeries && _portraitBrowse && !_panelOpen;
+
   /// 右缘锁定按钮此刻是否占位（与 [_lockButton] 同门，但不看淡出动画与
   /// 锁定态）：「下一集」卡叠在画面上时要按它让出命中区，否则点卡片会
   /// 点到锁上。
@@ -2654,9 +2646,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       window: window,
       insets: insets,
       videoSize: _videoSize,
-      // 覆盖层几何与真实视频矩形同源：保持 contain（与
-      // _positionVideo 在完整显示档的回落口径一致）。
-      fit: VideoFit.contain,
+      // 覆盖层几何与真实视频矩形同源：竖屏短剧浏览态用 fillFrame，
+      // 其余形态保持 contain（与 _positionVideo 的回落口径一致）。
+      fit: _forcePortraitFill(compact: compact)
+          ? VideoFit.fillFrame
+          : VideoFit.contain,
       panelFraction: compact ? 0 : _panelFraction,
       restingPanelFraction: compact ? 0 : _panelRestFraction,
       fullScreen: _fullScreen || landscape,
@@ -4057,19 +4051,20 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         // 横屏窗口与主动全屏使用同一画面规则；横置进入时也不能沿用
         // 竖屏的裁切和信息区留白。这里只改变几何，不改变返回/转屏状态。
         // 分屏视频盒同理：盒子里只求完整显示，撑满会裁掉字幕。
-        // 画面填充全形态同口径（2026-11-30 18:52 用户更正）：
-        // 默认完整显示、铺满只看撑满开关——竖屏短剧浏览态也不再
-        // 例外（旧版在该态恒铺满、无视开关，竖屏剧被裁残后废止；
-        // 用户手动切铺满在该态同样生效、切了落盘）。
-        fit: compact
+        // 竖屏短剧浏览态（面板未展开）恒铺满：见 _forcePortraitFill。
+        fit: _forcePortraitFill(compact: compact)
+            ? VideoFit.fillFrame
+            : compact
             ? VideoFit.contain
             : PlayerVideoLayout.fitFor(
                 fillScreen: widget.fillScreen,
                 fullScreen: _fullScreen || _windowLandscape,
               ),
-        // 主舞台在撑满开时跳过横版降级、16:9 这类宽片源也真铺满
-        // 裁切（用户手动切铺满时的既有口径）。分屏盒不传。
-        forceFill: !compact && widget.fillScreen,
+        // 铺满批：主舞台在撑满开时跳过横版降级、16:9 这类宽片源
+        // 也真铺满裁切（用户令的原案正是 16:9 上下留带）。分屏盒
+        // 与竖屏浏览态恒铺满分支不传，口径不变。
+        forceFill:
+            !compact && widget.fillScreen && !_forcePortraitFill(compact: compact),
         panelFraction: compact ? 0 : fraction,
         restingPanelFraction: compact ? 0 : _panelRestFraction,
         fullScreen: _fullScreen || _windowLandscape,
@@ -4094,6 +4089,65 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         ..scaleByDouble(_mirrorH ? -1 : 1, _mirrorV ? -1 : 1, 1, 1),
       child: child,
     );
+  }
+
+  /// 顶栏信息行（照录屏改造批 T4）：「分辨率 网速」，如 `1280x720
+  /// 1.2MB/s`。数据来自宿主播放信息轮询；屏显开关关掉的段不显，
+  /// 两段都取不到时整行不出现（不编造）。
+  Widget _topInfoLine({required bool landscape}) {
+    return ValueListenableBuilder<PlayerOsdSettings>(
+      valueListenable: PlayerMenuPreferences.osd,
+      builder: (context, osd, _) {
+        if (!osd.showSpeed && !osd.showResolution) {
+          return const SizedBox.shrink();
+        }
+        return ValueListenableBuilder<PlayerPlaybackInfo?>(
+          valueListenable: _playbackInfo,
+          builder: (context, info, _) {
+            final parts = <String>[];
+            if (osd.showResolution) {
+              final width = (info?.videoWidth ?? 0) > 0
+                  ? info!.videoWidth
+                  : _videoSize.width.round();
+              final height = (info?.videoHeight ?? 0) > 0
+                  ? info!.videoHeight
+                  : _videoSize.height.round();
+              if (width > 0 && height > 0) parts.add('${width}x$height');
+            }
+            if (osd.showSpeed) {
+              final bps = info?.bandwidthEstimate ?? 0;
+              if (bps > 0) parts.add(_formatSpeed(bps));
+            }
+            if (parts.isEmpty) return const SizedBox.shrink();
+            return Text(
+              parts.join(' '),
+              key: const ValueKey('player-top-info-line'),
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: osd.fontSize.toDouble(),
+                shadows: const [
+                  Shadow(color: Colors.black54, blurRadius: 4),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 网速文案：字节/秒口径（录屏 `1.2MB/s` 同款），入参是宿主给的
+  /// 比特/秒估算。
+  static String _formatSpeed(int bitsPerSecond) {
+    final bytes = bitsPerSecond / 8;
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB/s';
+    }
+    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)}KB/s';
+    return '${bytes.toStringAsFixed(0)}B/s';
   }
 
   /// 顶栏。竖屏只有「第N集」一行；横屏按 B站 排成两行——剧名｜集数 +
@@ -4174,6 +4228,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                           ),
                         );
                 },
+              ),
+            ),
+            // 顶栏信息行：分辨率 + 网速（照录屏改造批 T4）。槽位可
+            // 收缩：窄屏大字体时让信息先省略，不能把整行撑溢出。
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: _topInfoLine(landscape: landscape),
               ),
             ),
             if (widget.onAddToShelf != null)

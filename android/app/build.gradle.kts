@@ -12,6 +12,11 @@ plugins {
 chaquopy {
     defaultConfig {
         version = "3.11"
+        // 宿主机要有一个 3.11 解释器来做 pip 解析（chaquopy 只认真实 3.11，
+        // 系统 python 是 3.12 时不指定就会报 "Couldn't find Python 3.11"）。
+        // 本机/CI 都通过环境变量 CHARCODE... 见 build-local.sh。
+        providers.environmentVariable("CHAQUOPY_BUILD_PYTHON").orNull
+            ?.let { buildPython(it) }
         pip {
             install("requests")
             install("pycryptodome")
@@ -57,7 +62,7 @@ val hasReleaseSigning = listOf(
 ).all { it != null }
 
 android {
-    namespace = "com.fanren.yingshi"
+    namespace = "com.hongmeng.fanqie"
     compileSdk = flutter.compileSdkVersion
     // Compile the in-repository crypto core with the NDK's 16 KiB support.
     ndkVersion = "28.2.13676358"
@@ -69,19 +74,14 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-
-            // Keep the pinned core byte-for-byte identical to the built .so.
-            keepDebugSymbols += "**/libfqapi_core.so"
-
-            // 引擎外置第 1 步：libmpv.so 不再随主体出包，改由独立
-            // 引擎包 com.fanren.engine.mpv 承载（tools/engine_mpv，
-            // 与 media_kit_libs_android_video 同源同钉），运行时跨包
-            // 加载；未装引擎包时 MPV 核回退 EXO（见
-            // lib/services/mpv_engine.dart）。同 jar 里的
-            // libmediakitandroidhelper.so 是 JNI 库、跨包无法注册，
-            // 必须留主体，不在此排除之列。
-            excludes += "**/libmpv.so"
         }
+    }
+
+    // 包内站点库是 .sql.gz：aapt/AGP 默认会把 .gz 资源就地解压成 .sql
+    // （45MB），而 App 读的是 .gz 资产，解压后站点库读不到、站点列表
+    // 只剩名字、点站打不开。这里钉住 gz 不进解压流程。
+    androidResources {
+        noCompress.add("gz")
     }
 
     externalNativeBuild {
@@ -98,7 +98,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.fanren.yingshi"
+        applicationId = "com.hongmeng.fanqie"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -116,8 +116,12 @@ android {
         // --target-platform flag in CI keeps the build to arm64, and
         // scripts/verify_android_apk.py --abi rejects any unexpected
         // ABI in the APK.
+        // 鸿蒙番茄：三架构通吃包（arm64 主流机 / armeabi-v7a 老机 / x86_64 模拟器）。
+        // 上游凡人只发 arm64 是因为 CI 只编一份 Rust；本树三个 ABI 的
+        // libfqapi_core.so 都编了，Chaquopy 也支持这三档。
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters.clear()
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
         externalNativeBuild {
             cmake {
@@ -312,8 +316,7 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") &&
-        (name.endsWith("JniLibFolders") || name.endsWith("NativeLibs"))) {
+    if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
         dependsOn(verifyRequiredNativeLibraries)
     }
 }

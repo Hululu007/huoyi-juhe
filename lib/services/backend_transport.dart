@@ -9,7 +9,6 @@ import '../src/rust/api.dart' as rust;
 import '../src/rust/frb_generated.dart';
 import 'app_log.dart';
 import 'core_library_manager.dart';
-import 'desktop_media.dart';
 import 'secure_key_provider.dart';
 
 /// One backend response.
@@ -239,7 +238,9 @@ class RustBackendTransport implements BackendTransport {
           );
           Error.throwWithStackTrace(error, stack);
         }
-        AppLog.w('backend', '导入核心初始化失败，正在回退内置核心');
+        // 这一程用的是导入核心，加载不起来就当场退回内置核心再试一次，
+        // 不让用户卡在打不开 App 上。
+        AppLog.w('backend', '导入核心初始化失败，回退内置核心');
         try {
           await coreLibrary.rollBackImportedCore();
           await runtimeInitializer();
@@ -259,57 +260,26 @@ class RustBackendTransport implements BackendTransport {
     return attempt;
   }
 
-  /// Disposes an imported runtime that initialized but failed backend startup,
-  /// disables its file, and loads the bundled library for one same-launch
-  /// retry. Returns false when this process did not start from an import.
-  Future<bool> fallbackToBundledCore() async {
-    final coreLibrary = CoreLibraryManager.instance;
-    if (!coreLibrary.startupUsesImportedCore) return false;
-    return _serialize(() async {
-      if (!coreLibrary.startupUsesImportedCore) return false;
-      final session = _session;
-      if (session != null) await _retire(session);
-      _runtimeReady = null;
-      if (runtimeInitialized()) disposeRuntime();
-      await coreLibrary.rollBackImportedCore();
-      await runtimeInitializer();
-      _runtimeReady = Future<void>.value();
-      return true;
-    });
-  }
-
   /// Default runtime loader. On iOS the Rust core is a static library linked
   /// into the app binary (see scripts/build_rust_ios.sh), so there is no
   /// library file to open: FRB must resolve the entry points from the
-  /// process itself. Desktop loads the bundled core file (dev builds use
-  /// the in-tree build product). Android keeps the plain default loader
-  /// unless an imported core was selected for this process, in which case
-  /// that file is opened instead (imported-core study port of upstream
-  /// `rust_bootstrap_io.dart`, which this tree does not have: the selection
-  /// logic lives here, in the FRB init seam).
+  /// process itself. Every other platform keeps the plain default loader.
   static Future<void> _defaultRuntimeInit() async {
     final coreLibrary = CoreLibraryManager.instance;
     await coreLibrary.prepareForStartup();
     if (Platform.isIOS) {
-      await RustLib.init(
+      // iOS 上核心是静态库，没有可打开的文件。
+      return RustLib.init(
         externalLibrary: ExternalLibrary.process(iKnowHowToUseIt: true),
       );
-    } else if (Platform.isLinux || Platform.isMacOS || Platform.isWindows) {
-      await RustLib.init(
-        externalLibrary: ExternalLibrary.open(desktopCoreLibraryPath()),
-      );
-    } else if (coreLibrary.activeImportedPath case final path?) {
-      await RustLib.init(externalLibrary: ExternalLibrary.open(path));
-    } else {
-      await RustLib.init();
     }
-
-    try {
-      await coreLibrary.recordVersion(await rust.version());
-    } catch (_) {
-      // The FRB content-hash check is the compatibility gate. Some older
-      // compatible cores may not expose a readable version string.
+    // 启动时定死这一程用哪个库：导入核心生效后整程都用它，
+    // 免得 FRB 走新库、媒体走旧库混着跑。
+    final imported = coreLibrary.activeImportedPath;
+    if (imported != null) {
+      return RustLib.init(externalLibrary: ExternalLibrary.open(imported));
     }
+    return RustLib.init();
   }
 
   /// The loader [ensureRuntime] runs on first use; production always uses

@@ -262,6 +262,31 @@ void main() {
       expect(await File(livePath).readAsString(), 'NEWDB');
     });
 
+    test('GBK 编码的 .sql.gz 也能导：中文按 GBK 解，不乱码', () async {
+      // 2026-11-30 用户实报：中文 Windows 导出的 .dump 是 GBK，
+      // 旧实现按 UTF-8 硬解，第一条中文就整单判死。这条钉死
+      // 「整份切 GBK、中文正确、不出现替换字符」。
+      final executor = _RecordingExecutor();
+      final livePath = '${tempDir.path}/女优库.db';
+      await File(livePath).writeAsString('OLDDB');
+      final importer = ActressSqlImporter(
+        batchSize: 1000,
+        executorFactory: factoryFor(executor),
+      );
+      final result = await importer.importFile(
+        sqlPath: 'test/fixtures/actress_sample_gbk.sql.gz',
+        dbPath: livePath,
+        closeDatabase: () async {},
+        onProgress: (_) {},
+      );
+      expect(result.ok, isTrue, reason: result.error);
+      expect(result.videos, 300);
+      expect(await File(livePath).readAsString(), 'NEWDB');
+      final all = executor.batches.expand((b) => b).join('\n');
+      expect(all, contains('遥希'));
+      expect(all, isNot(contains('\uFFFD')));
+    });
+
     test('校验不过：空库不换库，原库一字不动', () async {
       final executor = _RecordingExecutor();
       final emptySql = File('${tempDir.path}/empty.sql');

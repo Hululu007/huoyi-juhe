@@ -5,7 +5,6 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 
 import 'app_log.dart';
-import 'core_library_manager.dart';
 
 typedef _OpenNative = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Open = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -13,25 +12,11 @@ typedef _FreeNative = Void Function(Pointer<Utf8>);
 typedef _Free = void Function(Pointer<Utf8>);
 
 String desktopCoreLibraryPath() {
-  if (Platform.isMacOS) {
-    return CoreLibraryManager.instance.resolveDesktopLibraryPath(
-      "${File(Platform.resolvedExecutable).parent.parent.path}/Frameworks/libfqapi_core.dylib",
-    );
-  }
-  if (Platform.isLinux) {
-    return CoreLibraryManager.instance.resolveDesktopLibraryPath(
-      '${File(Platform.resolvedExecutable).parent.path}/lib/libfqapi_core.so',
-    );
-  }
   final bundled = File(
     '${File(Platform.resolvedExecutable).parent.path}/fqapi_core.dll',
   );
-  if (bundled.existsSync()) {
-    return CoreLibraryManager.instance.resolveDesktopLibraryPath(bundled.path);
-  }
-  return CoreLibraryManager.instance.resolveDesktopLibraryPath(
-    File('rust/target/release/fqapi_core.dll').absolute.path,
-  );
+  if (bundled.existsSync()) return bundled.path;
+  return File('rust/target/release/fqapi_core.dll').absolute.path;
 }
 
 /// A failed media session open. [message] is a fixed user-facing string from

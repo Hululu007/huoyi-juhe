@@ -25,7 +25,7 @@
 
 import 'package:flutter/foundation.dart';
 
-import '../services/adult_site_ids.dart' show adultSiteIdForUnifiedId;
+import '../services/cultivation.dart' show adultSiteIdForUnifiedId;
 import '../services/drama_sites.dart' show dramaSites, isShortDramaSite;
 import '../services/source_registry.dart'
     show ContentType, SourceRegistry;

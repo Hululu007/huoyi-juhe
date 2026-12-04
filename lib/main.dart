@@ -1,6 +1,4 @@
-import 'services/apk_plugin_repo.dart';
 import 'services/audio_downloader.dart';
-import 'widgets/apk_install_wizard.dart';
 import 'widgets/desktop_app_frame.dart';
 import 'widgets/reader/reader_material_localizations.dart';
 import 'services/native_player.dart';
@@ -21,11 +19,14 @@ import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'pages/home_page.dart';
+import 'pages/game_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_books_page.dart';
+import 'pages/cultivation_create_page.dart';
 import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
@@ -55,11 +56,11 @@ import 'services/connectivity_status.dart';
 import 'services/home_feed_cache.dart';
 import 'services/hongguo_identity.dart';
 import 'services/library_store.dart';
+import 'services/cultivation.dart';
+import 'services/game_service.dart';
 import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
-import 'services/builtin_stations.dart';
-import 'services/fxp_intake.dart';
-import 'services/source_file_intake.dart';
+import 'services/site_library.dart';
 import 'services/source_registry.dart';
 import 'services/idj_plugin_store.dart';
 import 'services/idj_runtime.dart';
@@ -75,10 +76,10 @@ import 'services/local_proxy_preferences.dart';
 import 'services/local_proxy_route.dart';
 import 'services/system_proxy.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
+import 'widgets/external_intake_presenter.dart';
 import 'widgets/lazy_indexed_stack.dart';
-import 'widgets/whos_crawl_face.dart';
+import 'widgets/cultivation_level_up_dialog.dart';
 import 'widgets/home/home_design.dart';
-import 'widgets/db_market_import_face.dart';
 import 'widgets/series_detail/moyi_detail_theme.dart';
 
 Future<void> main() async {
@@ -100,11 +101,6 @@ Future<void> main() async {
     // 管理页会给中文提示。fail-soft，不挡启动。
     unawaited(ImportJobService.instance.ensureStartupChecked());
     runApp(const ProviderScope(child: FqApp()));
-    // 站点在线更新（2026-12-01 用户令）：启动后后台拉一次插件
-    // 仓库索引，已装站点有更高版本就静默装上（不出现「更新」
-    // 字样、失败只记日志）；另一触发点是进插件仓库区段时对账，
-    // 不做轮询。fail-soft，不挡启动、不等它。
-    unawaited(ApkPluginRepo().checkForUpdatesSilently());
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
 
@@ -261,15 +257,17 @@ Future<void> _initializeLocalData() async {
       );
     }
   }());
-  // 内置站（新 manifest 注册，2026-11-30 阶段 1）：包内
-  // assets/stations 的 py/m3u 文件拷落盘＋产登记行＋组装直播
-  // 源，fail-soft 不挡启动；登记行对账在 SourceRegistry.load()
-  // 尾链里做（syncBuiltinStations 内部也会先 ensureLoaded）。
-  unawaited(BuiltinStations.instance.ensureLoaded());
-  // .exe 文件关联不在启动装配里消费：待装包由 _FqAppState 在
-  // 界面就绪后走统一安装向导接住（点文件打开→向导，见
-  // _FqAppState._handleFxpIntake）；向导没接住时插件管理区段
-  // 进面补装。原生侧只负责把 Uri 拷进自有目录存好，不怕等。
+  // 站点库：站点已随包内置（2026-11-28 取消激活令）——先静默
+  // 装载打包站点库（资产内容戳判重、fail-soft 不挡启动），装
+  // 载完再对账登记行；顺序串好，避免对账跑在装载前面白跑。
+  // 旧的 ensureBuiltinJarSites()/ensureBuiltinImportedSites()
+  // 启动调用仍保持解除（种子/jar 行由站点库行取代）。
+  unawaited(() async {
+    // 走读路径共用的就绪口：与切站弹窗/直播/管理页的补装共
+    // 飞同一程（见 SiteLibraryService.ensureLoadedForRead）。
+    await SiteLibraryService.instance.ensureLoadedForRead();
+    await SourceRegistry.instance.syncSqlSites();
+  }());
   // 内置 jar 启动时校验一次落盘：覆盖安装后指纹变了就重解，避免用户
   // 第一次点站才解包、还撞上并发（见 jar_bridge 的竞态修复说明）。
   // 尽力而为，不挡启动；已落盘且指纹对得上时只是两次 MD5 读盘。
@@ -359,6 +357,8 @@ Future<void> _initializeLocalData() async {
     );
     // 墨水屏模式与深色模式同为可选偏好：读不到退化为关闭，不拖住启动。
     einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
+    // 修仙体系：读盘（首次安装未建档时不静默注册，主界面弹创建档案弹窗）。
+    unawaited(CultivationService.instance.ensureInitialized());
     // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
     oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
     // 背景主题：读不到或非法值退化为默认，不拖住启动。
@@ -395,7 +395,7 @@ class FqApp extends StatefulWidget {
   State<FqApp> createState() => _FqAppState();
 }
 
-class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
+class _FqAppState extends State<FqApp> {
   // Official tabbar + 18dp applies on every page. Our floating dock is 64
   // high with an 8px gap; the desktop shell has no bottom bar.
   final _audioRoutes = AudioFloatingRoutes(
@@ -407,62 +407,20 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
       ? DesktopPlatform.navigatorKey
       : GlobalKey<NavigatorState>();
 
-  bool _fxpWizardOpen = false;
-
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    // 冷启被「用凡人打开」拉起：界面就绪后接住待装包。
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(_handleFxpIntake()),
-    );
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 热启（App 在后台时点开 .exe 被带回前台）：同样接住。
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_handleFxpIntake());
-    }
-  }
-
-  /// .exe 文件关联接住链：取待装文件（原生已拷进自有目录）→
-  /// 已装同版只提示「已装入」不重装 → 否则走统一安装向导（与
-  /// 投放夹/仓库点装同一条 installFromFile 链）。
-  Future<void> _handleFxpIntake() async {
-    if (_fxpWizardOpen) return;
-    String? path;
-    try {
-      path = await FxpIntake.takePendingFilePath();
-    } catch (_) {
-      return;
-    }
-    if (path == null || path.isEmpty || !mounted) return;
-    final navContext = _navigatorKey.currentContext;
-    if (navContext == null) return;
-    final file = File(path);
-    final installedName = await FxpIntake.alreadyInstalledName(file);
-    if (!mounted || !navContext.mounted) return;
-    if (installedName != null) {
-      ScaffoldMessenger.of(navContext).showSnackBar(
-        SnackBar(content: Text('「$installedName」已装入')),
-      );
-      return;
-    }
-    _fxpWizardOpen = true;
-    try {
-      await showApkInstallWizard(navContext, [file]);
-    } catch (error, stack) {
-      AppLog.w('fxp', '文件关联安装向导失败', error: error, stack: stack);
-    } finally {
-      _fxpWizardOpen = false;
-    }
+    // 外部打开导入（导入核查第二卷）：首帧后绑定 intake 呈现
+    // 协调——用户在电报/文件管理器里点开站源文件选本 App 时，
+    // 原生层送来的文件在这里排队分流导入并给中文结果。桌面版
+    // 没有原生接收侧，绑定后两路来源都自然静默。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ExternalIntakePresenter.instance.bind(_navigatorKey);
+    });
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     BackendService.instance.cancelStartupTimeout();
     _audioRoutes.dispose();
     super.dispose();
@@ -543,7 +501,7 @@ class _FqAppState extends State<FqApp> with WidgetsBindingObserver {
                     }
                     return framed;
                   },
-                  title: '凡人影视',
+                  title: '鸿蒙番茄',
                   debugShowCheckedModeBanner: false,
                   // OLED 纯黑只在深色下生效（浅色时 createTheme 直接忽略）。
                   theme: _theme(
@@ -706,7 +664,8 @@ class RootShell extends StatefulWidget {
   State<RootShell> createState() => _RootShellState();
 }
 
-class _RootShellState extends State<RootShell> {
+class _RootShellState extends State<RootShell>
+    with SingleTickerProviderStateMixin {
   int _index = 0;
 
   /// 页签 id ↔ 页索引映射：下标即 LazyIndexedStack 的页索引，
@@ -721,35 +680,80 @@ class _RootShellState extends State<RootShell> {
   bool _editingNav = false;
   bool _backendReady = false;
 
-  /// 演员库模块状态（插件装没装 + 设置里开没开）：底栏入口由它决定。
-  final ActressModuleGate _actressModule = ActressModuleGate.instance;
+  /// 游戏 / 观影 3D 翻转切换的控制器（0..1：前半段旧页转走，
+  /// 0.5 处换 tab，后半段新页转进来）。
+  late final AnimationController _flipController =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
 
-  void _onActressModuleChanged() {
-    if (!mounted) return;
-    setState(() {
-      // 入口关掉/插件卸掉时正好停在演员库页，退回首页，不留空白页。
-      if (!_actressModule.showsActressTab && _index == 2) _index = 0;
-    });
-  }
+  /// 翻转进行中（防连点重复翻）。
+  bool _flipping = false;
 
-  /// 底栏可见页签：演员库模块插件没装、或设置里关了入口时把 actress
-  /// 摘掉，其余顺序与隐藏集仍走 BottomNavPrefs。
-  List<String> get _visibleNavIds {
-    final ids = _bottomNavPrefs.visibleIds;
-    if (_actressModule.showsActressTab) return ids;
-    return [
-      for (final id in ids)
-        if (id != 'actress') id,
-    ];
-  }
+  /// 创建道友档案是否已读盘核对过（未核对完先显示加载，不闪创建页）。
+  bool _profileChecked = false;
 
-  /// 底部导航「演员库」tab（2026-11-30 游戏与门禁整套删除后
-  /// 常开）：入口指向火蚁版整搬主页 ActressNvkuPage（首页作品
-  /// 流/女优名单/收藏三页签）。
+  /// 上次升境弹窗结算时的总修为（null 表示还没读盘）；修为只涨不跌，
+  /// 跨过境界门槛时弹升境庆祝弹窗。
+  int? _lastLevelUpXp;
+
+  /// 升境庆祝弹窗是否正在显示（避免修为连续跳变时叠弹窗）。
+  bool _levelUpDialogShowing = false;
+
+  /// 底部导航「演员库」tab（2026-11-24 用户令：底部导航影视改成
+  /// 演员库）：2026-11-29 用户令演员库门降到筑基期
+  /// （unlockedActressLibrary，演员库自己的门），未到筑基显示
+  /// 上锁页；首页影视区门（unlockedVideo，元婴）是另一把锁、
+  /// 本批不动。门禁只看修为快照，不动修仙体系。
   Widget _actressLibraryTab() {
+    if (!CultivationService.instance.snapshot.unlockedActressLibrary) {
+      return _actressLockedBody();
+    }
+    // 入口口径（2026-11-30 整搬批定版）：演员库整模块以火蚁
+    // 版搬入，入口改指火蚁版主页 ActressNvkuPage（首页作品
+    // 流/女优名单/游戏收藏三页签）；凡人旧原生页
+    // （actress_library_native_page）与合并网页入口/桥/资源
+    // 随整搬退役删除（裁决见整搬报告）。
     return ActressNvkuPage(
       repository: XiuxianAppRepository.shared,
       store: LocalStore.instance,
+    );
+  }
+
+  /// 未到筑基期时的演员库上锁页：不露源名与站名，只写还差多少修为。
+  Widget _actressLockedBody() {
+    final snapshot = CultivationService.instance.snapshot;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.lock_outline, size: 48, color: moyiMutedOnDark),
+            const SizedBox(height: 16),
+            const Text(
+              '演员库需要筑基期',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '还差 ${snapshot.xpToActressLibrary} 修为（约 ${snapshot.episodesToActressLibrary} 集短剧）解锁，修为到了自动显示演员库。',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: moyiBodyOnDark),
+            ),
+            const SizedBox(height: 16),
+            MoyiGradientButton(
+              label: '去我的页看进度',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(builder: (_) => const MinePage()),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -775,7 +779,7 @@ class _RootShellState extends State<RootShell> {
       setState(() => _index = index);
       return;
     }
-    if (index != 0) return; // 只有首页有 feed 需要回顶
+    if (index != 1) return; // 只有首页有 feed 需要回顶
     final now = DateTime.now();
     final last = _lastHomeTabRepeatAt;
     if (last != null && now.difference(last).inMilliseconds < 800) return;
@@ -793,13 +797,20 @@ class _RootShellState extends State<RootShell> {
     // 短剧频道在推荐（视频流）与浅色页之间切换时，悬浮 dock 和系统导航栏
     // 要跟着换肤，所以停在壳层的 build 里监听。
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
+    // 修为变化时刷新导航栏：演员库入口到筑基期才由锁变正常。
+    CultivationService.instance.snapshotNotifier.addListener(
+      _onCultivationChanged,
+    );
     _bottomNavPrefs.addListener(_onBottomNavChanged);
     unawaited(_bottomNavPrefs.load());
-    // 演员库模块（2026-12-02）：装了就出底栏入口，卸了就没有；设置页
-    // 里关掉入口时即时摘掉，不用重启。
-    _actressModule.addListener(_onActressModuleChanged);
-    unawaited(_actressModule.load());
     _startBackend();
+    // 挂机游戏服务早启动：进游戏页之前定时器就跑起来，
+    // 切到影视区看视频时修为与元宝照涨。
+    unawaited(GameService.instance.ensureInitialized());
+    // 硬门槛：先读盘核对有没有创建过道友档案；没建档时主界面不挂，
+    // 只显示全屏创建人物界面（无跳过、无关闭、返回键也绕不过去），
+    // 建档落盘后才进主界面。
+    unawaited(_checkProfile());
   }
 
   void _onDramaChromeChanged() {
@@ -819,6 +830,67 @@ class _RootShellState extends State<RootShell> {
         const SnackBar(content: Text('至少保留一个页签')),
       );
     }
+  }
+
+  void _onCultivationChanged() {
+    if (mounted) setState(() {});
+    _maybeShowLevelUpDialog();
+  }
+
+  /// 读盘核对道友档案：核对完才决定显示创建页还是主界面，
+  /// 免得已建档的用户首帧先闪一下创建页。
+  ///
+  /// 读盘失败不许把界面永远挂在「正在读取本地数据…」上
+  /// （20261129 启动门加固）：记日志后照常置核对完成，按当前
+  /// 快照（读不到即默认未建档）走创建页/主界面判定。
+  Future<void> _checkProfile() async {
+    try {
+      await CultivationService.instance.ensureInitialized();
+    } catch (error, stack) {
+      AppLog.e('startup', '修仙档案读盘失败，按默认快照继续', error: error, stack: stack);
+    }
+    if (!mounted) return;
+    _lastLevelUpXp ??= CultivationService.instance.snapshot.totalXp;
+    setState(() => _profileChecked = true);
+  }
+
+  /// 修为跨过境界门槛时弹升境庆祝弹窗（列新解锁的内容区与成人站档位）。
+  /// 首次读盘只记基线不弹；弹窗显示期间的跳变先记着，关掉后重算再弹，
+  /// 不叠弹窗、不漏境界。
+  void _maybeShowLevelUpDialog() {
+    if (!mounted || _levelUpDialogShowing) return;
+    final currentXp = CultivationService.instance.snapshot.totalXp;
+    final lastXp = _lastLevelUpXp;
+    if (lastXp == null) {
+      _lastLevelUpXp = currentXp;
+      return;
+    }
+    if (currentXp <= lastXp) {
+      _lastLevelUpXp = currentXp;
+      return;
+    }
+    final crossed = crossedRealmIndexes(lastXp, currentXp);
+    if (crossed.isEmpty) {
+      _lastLevelUpXp = currentXp;
+      return;
+    }
+    _lastLevelUpXp = currentXp;
+    _levelUpDialogShowing = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _levelUpDialogShowing = false;
+        return;
+      }
+      await showCultivationLevelUpDialog(
+        context,
+        crossedRealmIndexes: crossed,
+        adultRegistryOrder: adultVideoSiteOrder,
+        newXp: currentXp,
+      );
+      _levelUpDialogShowing = false;
+      // 关掉后重算一次：弹窗期间又有跳变时补弹，不漏境界。
+      _maybeShowLevelUpDialog();
+    });
   }
 
   /// A backend (re)start already in flight. Retries tapped twice must not
@@ -968,49 +1040,106 @@ class _RootShellState extends State<RootShell> {
     );
   }
 
+  /// 游戏 / 观影切换钮：像 3D 换界面一样翻转切换——
+  /// 前半段旧界面转走（0→90 度），中点换 tab，
+  /// 后半段新界面转进来（90 度→0）。
+  /// 游戏切观影后游戏后台继续挂机（服务层定时器不停）；
+  /// 观影切游戏后正在播的视频暂停。
+  Future<void> _flipToTab(int index) async {
+    if (_flipping) return;
+    if (isWindowsDesktop) {
+      if (desktopTab.value == index) return;
+    } else if (_index == index) {
+      return;
+    }
+    _flipping = true;
+    if (index == 0) {
+      unawaited(NativePlayer.pauseOthers());
+    }
+    await _flipController.animateTo(
+      0.5,
+      duration: const Duration(milliseconds: 300),
+    );
+    if (!mounted) {
+      _flipping = false;
+      return;
+    }
+    if (isWindowsDesktop) {
+      desktopTab.value = index;
+    } else {
+      setState(() => _index = index);
+    }
+    await _flipController.animateTo(
+      1.0,
+      duration: const Duration(milliseconds: 300),
+    );
+    if (mounted) _flipController.value = 0;
+    _flipping = false;
+  }
+
+  /// 给翻转切换包一层 3D 旋转（带透视的 rotateY）。
+  Widget _flipWrap(Widget child) {
+    return AnimatedBuilder(
+      animation: _flipController,
+      builder: (context, child) {
+        final value = _flipController.value;
+        final angle =
+            value <= 0.5 ? value * math.pi : (1 - value) * math.pi;
+        return Transform(
+          transform: Matrix4.identity()
+            ..setEntry(3, 2, 0.0015)
+            ..rotateY(angle),
+          alignment: Alignment.center,
+          child: child,
+        );
+      },
+      child: child,
+    );
+  }
+
   @override
   void dispose() {
-    _actressModule.removeListener(_onActressModuleChanged);
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
+    CultivationService.instance.snapshotNotifier.removeListener(
+      _onCultivationChanged,
+    );
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
     _homeScroll.dispose();
+    _flipController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // （2026-11-30 游戏整套删除：原「创建道友档案」硬门槛随之
-    // 摘除，打开即主界面。）
+    // 硬门槛：读盘没核对完先显示加载；核对完未建档时只显示全屏创建人物
+    // 界面（创建页自带 PopScope 禁返回，没有跳过/关闭），建档落盘后
+    // 快照监听会重建、自动进主界面；本地服务在后台照常启动。
+    if (!_profileChecked) {
+      return const _BootLoading(label: '正在读取本地数据…');
+    }
+    if (!CultivationService.instance.snapshot.hasProfile) {
+      return CultivationCreatePage(
+        onCreated: () {
+          if (mounted) setState(() {});
+        },
+      );
+    }
     // 本地服务起不来也不整页拦死：还没出结果时只显示加载；一旦失败就进
     // 主界面、顶一条横幅提示部分功能不可用（见 [_degradedShell]），失败
     // 原因仍留在横幅里，重试点下去重新拉起核心。
     final backendDegraded = !_backendReady && _backendError != null;
     if (!_backendReady && !backendDegraded) {
-      return Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 16),
-                  const Text('正在启动本地服务...'),
-                  TextButton.icon(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const CachedBooksPage(),
-                      ),
-                    ),
-                    icon: const Icon(LucideIcons.download),
-                    label: const Text('离线阅读'),
-                  ),
-                ],
-              ),
+      return _BootLoading(
+        label: '正在启动本地服务...',
+        action: TextButton.icon(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const CachedBooksPage(),
             ),
           ),
+          icon: const Icon(LucideIcons.download),
+          label: const Text('离线阅读'),
         ),
       );
     }
@@ -1019,28 +1148,37 @@ class _RootShellState extends State<RootShell> {
       shell = ValueListenableBuilder<int>(
         valueListenable: desktopTab,
         builder: (context, index, _) {
-          AudioFloatingRouteScope.configure(context, hidden: index == 1);
-          return LazyIndexedStack(
-            index: index,
-            children: [
-              const HomePage(),
-              const DramaPage(),
-              _actressLibraryTab(),
-              const LivePage(),
-              LibraryPage(
-                onBrowse: () => desktopTab.value = 0,
-                onFindDrama: () => desktopTab.value = 1,
-              ),
-              const MinePage(),
-            ],
+          AudioFloatingRouteScope.configure(context, hidden: index == 2);
+          return _flipWrap(
+            LazyIndexedStack(
+              index: index,
+              children: [
+                GamePage(
+                  active: index == 0,
+                  onExit: () => desktopTab.value = 1,
+                  onOpenFilmTab: () => desktopTab.value = 3,
+                  onOpenDramaTab: () => desktopTab.value = 2,
+                  onSwitchToVideo: () => _flipToTab(3),
+                ),
+                const HomePage(),
+                DramaPage(active: index == 2),
+                _actressLibraryTab(),
+                const LivePage(),
+                LibraryPage(
+                  onBrowse: () => desktopTab.value = 1,
+                  onFindDrama: () => desktopTab.value = 2,
+                ),
+                const MinePage(),
+              ],
+            ),
           );
         },
       );
     } else {
-    AudioFloatingRouteScope.configure(context, hidden: _index == 1);
+    AudioFloatingRouteScope.configure(context, hidden: _index == 2);
     final palette = HomePalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isDramaTab = _index == 1;
+    final isDramaTab = _index == 2;
     // 短剧的推荐频道压在全屏视频流上，dock 用深色玻璃。
     final dramaOnVideo = isDramaTab && !dramaLightPageNotifier.value;
     // 墨水屏模式：本 build 由 Theme 变化触发重建（上面读了 Theme.of），
@@ -1052,12 +1190,19 @@ class _RootShellState extends State<RootShell> {
     final glassDark = !eink || isDark || dramaOnVideo;
     // OLED 纯黑只在深色外观下生效，浅色 / 墨水屏时该值为 false。
     final oled = oledActive();
-    final editingNav = _editingNav;
+    // 底栏编辑态：游戏页签选中时整条底栏隐藏（见下方
+    // bottomNavigationBar），编辑态也随之不生效。
+    final editingNav = _editingNav && _index != 0;
+    final actressUnlocked =
+        CultivationService.instance.snapshot.unlockedActressLibrary;
     final navUnselectedColor = eink
         ? Colors.black
         : (glassDark ? Colors.white.withValues(alpha: 0.65) : palette.muted);
     final navBar = EditableBottomNavBar(
-      tabs: bottomNavTabDefs(_visibleNavIds),
+      tabs: bottomNavTabDefs(
+        _bottomNavPrefs.visibleIds,
+        actressUnlocked: actressUnlocked,
+      ),
       // 当前页页签已被隐藏时 _pageTabIds[_index] 不在可见列表里，
       // 控件内无页签命中即无选中态，不会崩。
       selectedId: _pageTabIds[_index],
@@ -1159,63 +1304,55 @@ class _RootShellState extends State<RootShell> {
       // AnnotatedRegion 切走后会残留上一个页的样式。
       // 第 27 轮背景全换补漏：各页顶栏已是深底，状态栏图标一律浅色才看得清
       // （墨水屏白底除外，仍按原来的深色图标）。
-      body: Stack(
-        children: [
-          AnnotatedRegion<SystemUiOverlayStyle>(
-            value:
-                (lightSystemIcons
-                        ? SystemUiOverlayStyle.light
-                        : SystemUiOverlayStyle.dark)
-                    .copyWith(
-                      systemNavigationBarColor: dramaOnVideo
-                          ? Colors.black
-                          : (eink ? palette.canvas : moyiSheetFill),
-                      systemNavigationBarDividerColor: dramaOnVideo
-                          ? Colors.black
-                          : (eink ? palette.canvas : moyiSheetFill),
-                      systemNavigationBarIconBrightness: lightSystemIcons
-                          ? Brightness.light
-                          : Brightness.dark,
-                    ),
-            child: LazyIndexedStack(
-              index: _index,
-              children: [
-                HomePage(
-                  scrollController: _homeScroll,
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value:
+            (lightSystemIcons
+                    ? SystemUiOverlayStyle.light
+                    : SystemUiOverlayStyle.dark)
+                .copyWith(
+                  systemNavigationBarColor: dramaOnVideo
+                      ? Colors.black
+                      : (eink ? palette.canvas : moyiSheetFill),
+                  systemNavigationBarDividerColor: dramaOnVideo
+                      ? Colors.black
+                      : (eink ? palette.canvas : moyiSheetFill),
+                  systemNavigationBarIconBrightness: lightSystemIcons
+                      ? Brightness.light
+                      : Brightness.dark,
                 ),
-                const DramaPage(),
-                _actressLibraryTab(),
-                const LivePage(),
-                // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
-                // 切到短剧 tab。
-                LibraryPage(
-                  onBrowse: () => setState(() => _index = 0),
-                  onFindDrama: () => setState(() => _index = 1),
-                ),
-                const MinePage(),
-              ],
-            ),
+        child: _flipWrap(
+          LazyIndexedStack(
+            index: _index,
+            children: [
+              GamePage(
+                active: _index == 0,
+                onExit: () => setState(() => _index = 1),
+                onOpenFilmTab: () => setState(() => _index = 3),
+                onOpenDramaTab: () => setState(() => _index = 2),
+                onSwitchToVideo: () => _flipToTab(3),
+              ),
+              HomePage(
+                scrollController: _homeScroll,
+              ),
+              DramaPage(active: _index == 2),
+              _actressLibraryTab(),
+              const LivePage(),
+              // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
+              // 切到短剧 tab。
+              LibraryPage(
+                onBrowse: () => setState(() => _index = 1),
+                onFindDrama: () => setState(() => _index = 2),
+              ),
+              const MinePage(),
+            ],
           ),
-          // 两条最小化小条并排共存（2026-12-03 两批合流点）：
-          // whos 一键爬取（widgets/whos_crawl_face.dart）与数据
-          // 库市场导入（widgets/db_market_import_face.dart）各一
-          // 条，同挂 bottom:100 一个 Positioned 里纵向叠放；任一
-          // 条不最小化时自收零尺寸，不互相覆盖、不丢条。
-          const Positioned(
-            left: 16,
-            right: 16,
-            bottom: 100,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                WhosCrawlStrip(),
-                DbMarketImportStrip(),
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
-      bottomNavigationBar: SafeArea(
+      // 游戏 tab 全屏战场：底部导航藏掉，不遮战场；出游戏靠
+      // 游戏内「离开」钮或右上角「观影」切换钮。
+      bottomNavigationBar: _index == 0
+          ? null
+          : SafeArea(
         top: false,
         left: false,
         right: false,
@@ -1284,5 +1421,77 @@ class _RootShellState extends State<RootShell> {
         ? _localDataDegradedShell(shell)
         : shell;
     return backendDegraded ? _degradedShell(wrapped) : wrapped;
+  }
+}
+
+/// 启动/加载页（2026-12-04 用户令）：原来是个转圈，用户要「图标里的人物
+/// 头像胶卷跟着转」——改成把 App 图标裁成圆盘慢慢旋，像胶卷盘在卷，底下
+/// 一行文案；「离线阅读」这类入口原样挂在文案下面。
+///
+/// 透明圆裁 + 匀速旋转，不闪、不吃内存：图标是包内资源，一次解码复用。
+class _BootLoading extends StatefulWidget {
+  const _BootLoading({required this.label, this.action});
+
+  /// 文案：读盘/起服务两种。
+  final String label;
+
+  /// 文案下面的入口（启动服务时是「离线阅读」），没有就不占位。
+  final Widget? action;
+
+  @override
+  State<_BootLoading> createState() => _BootLoadingState();
+}
+
+class _BootLoadingState extends State<_BootLoading>
+    with SingleTickerProviderStateMixin {
+  // 9 秒一圈：看得见在转，又不至于转得人心慌。
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 9),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RotationTransition(
+                  turns: _spin,
+                  child: ClipOval(
+                    child: Image.asset(
+                      'assets/images/app_logo.webp',
+                      width: 132,
+                      height: 132,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  widget.label,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                if (widget.action != null) widget.action!,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

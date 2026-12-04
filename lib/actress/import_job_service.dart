@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -13,7 +12,8 @@ import '../services/import_debug_log.dart';
 import '../services/import_failure_record.dart';
 import '../services/import_memory_pragmas.dart';
 import '../services/sql_text_stream.dart';
-import '../services/site_library_bundle.dart';
+import '../services/site_library.dart';
+import '../services/source_registry.dart';
 import '../services/unified_import.dart';
 import 'actress_database.dart';
 import 'actress_db_import.dart';
@@ -241,6 +241,13 @@ class ImportJobService {
   );
 
   var _cancelled = false;
+
+  /// 批量任务（一键导入多份文件）里用户按过取消：粘性标志。
+  /// 单份取消只是把当前这份停掉，紧接着下一份 start() 又会把
+  /// 标志清成 false 接着跑——用户看到的就是「取消没反应」。
+  /// 粘性标志不随 start() 重置，页面循环靠它整批收手。
+  var _cancelSticky = false;
+
   var _startupChecked = false;
 
   bool get isRunning => state.value.running;
@@ -286,7 +293,10 @@ class ImportJobService {
     required ImportJobRunner runner,
   }) async {
     if (isRunning) return false;
-    _cancelled = false;
+    // 批量导入里按过取消：后续文件不再起跑（isCancelled 一开始
+    // 就是 true，各导入器第一次检查即收尾）。单份导入前页面会
+    // 调 clearCancel() 清掉，不会误伤。
+    _cancelled = _cancelSticky;
     _lastCheckpointAt = null;
     _lastCheckpointFraction = -1;
     _markerStartedAtIso = DateTime.now().toIso8601String();
@@ -306,24 +316,32 @@ class ImportJobService {
     final confirming = _confirmForeground();
     _foregroundConfirming = confirming;
     unawaited(confirming);
+    // 进度节流（2026-12-03 卡顿修复）：回放 SQL 时进度回调可能一秒
+    // 上千次，每次都整页重建＋过一次原生通道，列表就卡。这里按
+    // 「≥120ms 或进度跨过一个百分点」才发一次，观感不变、开销砍掉
+    // 一个数量级。检查点仍逐次判（它自己有阈值）。
+    var lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+    var lastFraction = -1.0;
     try {
       final outcome = await runner(
         (progress) {
           if (!isRunning) return;
+          _maybeCheckpoint(progress, sourceName);
+          final now = DateTime.now();
+          final due =
+              now.difference(lastEmitAt).inMilliseconds >= 120 ||
+              (progress.fraction - lastFraction).abs() >= 0.01;
+          if (!due) return;
+          lastEmitAt = now;
+          lastFraction = progress.fraction;
           state.value = ImportJobState(
             phase: ImportJobPhase.running,
             progress: progress,
             sourceName: sourceName,
           );
-          _maybeCheckpoint(progress, sourceName);
           unawaited(
             _foreground.update(
-              // 下载路（数据库市场批新增 kind）：statements 记
-              // 的是字节数，通知文案按 MB 报，不套「已处理 N 条」。
-              progress.kind == 'download'
-                  ? '${progress.phaseLabel}…已下载 '
-                        '${(progress.statements / 1048576).toStringAsFixed(1)} MB'
-                  : '${progress.phaseLabel}…已处理 ${progress.statements} 条',
+              '${progress.phaseLabel}…已处理 ${progress.statements} 条',
               progress.fraction,
             ),
           );
@@ -406,8 +424,23 @@ class ImportJobService {
 
   /// 用户取消：只置服务持有的取消标志，各导入器在执行间隙
   /// 检查后自行收尾（半成品不生效的先验后换口径不变）。
+  ///
+  /// 同时置粘性标志：批量导入（一键导入多份）里下一次 start()
+  /// 不会把取消抹掉，页面循环查 [cancelRequested] 后整批停。
   void cancel() {
+    _cancelSticky = true;
     if (isRunning) _cancelled = true;
+  }
+
+  /// 用户是否按过取消（含批量的粘性状态）：一键导入的循环每
+  /// 跑完一份就查一次，为真立刻收手，不再起下一份。
+  bool get cancelRequested => _cancelled || _cancelSticky;
+
+  /// 开新一轮导入之前清掉取消痕迹（单份导入、一键导入整批开头
+  /// 各调一次）。不清的话上一轮按过的取消会误伤这一次。
+  void clearCancel() {
+    _cancelled = false;
+    _cancelSticky = false;
   }
 
   /// 关掉结果提示（成功/失败/中断提示保留到下一次发起或
@@ -627,12 +660,15 @@ class ImportJobService {
       if (importedPath.isNotEmpty) {
         out.add('$importedPath.importing');
         out.add('$importedPath.importing-db');
-        // .sql.gz 导入的解压产物（<库名>.dbgunzip）：进程被杀
-        // 在解压中途时它也是残件，一并清（2026-12-01 导入闪
-        // 退修复批）。
+        // .db.gz 解压中转残件（导入加固批补）：中断在解压途
+        // 中时它留几个 GB 在私有目录，原清理清单漏了它。
         out.add('$importedPath.dbgunzip');
         out.add(magnetStagingPathFor(importedPath));
       }
+    } catch (_) {}
+    try {
+      final dir = await _supportDirectoryProvider();
+      out.add('${dir.path}/site_library/site_library.db.importing');
     } catch (_) {}
     return out;
   }
@@ -646,44 +682,16 @@ class UnifiedImportDispatch {
   UnifiedImportDispatch({
     required this.source,
     required this.importService,
+    required this.siteLibrary,
     this.onLibraryChanged,
-    this.runSniffInIsolate = false,
   });
 
   final ActressDbSource source;
   final ActressDbImportService importService;
+  final SiteLibraryService siteLibrary;
 
   /// 库换动后通知读库层重读（缺省关主库连接强制重读）。
   final Future<void> Function()? onLibraryChanged;
-
-  /// 认库放进单独 isolate 跑（2026-12-01 导入闪退修复批）：
-  /// .sql 认库要流式扫全程找尾部的库标记，GB 级文件在慢存
-  /// 储上能扫几分钟，放在主 isolate 里界面就跟着卡死、系统
-  /// 容易把进程判无响应收掉。管理页发起的导入传 true；单测
-  /// 与内存假文件保持 false（isolate 里读不到测试的假时钟
-  /// 等注入，且小文件没必要）。
-  final bool runSniffInIsolate;
-
-  /// 认库超时（isolate 路）：超时按失败收尾给中文提示，现有
-  /// 数据库一字不动。
-  static const sniffTimeout = Duration(minutes: 5);
-
-  Future<UnifiedImportKind> _sniff(
-    String path,
-    bool Function() isCancelled,
-  ) async {
-    if (!runSniffInIsolate) {
-      return UnifiedImportSniffer.sniff(path, isCancelled: isCancelled);
-    }
-    // 取消标志跨不过 isolate 边界：isolate 内不查取消，靠外
-    // 层超时与任务取消在结果回来后丢弃（导入尾段都还没起
-    // 跑，丢弃即全量取消，语义等价）。
-    final kind = await Isolate.run(
-      () => UnifiedImportSniffer.sniff(path),
-    ).timeout(sniffTimeout);
-    if (isCancelled()) throw const UnifiedImportSniffCancelled();
-    return kind;
-  }
 
   Future<void> _notifyLibraryChanged() async {
     final hook = onLibraryChanged;
@@ -712,23 +720,30 @@ class UnifiedImportDispatch {
         fraction: 0,
       ),
     );
+    // 认库逐块查取消（导入加固批）：GB 级文件全程扫时取消
+    // 立刻停，不再扫完才假装取消过。收件文件照常删。
     final UnifiedImportKind kind;
     try {
-      kind = await _sniff(path, isCancelled);
-    } on UnifiedImportSniffCancelled {
-      await _deleteSourceIfAsked(path, deleteAfter);
-      return const ImportJobOutcome(ok: false, error: '导入已取消');
-    } on TimeoutException {
-      await _deleteSourceIfAsked(path, deleteAfter);
-      return const ImportJobOutcome(
-        ok: false,
-        error:
-            '认库超时：文件太大或读取太慢，本次没有导入。'
-            '现有数据库没变，可以稍后重试。',
+      kind = await UnifiedImportSniffer.sniff(
+        path,
+        isCancelled: isCancelled,
       );
+    } on UnifiedImportSniffCancelled {
+      if (deleteAfter) {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+      return const ImportJobOutcome(ok: false, error: '导入已取消');
     }
     try {
       switch (kind) {
+        case UnifiedImportKind.siteLibrary:
+          return const ImportJobOutcome(
+            ok: true,
+            message: '站点已经内置在软件里，不用单独导入',
+          );
         case UnifiedImportKind.bundle:
           final tail = await _runSiteImport(
             File(path),
@@ -738,7 +753,7 @@ class UnifiedImportDispatch {
           return ImportJobOutcome(
             ok: tail.ok,
             message: tail.ok
-                ? '数据库导入成功：${tail.text ?? ''}'
+                ? '数据库导入成功，已激活：${tail.text ?? ''}'
                 : null,
             error: tail.ok ? null : '数据库没有导入：${tail.text ?? '未知原因'}',
             needsRefresh: tail.ok,
@@ -763,8 +778,8 @@ class UnifiedImportDispatch {
           return const ImportJobOutcome(
             ok: false,
             error:
-                '未知文件：这份文件认不出是什么库（不是女优库、'
-                '磁力库，也不是合并文件），没有导入。'
+                '未知文件：这份文件认不出是什么库（不是站点库、女优库、'
+                '磁力库，也不是三库合并文件），没有导入。'
                 '请确认文件没下错、没下坏。',
           );
       }
@@ -776,14 +791,6 @@ class UnifiedImportDispatch {
         } catch (_) {}
       }
     }
-  }
-
-  Future<void> _deleteSourceIfAsked(String path, bool deleteAfter) async {
-    if (!deleteAfter) return;
-    try {
-      final file = File(path);
-      if (await file.exists()) await file.delete();
-    } catch (_) {}
   }
 
   ImportJobOutcome _mirror(
@@ -829,9 +836,9 @@ class UnifiedImportDispatch {
       if (outcome.ok) {
         return (
           message: outcome.videos > 0
-              ? '导入成功：${outcome.videos} 部作品'
+              ? '导入成功，已激活：${outcome.videos} 部作品'
                     '${outcome.warnings.isEmpty ? '' : '\n${outcome.warnings.join('\n')}'}'
-              : '导入成功',
+              : '导入成功，已激活',
           error: null,
           needsRefresh: true,
         );
@@ -998,20 +1005,21 @@ class UnifiedImportDispatch {
     return outcome.replaced ? '$text；同名分类已更新为这一版' : text;
   }
 
+  Future<void> _syncSqlSites() async {
+    try {
+      await (SourceRegistry.instance as dynamic).syncSqlSites();
+    } catch (_) {}
+  }
+
   /// 合并文件（整份数据库）导入尾段（原管理页 _runSiteImport）。
-  /// 2026-11-30 内置站改版后直接调分段导入器：actress/magnet
-  /// 两段落位，site 段由导入器报「已随内置站改版移除」。
   Future<({bool ok, String? text})> _runSiteImport(
     File file, {
     required void Function(ImportJobProgress) onProgress,
     required bool Function() isCancelled,
   }) async {
     try {
-      final support = await getApplicationSupportDirectory();
-      final outcome = await SiteLibraryBundleImporter().importBundle(
-        sqlPath: file.path,
-        siteDbPath: '',
-        workDir: '${support.path}/bundle_import_work',
+      final outcome = await siteLibrary.importLocalFile(
+        localPath: file.path,
         onProgress: (progress) {
           onProgress(
             ImportJobProgress(
@@ -1024,21 +1032,17 @@ class UnifiedImportDispatch {
         },
         isCancelled: isCancelled,
       );
-      final resolved = outcome ??
-          const SiteLibraryImportOutcome(
-            ok: false,
-            error: '这份文件不是合并文件，没有导入',
-          );
+      if (outcome.ok) await _syncSqlSites();
       return (
-        ok: resolved.ok,
-        text: resolved.ok
-            ? (resolved.segmentResults.isNotEmpty
+        ok: outcome.ok,
+        text: outcome.ok
+            ? (outcome.segmentResults.isNotEmpty
                   ? [
-                      for (final r in resolved.segmentResults)
+                      for (final r in outcome.segmentResults)
                         if (r.ok) '${r.segmentLabel} ${r.detail ?? '已导入'}',
                     ].join('；')
                   : '已导入')
-            : (resolved.error ?? '未知原因'),
+            : (outcome.error ?? '未知原因'),
       );
     } catch (e, stack) {
       await ImportDebugLog.record(

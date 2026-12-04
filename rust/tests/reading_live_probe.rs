@@ -1,4 +1,4 @@
-//! 第 20 轮任务二：阅读区 38 站现网解析探针（live probe）。
+//! 第 20 轮任务二：阅读区 31 站现网解析探针（live probe）。
 //!
 //! 直接跑真实 Rust 解析器：每站 categories → 首分类 catalog(1) →
 //! 首条 detail（+ 各类一个通用词 search），只打印计数与首条标题，
@@ -54,21 +54,13 @@ const SITES: &[(&str, &str, &str)] = &[
     ("modu18", "comic", "斗罗"),
     ("nnhanman", "comic", "斗罗"),
     ("tencent", "comic", "斗罗"),
-    // 听书 13（后 7 个为 2026-12-02 自火蚁听书区补入；lrts 搜索需
-    // 登录，探针只打印不 assert，会看到报错，属预期）
+    // 听书 6
     ("tingyou", "audio", "言情"),
     ("hsvoice31", "audio", "言情"),
     ("hysxs", "audio", "言情"),
     ("ximalaya", "audio", "言情"),
     ("hongguo", "audio", "言情"),
     ("shuyinfm", "audio", "言情"),
-    ("bilibili", "audio", "言情"),
-    ("yuntu", "audio", "言情"),
-    ("bookan", "audio", "言情"),
-    ("lrts", "audio", "言情"),
-    ("tingshuwang", "audio", "言情"),
-    ("asmrmoon", "audio", "ASMR"),
-    ("asmrhoney", "audio", "ASMR"),
 ];
 
 #[tokio::test]

@@ -32,13 +32,6 @@ REQUIRED_LIBRARIES_BY_ABI = {
     "arm64-v8a": {
         "lib/arm64-v8a/libfqapi_core.so",
         "lib/arm64-v8a/libshortplay_crypto.so",
-        # The bytevc2 transcoder is compiled into jniLibs by its own CI
-        # step before packaging; requiring it here keeps a silent loss
-        # (failed copy, renamed output) from shipping a package whose
-        # bytevc2 verification tooling finds nothing on device. Only the
-        # arm64 set carries it: the transcoder is built for arm64 only
-        # and this product ships arm64 only.
-        "lib/arm64-v8a/libbvc2transcode.so",
         "lib/arm64-v8a/libflutter.so",
         "lib/arm64-v8a/libapp.so",
     },
@@ -277,64 +270,9 @@ def application_metadata(badging: str) -> dict:
 def certificate_digests(output: str) -> list[str]:
     values = re.findall(r"^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$",
                         output, re.MULTILINE)
-    # A rotation (dual-signed) package prints one signer per SDK range
-    # instead of the "Signer #N" form, e.g. "Signer (minSdkVersion=33,
-    # maxSdkVersion=2147483647) certificate SHA-256 digest: ...". Both
-    # certificates are real signers of the package and both belong in
-    # the digest set.
-    values += re.findall(
-        r"^Signer \(minSdkVersion=\d+, maxSdkVersion=\d+\) certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$",
-        output, re.MULTILINE)
     digests = sorted({value.replace(":", "").lower() for value in values})
     if not digests or any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in digests):
         raise VerificationError("apksigner did not return a valid signer certificate SHA-256 digest")
-    return digests
-
-
-def signer_sdk_ranges(output: str) -> list[tuple[int, int, str]]:
-    """Per-range signers of a rotation package, in apksigner's print order."""
-    ranges = []
-    for match in re.finditer(
-            r"^Signer \(minSdkVersion=(\d+), maxSdkVersion=(\d+)\) certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$",
-            output, re.MULTILINE):
-        digest = match.group(3).replace(":", "").lower()
-        if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
-            raise VerificationError("apksigner returned an invalid per-range signer digest")
-        ranges.append((int(match.group(1)), int(match.group(2)), digest))
-    return ranges
-
-
-SCHEME_LINES = (
-    ("v1", r"^Verified using v1 scheme \(JAR signing\): (true|false)\s*$"),
-    ("v2", r"^Verified using v2 scheme \(APK Signature Scheme v2\): (true|false)\s*$"),
-    ("v3", r"^Verified using v3 scheme \(APK Signature Scheme v3\): (true|false)\s*$"),
-    ("v3.1", r"^Verified using v3\.1 scheme \(APK Signature Scheme v3\.1\): (true|false)\s*$"),
-    ("v4", r"^Verified using v4 scheme \(APK Signature Scheme v4\): (true|false)\s*$"),
-)
-
-
-def verified_schemes(output: str) -> dict:
-    """Signature schemes apksigner verified, keyed by scheme name."""
-    schemes = {}
-    for name, pattern in SCHEME_LINES:
-        match = re.search(pattern, output, re.MULTILINE)
-        if match:
-            schemes[name] = match.group(1) == "true"
-    return schemes
-
-
-def lineage_digests(output: str) -> list[str]:
-    """Certificates of the v3 lineage embedded in an APK, root first.
-
-    The order is the chain order (each entry authorised the next), so it
-    is preserved rather than sorted: the first entry must be the signer
-    the installed base carries, the last the current signer.
-    """
-    values = re.findall(r"^Signer #\d+ in lineage certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$",
-                        output, re.MULTILINE)
-    digests = [value.replace(":", "").lower() for value in values]
-    if not digests or any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in digests):
-        raise VerificationError("apksigner did not return a valid signing certificate lineage")
     return digests
 
 
@@ -379,50 +317,6 @@ def version_name_argument(value: str) -> str:
         raise argparse.ArgumentTypeError(
             "Expected a semver triple such as 1.2.3 (the APK versionName, without a build number)")
     return version
-
-
-def verify_rotation(args: argparse.Namespace, report_dir: Path, report: dict,
-                    apk: Path, signer_jar: Path, java: str,
-                    signer_digests: list[str], verify_output: str,
-                    schemes: dict, lineage_from: str) -> None:
-    """Assert the v3 key-rotation contract on a dual-signed release APK.
-
-    Three assertions, all hard failures. (1) The v3 and v3.1 schemes both
-    verified: without v3.1 the new key never takes over on Android 13+,
-    and without v3 the lineage is not honoured below it. (2) The lineage
-    embedded in the APK reads back, starts at the certificate the
-    installed base carries, and ends at the expected current signer.
-    (3) The package's actual per-range signers are exactly the lineage
-    certificates, with the current signer owning the API 33+ range and
-    the lineage root the API 24-32 range below it -- the default
-    rotation form, in which the legacy key keeps signing for older
-    devices. If the rotation form is ever changed deliberately, this
-    function is the place that must change with it.
-    """
-    if not (schemes.get("v3") and schemes.get("v3.1")):
-        raise VerificationError(
-            "APK does not verify under both the v3 and v3.1 schemes; "
-            "a rotation package needs both")
-    report["checks"]["signature_schemes"] = "passed"
-    lineage_output = run_logged(
-        [java, "-jar", str(signer_jar), "lineage", "--in", str(apk), "--print-certs"],
-        report_dir, "apksigner-lineage.log")
-    chain = lineage_digests(lineage_output)
-    report["signature"]["lineage_certificate_sha256"] = chain
-    report["signature"]["expected_lineage_root_sha256"] = lineage_from
-    if chain[0] != lineage_from:
-        raise VerificationError(
-            "APK lineage does not start at the certificate the installed base carries")
-    if chain[-1] != args.expected_signer_sha256:
-        raise VerificationError("APK lineage does not end at the expected current signer")
-    if sorted(set(chain)) != signer_digests:
-        raise VerificationError("APK signers do not match the certificates in its lineage")
-    by_digest = {digest: low for low, _high, digest in signer_sdk_ranges(verify_output)}
-    if by_digest.get(args.expected_signer_sha256) != 33:
-        raise VerificationError("Current signer does not own the API 33+ range")
-    if by_digest.get(lineage_from) != 24:
-        raise VerificationError("Lineage root does not own the API 24-32 range")
-    report["checks"]["lineage"] = "passed"
 
 
 def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
@@ -510,21 +404,10 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
         "certificate_sha256": signer_digests,
         "signed": bool(signer_digests),
     }
-    schemes = verified_schemes(signature)
-    if schemes:
-        report["signature"]["schemes"] = schemes
     report["checks"]["signature"] = "passed" if signer_digests else "unsigned"
     if args.expected_signer_sha256 is not None:
         report["signature"]["expected_certificate_sha256"] = args.expected_signer_sha256
-        lineage_from = getattr(args, "expected_lineage_from_sha256", None)
-        if lineage_from is not None:
-            # Rotation form: the package legitimately carries two
-            # certificates, so the single-signer assertion below gives
-            # way to the lineage assertions (chain contents, per-range
-            # split, both schemes) in verify_rotation.
-            verify_rotation(args, report_dir, report, apk, signer, java,
-                            signer_digests, signature, schemes, lineage_from)
-        elif signer_digests != [args.expected_signer_sha256]:
+        if signer_digests != [args.expected_signer_sha256]:
             raise VerificationError("APK is not signed exclusively by the expected certificate")
         report["checks"]["expected_signer"] = "passed"
     elif not signer_digests:
@@ -558,13 +441,6 @@ def main() -> int:
     parser.add_argument("--report-dir", required=True, help="Directory for verification logs, JSON, and extracted libraries")
     parser.add_argument("--expected-signer-sha256", type=sha256_argument,
                         help="Require the APK's sole signing certificate to have this SHA-256 digest")
-    parser.add_argument("--expected-lineage-from-sha256", type=sha256_argument,
-                        help=("Require an APK Signature Scheme v3 rotation lineage that starts "
-                              "at this certificate (the signer the installed base carries). "
-                              "Requires --expected-signer-sha256 to name the lineage's final "
-                              "signer; the verifier then asserts the v3/v3.1 schemes, the "
-                              "lineage contents, and the per-range signer split instead of "
-                              "the single-signer assertion."))
     parser.add_argument("--expected-version-name", type=version_name_argument,
                         help=("Require the APK versionName to equal this semver triple, e.g. 1.2.3. "
                               "Tag builds pass the tag name with the leading v stripped; "
@@ -578,13 +454,6 @@ def main() -> int:
     if args.allow_unsigned and args.expected_signer_sha256 is not None:
         parser.error("--allow-unsigned contradicts --expected-signer-sha256: "
                      "a pinned certificate requires a signature")
-    if args.expected_lineage_from_sha256 is not None:
-        if args.allow_unsigned:
-            parser.error("--expected-lineage-from-sha256 contradicts --allow-unsigned: "
-                         "a lineage assertion requires a signed package")
-        if args.expected_signer_sha256 is None:
-            parser.error("--expected-lineage-from-sha256 requires --expected-signer-sha256 "
-                         "to name the lineage's final signer")
     report_dir = Path(args.report_dir).expanduser().resolve()
     # An arbitrary input name could otherwise collide with a log/report name.
     # Keeping the original APK outside the output tree makes that impossible.

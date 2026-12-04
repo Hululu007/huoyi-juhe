@@ -87,22 +87,11 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   /// 优先用缓存续读；未命中时保留离线阅读与详情页加载入口。
   Future<void> _open(MediaItem item, {bool importedResume = false}) async {
-    if (item.source.startsWith('engine:')) {
-      final siteId = item.source.substring('engine:'.length);
-      final seriesId = item.seriesId ?? item.id;
-      final startIndex = await EngineReadingStore.instance.lastIndex(
-        siteId,
-        seriesId,
-      );
-      if (!mounted) return;
-      await openDramaSitePlayback(
-        context,
-        siteId: siteId,
-        seriesId: seriesId,
-        title: item.title,
-        cover: item.cover,
-        startIndex: startIndex,
-      );
+    // 站内条目（任何内置源加进来的书/漫画/听书）统一走这条：站 id 与书目
+    // id 由 engineItemRef 兜底解析，老条目丢了 seriesId 也照样能开。
+    final engineRef = engineItemRef(item);
+    if (engineRef != null) {
+      await openEngineShelfItem(context, item, ref: engineRef);
       return;
     }
     if (ImportedBookStore.isLocalBookId(item.id)) {

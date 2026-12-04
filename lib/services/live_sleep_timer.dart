@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'live_settings.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 直播睡眠定时：对齐火蚁TV 的 SleepTimerController。
 ///
@@ -270,7 +271,7 @@ Future<void> _showLiveSleepDefaultPicker(BuildContext context) async {
     context: context,
     builder: (dialogContext) => Theme(
       data: ThemeData.dark(),
-      child: AlertDialog(
+      child: XpAlertDialog(
         backgroundColor: const Color(0xFF16171B),
         title: const Text('睡眠定时默认时长', style: TextStyle(fontSize: 15)),
         content: Column(

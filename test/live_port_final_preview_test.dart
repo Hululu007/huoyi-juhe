@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/live_page.dart';
+import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_epg.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
@@ -65,6 +66,8 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await CultivationService.instance.resetForTest();
+    await CultivationService.instance.ensureInitialized();
     sendFirstFrame = true;
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
@@ -150,6 +153,7 @@ void main() {
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
+    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -183,6 +187,10 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    CultivationService.instance.snapshotNotifier.value =
+        const CultivationSnapshot(
+          seconds: {CultivationCategory.novel: 6000.0},
+        );
   }
 
   Future<void> drainRetireTimer(WidgetTester tester) async {

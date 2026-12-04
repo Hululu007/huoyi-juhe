@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
+import '../services/gzip_sniff.dart';
 import 'actress_db_import.dart';
+import 'actress_db_kind.dart' show startsWithSqliteMagic;
 import 'actress_db_source.dart';
 import 'actress_sql_import.dart';
 
@@ -1033,7 +1035,38 @@ Future<MagnetStagingOutcome> buildMagnetStagingDb(
   ActressDbValidator? dbValidator,
 }) async {
   final lower = sourcePath.toLowerCase();
-  if (lower.endsWith('.sql') || lower.endsWith('.gz')) {
+  if (!lower.endsWith('.sql') &&
+      !lower.endsWith('.gz') &&
+      !lower.endsWith('.db')) {
+    return const MagnetStagingOutcome(error: '只认 .db、.sql 或 .sql.gz 文件');
+  }
+  // 分路按内容不按后缀（2026-12-01 导入嗅探批）：解压后头
+  // 是 SQLite 魔数走 .db 验法、其余走 SQL 导入器；嗅探失败
+  // 回落后缀分路。改名文件（二进制库叫 .gz、gzip 叫 .sql）
+  // 不再被后缀送错路。
+  var isDbFile = lower.endsWith('.db');
+  var isGzipFile = false;
+  try {
+    final raf = await File(sourcePath).open();
+    List<int> rawHead;
+    try {
+      rawHead = await raf.read(2);
+    } finally {
+      await raf.close();
+    }
+    isGzipFile = hasGzipMagic(rawHead);
+    final head = <int>[];
+    await for (final chunk in maybeGunzipStream(
+      File(sourcePath).openRead(),
+    )) {
+      head.addAll(chunk);
+      if (head.length >= 16) break;
+    }
+    if (head.isNotEmpty) isDbFile = startsWithSqliteMagic(head);
+  } catch (_) {
+    // 回落后缀分路（isDbFile 保持初值）。
+  }
+  if (!isDbFile) {
     // 组装接缝（20261127+3）：激活批把女优库版本门放进了共享
     // 导入器缺省路径；磁力库不是女优库、没有也不该有女优库版本
     // 字段，它的校验走磁力自己的两道尺（stagingIsMagnetLibrary
@@ -1051,24 +1084,53 @@ Future<MagnetStagingOutcome> buildMagnetStagingDb(
     }
     return MagnetStagingOutcome(stagingPath: stagingPath);
   }
-  if (lower.endsWith('.db')) {
-    final validation = await (dbValidator ?? validateActressDbFile)(
-      sourcePath,
-    );
-    if (!validation.ok) {
-      return MagnetStagingOutcome(error: validation.error ?? '文件校验没通过');
-    }
+  if (isGzipFile) {
+    // 压缩的 .db 本体：先解压落 staging 再验（校验只认
+    // SQLite 文件头，压缩形态直接验必死；这类文件此前按
+    // 后缀送 SQL 路同样导不进）。
     try {
       final stagingFile = File(stagingPath);
       await stagingFile.parent.create(recursive: true);
       if (await stagingFile.exists()) await stagingFile.delete();
-      await File(sourcePath).copy(stagingPath);
+      final sink = stagingFile.openWrite();
+      try {
+        await sink.addStream(
+          maybeGunzipStream(File(sourcePath).openRead()),
+        );
+      } finally {
+        await sink.close();
+      }
     } catch (e) {
       return MagnetStagingOutcome(error: '临时库落盘失败：$e');
     }
+    final gzValidation = await (dbValidator ?? validateActressDbFile)(
+      stagingPath,
+    );
+    if (!gzValidation.ok) {
+      try {
+        await File(stagingPath).delete();
+      } catch (_) {}
+      return MagnetStagingOutcome(
+        error: gzValidation.error ?? '文件校验没通过',
+      );
+    }
     return MagnetStagingOutcome(stagingPath: stagingPath);
   }
-  return const MagnetStagingOutcome(error: '只认 .db、.sql 或 .sql.gz 文件');
+  final validation = await (dbValidator ?? validateActressDbFile)(
+    sourcePath,
+  );
+  if (!validation.ok) {
+    return MagnetStagingOutcome(error: validation.error ?? '文件校验没通过');
+  }
+  try {
+    final stagingFile = File(stagingPath);
+    await stagingFile.parent.create(recursive: true);
+    if (await stagingFile.exists()) await stagingFile.delete();
+    await File(sourcePath).copy(stagingPath);
+  } catch (e) {
+    return MagnetStagingOutcome(error: '临时库落盘失败：$e');
+  }
+  return MagnetStagingOutcome(stagingPath: stagingPath);
 }
 
 /// staging 文件与目标库同目录时的缺省名（与魔蚁同名口径）。

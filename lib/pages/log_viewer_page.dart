@@ -16,6 +16,7 @@ import '../widgets/logs/log_entry_card.dart';
 import '../widgets/logs/log_filter_sheet.dart';
 import '../widgets/logs/log_viewer_chrome.dart';
 import '../widgets/settings/settings_widgets.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 enum _LogAction { copy, exportVisible, exportAll, exportBoth, share, clear }
 
@@ -479,7 +480,7 @@ class _LogViewerPageState extends State<LogViewerPage>
   Future<void> _confirmClear() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         backgroundColor: moyiSheetFill,
         title: const Text('清空当前视图', style: TextStyle(color: Colors.white)),
         content: const Text(

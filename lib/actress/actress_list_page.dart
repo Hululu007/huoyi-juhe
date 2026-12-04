@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'actress_av_style.dart';
 import 'actress_avatar.dart';
 import 'actress_database.dart';
@@ -16,6 +18,7 @@ import 'actress_json_fallback.dart';
 import 'actress_models.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_storage_access.dart';
+import 'all_files_access_prompt.dart';
 import 'actress_working_db.dart';
 import 'actress_neon.dart';
 import 'actress_nvku_cache.dart';
@@ -25,7 +28,6 @@ import 'actress_sql_import_section.dart';
 import 'actress_db_import.dart';
 import 'actress_db_kind.dart';
 import 'actress_db_manage_page.dart';
-import 'all_files_access_reminder.dart';
 import 'actress_adapter_models.dart';
 import 'whos_fallback.dart';
 import 'actress_adapter_repository.dart';
@@ -225,9 +227,9 @@ class _ActressListPageState extends State<ActressListPage> {
 
   var _sex = ActressSexFilter.all;
 
-  /// 名单页分类片整栏已于 2026-12-02 按用户令摘除：名单
-  /// 不再有分类筛选维度、默认全量出；分类作品页从演员
-  /// 库首页分类进入，不经名单页。
+  // 名单页分类片行已于 2026-12-02 按用户令整栏摘除：名单
+  // 恒为全量、不再有分类筛选维度（分类作品页仍由演员库首
+  // 页/详情页直达，不经本页）。
 
   var _sort = ActressSort.worksDesc;
 
@@ -296,9 +298,9 @@ class _ActressListPageState extends State<ActressListPage> {
 
   /// JavDB 段只在默认浏览态合并：JavDB 演员接口没有本地这
   /// 些筛选维度（性别只给了女优名单一路、没有演员搜索、
-  /// 站点筛选是本地库口径），用户一旦按本地维度筛选，名
-  /// 单回到纯本地口径，不拿 JavDB 段冒充筛选结果。男优筛
-  /// 选同理不合并（接口名单是女优名单）。
+  /// 站点筛选是本地库口径），用户一旦按本地维度筛选，名单
+  /// 回到纯本地口径，不拿 JavDB 段冒充筛选结果。男优筛选
+  /// 同理不合并（接口名单是女优名单）。
   bool get _javdbMergeEligible =>
       !_siteWorksMode &&
       _source == ActressSiteFilter.all &&
@@ -375,6 +377,8 @@ class _ActressListPageState extends State<ActressListPage> {
       _fallback.filmDb = _filmDbService = FilmLibraryService(database: _db);
     }
     _scrollController.addListener(_onScroll);
+    // 上次选的列数（2026-12-03）：宫格 2/3/4 列轮换，记住选择。
+    unawaited(_loadGridColumns());
     _searchController.addListener(_onSearchChanged);
     // 后台导入控制器：本页活着时导完立刻清缓存重读 + 弹提示；
     // 本页不在时结果留着，下次进来补弹（见 _consumeImportNotice）。
@@ -448,14 +452,16 @@ class _ActressListPageState extends State<ActressListPage> {
     // 不再由绑定定，见 actress_working_db.dart）。
     final bind = await ActressMytvBind.instance.ensureBound();
     if (!mounted || generation != _generation) return;
-    // 2026-12-01 权限提醒定版：绑定报缺全部文件访问权限
-    // （MYTV/db 直读撞权限、又没文件夹授权兜底）时主动弹窗
-    // 提醒去开，进程内只弹一次（见 AllFilesAccessReminder），
-    // 不挡下面读库流程。
     if (bind.needsPermission) {
-      unawaited(
-        AllFilesAccessReminder.maybeShow(context, needsPermission: true),
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || generation != _generation) return;
+        unawaited(
+          AllFilesAccessPromptCoordinator.instance.maybeShow(
+            context,
+            scene: AllFilesAccessPromptScene.mytvBind,
+          ),
+        );
+      });
     }
     if (_ownsFallback) {
       _fallback.bindLocalDirs(
@@ -511,8 +517,6 @@ class _ActressListPageState extends State<ActressListPage> {
     // _loadPage(reset) 会推进代次，这里只判 mounted，不再比代次。
     await _loadPage(reset: true);
     if (!mounted) return;
-    // 数据库里的分类读一次挂上行：同步跑完分类变了走
-    // _refreshAfterSync 再刷。
     // 不自动爬取（2026-11-20 用户令）：打开只读本地，不自动起爬、
     // 不后台自动续爬、不自动生成；只等用户手动点刷新/重试/同步。
   }
@@ -640,50 +644,41 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 不再要求先绑定 MYTV：导入直接落到内部工作库。
   Future<void> _startSqlImport() async {
     if (_sqlImportRunning) return;
-    // 选文件走 SAF 原生流式拷贝（2026-12-01 导入闪退修复
-    // 批）：原 file_selector 的 openFile 在安卓上把所选文件
-    // 整本读进进程内存，GB 级文件点选即爆。不按扩展名先筛
-    //（选择器放行全部文件），选完在下面按扩展名验、选错有
-    // 明确提示。拷进收件文件再走识别/导入（同数据库管理页
-    // 口径）；拷完这份临时授权即释放。
+    // 【导入加固批 2026-12-01】选文件改走 SAF 原生流：原
+    // file_selector 的 openFile 在安卓上选文件时就把整份文
+    // 件读进内存再过通道，GB 级 .sql/.db 点选即爆（同仓管
+    // 理页同批已改）。改走 ActressStoragePlugin 的 pickFile
+    // 拿授权 → copyDocument 原生分块拷进收件文件 → 临时授
+    // 权当场释放。不按扩展名先筛（安卓上会变成 MIME 过
+    // 滤、.sql 没有公认 MIME 会被藏掉），放行全部文件，选
+    // 完在下面按扩展名验、选错有明确提示。后续识别/导入
+    // 流程不动。
     final access = ActressStorageAccess.instance;
-    Map<String, Object?>? pickedMap;
-    try {
-      pickedMap = await access.pickFile();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('打不开文件选择器：${e.toString().split('\n').first}'),
-        ),
-      );
-      return;
-    }
+    final pickedMap = await access.pickFile();
     final pickedUri = pickedMap?['uri']?.toString() ?? '';
+    if (pickedUri.isEmpty) return; // 用户取消/选择器打不开。
     final pickedName = pickedMap?['name']?.toString() ?? '';
-    if (pickedUri.isEmpty || pickedName.isEmpty) return; // 用户取消选择。
     final String pickedPath;
     try {
-      final inbox = await ActressDbImportService().inboxFileFor(pickedName);
+      final inbox = await ActressDbImportService().inboxFileFor(
+        pickedName.isEmpty ? 'picked_file' : pickedName,
+      );
       await access.copyDocument(pickedUri, inbox.path);
-      if (!await inbox.exists() || await inbox.length() == 0) {
-        throw StateError('拷贝后文件不存在或为空');
-      }
       pickedPath = inbox.path;
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次')),
       );
+      if (isAllFilesAccessDeniedError(e)) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.databaseImport,
+        );
+      }
       return;
     } finally {
-      try {
-        final grants = await ActressDbGrantStore.load();
-        await access.prunePersistedGrants([
-          if (grants.treeUri != null) grants.treeUri!,
-          if (grants.fileUri != null) grants.fileUri!,
-        ]);
-      } catch (_) {}
+      await ActressMytvBind.instance.releaseTemporaryGrants();
     }
     final lower = pickedPath.toLowerCase();
     if (!lower.endsWith('.sql') &&
@@ -706,13 +701,16 @@ class _ActressListPageState extends State<ActressListPage> {
       kind = await _taskController.detectDbFileKind(pickedPath);
     } catch (e) {
       if (!mounted) return;
+      final friendly = ActressDbTaskController.friendlySqlImportError('$e');
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ActressDbTaskController.friendlySqlImportError('$e'),
-          ),
-        ),
+        SnackBar(content: Text(friendly)),
       );
+      if (isAllFilesAccessDeniedText(friendly)) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.databaseImport,
+        );
+      }
       return;
     }
     final dbPath = await actressWorkingDbPath();
@@ -803,6 +801,14 @@ class _ActressListPageState extends State<ActressListPage> {
         ),
       ),
     );
+    if (!notice.ok && isAllFilesAccessDeniedText(notice.error)) {
+      unawaited(
+        AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.databaseImport,
+        ),
+      );
+    }
   }
 
   /// 库内容被外部变更后（导入换库、表格更新、管理页删/恢复）
@@ -1131,6 +1137,8 @@ class _ActressListPageState extends State<ActressListPage> {
       // 清标志：名单为空进整页失败态（原因 + 重试钮），有旧名单
       // 时旧数据留着、只弹一句。
       try {
+        // 名单恒全量：不传分类集合（listPersons 默认空集合
+        // 即不按分类筛，2026-12-02 分类片行摘除后口径）。
         final raw = await _db
             .listPersons(
               sex: _sex,
@@ -1362,12 +1370,7 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 第一页缓存的 key：筛选条件的全部维度。任一维度变了就是另一个
   /// key。只用于主模式（站源模式有自己的列表，不走这份缓存）。
   String _pageCacheKey() {
-    return [
-      _sex.name,
-      _sort.name,
-      _query,
-      _source.siteId,
-    ].join('|');
+    return [_sex.name, _sort.name, _query, _source.siteId].join('|');
   }
 
   /// 把刚查回的第一页写进缓存（key 是当前筛选条件）。超过上限时
@@ -1583,9 +1586,12 @@ class _ActressListPageState extends State<ActressListPage> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.sort_rounded, size: 18),
+                const Icon(Icons.sort_rounded, size: 18, color: AvStyle.dim),
                 const SizedBox(width: 4),
-                Text(_sort.label),
+                Text(
+                  _sort.label,
+                  style: const TextStyle(color: AvStyle.warm, fontSize: 13),
+                ),
               ],
             ),
           ),
@@ -1606,6 +1612,14 @@ class _ActressListPageState extends State<ActressListPage> {
     // 版式令）；独立模式（showTitle）不需要。
     if (!widget.showTitle) _reportLeading();
     return Scaffold(
+      // 2026-12-02 真机实报修复：本页 Scaffold 原先没设底色、
+      // 默认吃主题 scaffoldBackgroundColor——浅色主题下是浅蓝
+      // 白 #EAF2F8，整片盖住宿主（女优库页）的 MoyiPageBack-
+      // ground 渐变，而本页文字全是 AvStyle 深底白字，结果
+      // 「白底白字看不见字」。改法：Scaffold 透明，内嵌时透
+      // 出宿主渐变（与页顶同底）；独立打开时 body 外层自铺
+      // 同款渐变（见 _withPageBackground）。
+      backgroundColor: Colors.transparent,
       // 2026-11-21 用户令：内嵌进女优库区域时宿主已有自己的顶栏，
       // 这里再渲染一个 AppBar 就是两条栏叠在一起（搜索框看着像压住了顶栏）。
       // 内嵌时改由 _buildEmbeddedToolbar 提供一条置顶工具栏。
@@ -1627,7 +1641,8 @@ class _ActressListPageState extends State<ActressListPage> {
             : Text('${overview.personsWithWorks} 位演员'),
         actions: _toolbarActions(),
       ),
-      body: Column(
+      body: _withPageBackground(
+        Column(
         children: [
           if (!widget.showTitle) _buildEmbeddedToolbar(colors),
           // 2026-11-22 用户令「把演员那一栏所有全部放最顶部」：全部/
@@ -1642,12 +1657,12 @@ class _ActressListPageState extends State<ActressListPage> {
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
               child: _buildSearchField(),
             ),
-          // 名单页分类片整栏已于 2026-12-02 按用户令摘除：
-          // 名单默认全量、不再有分类行与分类筛选（分类作品
-          // 页从演员库首页分类进入，不经名单页）。站源作品
-          // 模式有自己的分类行（下面那排），不在此列。
-          // 「标签」维度已于 2026-11-29 整维撤除：分类行下
-          // 方的标签入口行不再有（详情页自身的标签片不动）。
+          // 名单页分类片行（「三册全部/中文字幕/…」整排）
+          // 已于 2026-12-02 按用户令整栏摘除：名单恒全量。
+          // 分类作品页改由演员库首页/详情页直达；站源作品
+          // 模式自己的分类行（下面那排）是作品翻页、不在此列。
+          // 「标签」维度已于 2026-11-29 整维撤除（详情页自
+          // 身的标签片不动）。
           if (_siteWorksMode && _siteCategories.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
@@ -1692,10 +1707,16 @@ class _ActressListPageState extends State<ActressListPage> {
                           : '正在后台导入数据库…已导入 '
                                 '${_sqlImportProgress!.statements} 条'
                                 '（${(_sqlImportProgress!.fraction * 100).toStringAsFixed(0)}%）',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: const TextStyle(
+                        color: AvStyle.warm,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                   TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: AvStyle.accent,
+                    ),
                     onPressed: _cancelSqlImport,
                     child: const Text('取消'),
                   ),
@@ -1719,8 +1740,16 @@ class _ActressListPageState extends State<ActressListPage> {
             ),
           ),
         ],
+        ),
       ),
     );
+  }
+
+  /// 独立打开（showTitle）时给 body 铺 App 同款渐变底；内嵌
+  /// 时宿主女优库页已铺同一渐变，原样返回、透出宿主底（见
+  /// build 的 2026-12-02 注记）。
+  Widget _withPageBackground(Widget body) {
+    return widget.showTitle ? MoyiPageBackground(child: body) : body;
   }
 
 
@@ -1732,7 +1761,7 @@ class _ActressListPageState extends State<ActressListPage> {
       key: const ValueKey('actress-list-refresh'),
       tooltip: '刷新',
       visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.refresh_rounded),
+      icon: const Icon(Icons.refresh_rounded, color: AvStyle.text),
       onPressed: () {
         NvkuEntryCache.clearPersons();
         unawaited(_loadPage(reset: true));
@@ -1754,7 +1783,7 @@ class _ActressListPageState extends State<ActressListPage> {
               dimension: 18,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : const Icon(Icons.settings_outlined),
+          : const Icon(Icons.settings_outlined, color: AvStyle.text),
       onPressed: _openSettingsSheet,
     );
   }
@@ -1779,12 +1808,24 @@ class _ActressListPageState extends State<ActressListPage> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.public_outlined, size: 18),
+                    const Icon(
+                      Icons.public_outlined,
+                      size: 18,
+                      color: AvStyle.dim,
+                    ),
                     const SizedBox(width: 2),
-                    Text(_source.label),
+                    Text(
+                      _source.label,
+                      style: const TextStyle(
+                        color: AvStyle.text,
+                        fontSize: 13,
+                      ),
+                    ),
                   ],
                 ),
               ),
+            // 列数切换（2026-12-03）：2/3/4 列轮换。
+            _gridToggleButton(),
             // 手动刷新（2026-11-30 列表缓存令）：名单平常
             // 先出缓存不自动重拉，要新数据点这里强刷。
             _refreshButton(),
@@ -1798,14 +1839,18 @@ class _ActressListPageState extends State<ActressListPage> {
     return TextField(
       key: const ValueKey('actress-search'),
       controller: _searchController,
+      // 输入字与提示字走 AvStyle 深底口径（2026-12-02）：页面
+      // 底已统一深色渐变，不再吃主题墨色。
+      style: const TextStyle(color: AvStyle.text),
       decoration: InputDecoration(
         hintText: '搜名字或番号：中文 / 日文 / SSIS-123 都行',
-        prefixIcon: const Icon(Icons.search_rounded),
+        hintStyle: const TextStyle(color: AvStyle.dim),
+        prefixIcon: const Icon(Icons.search_rounded, color: AvStyle.dim),
         suffixIcon: _query.isEmpty
             ? null
             : IconButton(
                 tooltip: '清除搜索',
-                icon: const Icon(Icons.clear_rounded),
+                icon: const Icon(Icons.clear_rounded, color: AvStyle.dim),
                 onPressed: () => _searchController.clear(),
               ),
         border: const OutlineInputBorder(),
@@ -1826,7 +1871,8 @@ class _ActressListPageState extends State<ActressListPage> {
     if (external && leadingLifted) return const SizedBox.shrink();
     return Container(
       key: const ValueKey('actress-embedded-toolbar'),
-      color: Theme.of(context).scaffoldBackgroundColor,
+      // 不再自涂主题 scaffold 底色（2026-12-02）：那层浅色正
+      // 是「白底」来源之一，本行直接透出页面渐变底。
       padding: EdgeInsets.fromLTRB(external ? 12 : 10, 6, 2, 0),
       child: Row(
         children: [
@@ -1836,10 +1882,10 @@ class _ActressListPageState extends State<ActressListPage> {
               _overview == null
                   ? '演员库'
                   : '${_overview!.personsWithWorks} 位演员',
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: colors.onSurfaceVariant,
+                color: AvStyle.dim,
               ),
             ),
             ..._toolbarActions(),
@@ -1856,17 +1902,59 @@ class _ActressListPageState extends State<ActressListPage> {
     _reloadAfterFilterChange();
   }
 
+  /// 宫格列数（2/3/4 轮换，默认 3 列）；存本地，下次进来沿用。
+  static const _gridColumnsPrefKey = 'actress.grid.columns';
+  int _gridColumns = 3;
+
+  Future<void> _loadGridColumns() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final n = prefs.getInt(_gridColumnsPrefKey);
+      if (!mounted || n == null || n == _gridColumns) return;
+      if (n < 2 || n > 4) return;
+      setState(() => _gridColumns = n);
+    } catch (_) {}
+  }
+
+  Future<void> _saveGridColumns(int columns) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_gridColumnsPrefKey, columns);
+    } catch (_) {}
+  }
+
+  /// 列数切换钮：2→3→4→2 轮着来。卡片高度按列数重新配比例，
+  /// 四列时格子窄、名字仍能放一行两行。
+  Widget _gridToggleButton() {
+    final icon = switch (_gridColumns) {
+      2 => Icons.grid_view_rounded,
+      4 => Icons.view_comfy_rounded,
+      _ => Icons.grid_on_rounded,
+    };
+    return IconButton(
+      key: const ValueKey('actress-grid-toggle'),
+      tooltip: '切换列数（当前 $_gridColumns 列）',
+      icon: Icon(icon, color: AvStyle.dim),
+      onPressed: () {
+        final next = _gridColumns >= 4 ? 2 : _gridColumns + 1;
+        setState(() => _gridColumns = next);
+        unawaited(_saveGridColumns(next));
+      },
+    );
+  }
+
   /// 人物宫格布局：普通列表与姓名分组共用同一套格子尺寸。
   /// 2026-11-26 照 AvPlay 演员页改方形照片卡后格高重算：
   /// 照片（宽 × 0.85）+ 名字一行 + 部数一行 ≈ 宽 × 0.85 + 44，
   /// 0.80 时格高约 145（宽 116）刚好装下。间距照规格表
   /// （UI_SPEC.md：演员网格 3 列、间距 10dp）。
-  static const _gridDelegate = SliverGridDelegateWithFixedCrossAxisCount(
-    crossAxisCount: 3,
-    mainAxisSpacing: 10,
-    crossAxisSpacing: 10,
-    childAspectRatio: 0.80,
-  );
+  SliverGridDelegateWithFixedCrossAxisCount get _gridDelegate =>
+      SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: _gridColumns,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: _gridColumns >= 4 ? 0.70 : 0.80,
+      );
 
   /// 加载失败态（2026-11-26 加载优化）：原因 + 重试钮，替代原来
   /// 抛错后无声的永久转圈。主名单与站源作品网格共用。
@@ -1878,7 +1966,7 @@ class _ActressListPageState extends State<ActressListPage> {
           Text(
             '加载失败：$_loadError',
             key: const ValueKey('actress-list-load-error'),
-            style: TextStyle(color: colors.onSurfaceVariant),
+            style: const TextStyle(color: AvStyle.warm),
           ),
           const SizedBox(height: 12),
           FilledButton(
@@ -1902,28 +1990,31 @@ class _ActressListPageState extends State<ActressListPage> {
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
       padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
       decoration: BoxDecoration(
-        color: colors.surfaceContainerHigh,
+        // 深底上的字段填充（2026-12-02 配色对齐）：不再用主题
+        // 浅色容器面，条内文字一并走 AvStyle。
+        color: AvStyle.fieldFill,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
         children: [
-          Icon(
-            Icons.storage_rounded,
-            size: 15,
-            color: colors.onSurfaceVariant,
-          ),
+          Icon(Icons.storage_rounded, size: 15, color: AvStyle.dim),
           const SizedBox(width: 6),
           const Expanded(
             child: Text(
               '还没有导入数据库，先显示 JavDB 名单',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AvStyle.text,
+              ),
             ),
           ),
           TextButton(
             key: const ValueKey('actress-list-no-db-import'),
             style: TextButton.styleFrom(
+              foregroundColor: AvStyle.accent,
               minimumSize: const Size(0, 28),
               padding: const EdgeInsets.symmetric(horizontal: 6),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1934,6 +2025,7 @@ class _ActressListPageState extends State<ActressListPage> {
           TextButton(
             key: const ValueKey('actress-list-no-db-manage'),
             style: TextButton.styleFrom(
+              foregroundColor: AvStyle.accent,
               minimumSize: const Size(0, 28),
               padding: const EdgeInsets.symmetric(horizontal: 6),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1968,10 +2060,7 @@ class _ActressListPageState extends State<ActressListPage> {
           ? '该站暂无匹配人物'
           : '暂无人物';
       return Center(
-        child: Text(
-          emptyText,
-          style: TextStyle(color: colors.onSurfaceVariant),
-        ),
+        child: Text(emptyText, style: TextStyle(color: AvStyle.dim)),
       );
     }
     // 按名字排序时按姓名首字母分组显示（通讯录式）；JavDB
@@ -2099,10 +2188,7 @@ class _ActressListPageState extends State<ActressListPage> {
     if (_siteWorks.isEmpty) {
       final emptyText = _query.isNotEmpty ? '没有找到“$_query”' : '这个站暂时取不到作品';
       return Center(
-        child: Text(
-          emptyText,
-          style: TextStyle(color: colors.onSurfaceVariant),
-        ),
+        child: Text(emptyText, style: TextStyle(color: AvStyle.dim)),
       );
     }
     return GridView.builder(
@@ -2150,7 +2236,7 @@ class _ActressListPageState extends State<ActressListPage> {
                 entry.key,
                 key: ValueKey('actress-group-${entry.key}'),
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
+                  color: AvStyle.dim,
                   fontWeight: FontWeight.bold,
                 ),
               ),
@@ -2296,7 +2382,7 @@ class _JavdbActorGridCard extends StatelessWidget {
                       name: actor.name,
                       candidates: [actor.avatarUrl],
                       placeholder: Container(
-                        color: AvStyle.fieldFill,
+                        color: AvStyle.softBg,
                         alignment: Alignment.center,
                         child: const Icon(
                           Icons.image_outlined,
@@ -2362,7 +2448,7 @@ class _MissavActorGridCard extends StatelessWidget {
                   name: person.name,
                   candidates: [person.avatarUrl],
                   placeholder: Container(
-                    color: AvStyle.fieldFill,
+                    color: AvStyle.softBg,
                     alignment: Alignment.center,
                     child: const Icon(
                       Icons.image_outlined,

@@ -8,13 +8,11 @@ import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
 import '../models/media_item.dart';
 import '../services/api_client.dart';
-import '../services/bytevc2_transcode.dart';
 import '../services/app_log.dart';
 import '../services/drama_download_store.dart';
 import '../services/episode_source_cache.dart';
 import '../services/library_store.dart';
 import '../services/loopback_preheat.dart';
-import '../services/mpv_engine.dart';
 import '../services/mpv_subtitle_delivery.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
@@ -24,11 +22,12 @@ import '../services/player_panel_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../widgets/player/unified_chrome_spec.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
-/// MPV 画面模式 → media_kit Video 的 fit：等比铺满
+/// MPV 画面模式 → media_kit Video 的 fit（镜像批铺满）：等比铺满
 /// （zoom）放大裁边 cover、完整画面（fit）contain，与 EXO 面
 /// 同一档位语义；默认档位由 [PlayerPanelPreferences.loadFillScreen]
-/// 与存过的画面模式共同决定（未存恒完整显示，见偏好文件头）。
+/// 与存过的画面模式共同决定（未存恒铺满，见偏好文件头）。
 BoxFit mpvVideoFitForMode(PlayerDisplayMode mode) =>
     mode == PlayerDisplayMode.zoom ? BoxFit.cover : BoxFit.contain;
 
@@ -63,10 +62,10 @@ class MpvPlayerPage extends StatefulWidget {
     this.contentLoader,
     this.historyStore,
     this.store,
-    this.sourceScopeId,
     this.shortSeries = false,
     required this.onFallbackToExo,
     this.onSwitchToMdk,
+    this.onSourceFailed,
   });
 
   final String bookId;
@@ -79,10 +78,6 @@ class MpvPlayerPage extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(Chapter)? contentLoader;
   final ReaderStore? historyStore;
   final DramaDownloadStore? store;
-
-  /// 引擎站作用域 id（站点 id）：播放失败逐出站点链进程级取址缓存
-  /// 时拼键用，与 PlayerPage 同口径（站内入口传、其余不传）。
-  final String? sourceScopeId;
   final bool shortSeries;
 
   /// 切回 EXO：参数为当前集下标与当前播放位置，门面据此以全量
@@ -93,6 +88,11 @@ class MpvPlayerPage extends StatefulWidget {
   /// 以全量原始参数、不带 forceExo 重建，路由按新偏好落 MDK 页。
   /// 为空时改选 MDK 退化为切回 EXO（不丢用户所在集与位置）。
   final void Function(int episodeIndex, Duration? position)? onSwitchToMdk;
+
+  /// 本集地址播放失败时回调（见 PlayerPage.onSourceFailed）：
+  /// 本页在失败点先逐出自己的 [_sources] 条目，再经此逐出页外
+  /// 解析缓存，保证手动重试重新取址。
+  final void Function(Chapter episode)? onSourceFailed;
 
   @override
   State<MpvPlayerPage> createState() => _MpvPlayerPageState();
@@ -125,10 +125,9 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   bool _defaultSubApplied = false;
   String _subtitleLabel = '关闭';
 
-  /// 画面模式：与 EXO 面同一份落盘状态（loadMode＋
-  /// loadFillScreen 推导，见 _bootstrap），默认完整画面
-  /// （2026-11-30 18:52 用户更正：默认完整显示、铺满手动切）。
-  PlayerDisplayMode _displayMode = PlayerDisplayMode.fit;
+  /// 画面模式（铺满批）：与 EXO 面同一份落盘状态（loadMode＋
+  /// loadFillScreen 推导，见 _bootstrap），默认等比铺满。
+  PlayerDisplayMode _displayMode = PlayerDisplayMode.zoom;
   double _rate = 1.0;
   bool _controlsVisible = true;
   Map<String, dynamic>? _saved;
@@ -150,8 +149,6 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
               episode.itemId,
               tab: '短剧',
               mode: 'stream',
-              // 装了内置转码器就声明自己吃 bytevc2；否则核心维持原拒绝结论。
-              transcode: await Bytevc2TranscodeService.instance.available(),
             )),
       ),
     );
@@ -186,8 +183,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   }
 
   /// 画面模式推导（PlayerPage._loadPanelPreferences 同口径）：
-  /// 存过档位按档位、没存过按撑满开关（默认完整显示）。偏好读
-  /// 不到就保持默认完整画面，不挡起播。
+  /// 存过档位按档位、没存过按撑满开关（默认铺满）。偏好读不到
+  /// 就保持默认等比铺满，不挡起播。
   Future<void> _loadDisplayMode() async {
     try {
       final portrait =
@@ -205,7 +202,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
             : PlayerDisplayMode.fit;
       });
     } catch (_) {
-      // 偏好读不到：保持默认完整画面。
+      // 偏好读不到：保持默认等比铺满。
     }
   }
 
@@ -252,21 +249,6 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     }
   }
 
-  /// 播放失败后逐出两层取址缓存（页内 [_sources] 与站点链进程级
-  /// DramaPlaySourceCache）：不逐出，错误面的「重试」只是把同一条
-  /// 已证失效的地址原样再播一遍（2026-12-01 播放诊断批）。
-  void _evictFailedSource(Chapter episode) {
-    _sources.invalidate(episode.itemId);
-    final scopeId = widget.sourceScopeId;
-    if (scopeId != null && scopeId.isNotEmpty) {
-      DramaPlaySourceCache.instance.invalidate(
-        siteId: scopeId,
-        seriesId: widget.bookId,
-        videoId: episode.itemId,
-      );
-    }
-  }
-
   Future<void> _loadEpisode(int index) async {
     if (index < 0 || index >= widget.eps.length) return;
     final generation = ++_loadGeneration;
@@ -289,12 +271,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     final episode = widget.eps[index];
     try {
       final offline = await _offlineSource(episode);
-      final source =
-          offline ??
-          await Bytevc2TranscodeService.playable(
-            episode,
-            await _sources.request(episode).future,
-          );
+      final source = offline ?? await _sources.request(episode).future;
       if (_disposed || generation != _loadGeneration) return;
       if (offline != null && source.keyHex.isNotEmpty) {
         // 离线缓存是加密字节，解密在 EXO 宿主里，libmpv 读不了。
@@ -339,6 +316,14 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     }
   }
 
+  /// 失败逐出：页内取址缓存与页外解析缓存（站源）一起逐出本集，
+  /// 否则手动重试会原样命中同一条死地址（本页没有 EXO 页的
+  /// 静默回退阶梯，重试重新取址是唯一的自动备路）。
+  void _evictFailedSource(Chapter episode) {
+    _sources.invalidate(episode.itemId);
+    widget.onSourceFailed?.call(episode);
+  }
+
   /// 续播起点：显式入口位置只对入页那一集生效；其余按统一判定
   /// （集对上才套位置、看完不续）读本机历史——与内嵌播放同一套
   /// PlaybackResume.resumePositionForEpisode。
@@ -356,23 +341,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   Future<mk.Player?> _ensurePlayer() async {
     if (_player != null) return _player;
     try {
-      // 引擎外置第 1 步：安卓上 libmpv 在独立引擎包里，先经
-      // MpvEngine 对账＋跨包加载，再把库路径交给 media_kit；
-      // 不可用直接亮八因文案（正常路径已被门面引擎门拦下，
-      // 这里是直达本页时的第二道防线）。非安卓回内置形态，
-      // 与此前无参初始化一致。
-      final readiness = await MpvEngine.instance.ensureReady();
-      if (!readiness.isReady) {
-        if (!_disposed) {
-          setState(() {
-            _loading = false;
-            _errorText = readiness.status!.message;
-            _errorSuggestsExo = true;
-          });
-        }
-        return null;
-      }
-      mk.MediaKit.ensureInitialized(libmpv: readiness.libmpvPath);
+      mk.MediaKit.ensureInitialized();
       final player = mk.Player(
         configuration: const mk.PlayerConfiguration(
           title: 'fanren-mpv',
@@ -571,7 +540,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   Future<void> _showKernelDialog() async {
     final selected = await showDialog<PlaybackKernel>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: const Text('播放器内核'),
         content: Column(
           mainAxisSize: MainAxisSize.min,

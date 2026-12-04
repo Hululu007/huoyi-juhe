@@ -12,7 +12,7 @@ import 'package:fqapp/services/source_registry.dart';
 /// 背景：搜索页综合 tab 只查番茄后端，搜「神瞳」只出小说结果；「站源」
 /// 页签只搜站表站，还排除午夜 jar 内置站、不含核心阅读站。全局搜索
 /// （searchAllSites）以登记表为准全量查：站表行 + 登记条目（含午夜 jar
-/// 内置站）+ 核心阅读站 31 个，门禁沿用影视区境界分档口径。
+/// 内置站）+ 核心阅读站 38 个，门禁沿用影视区境界分档口径。
 class _FakeClient implements DramaSiteContentClient {
   _FakeClient({this.items = const [], this.error, this.delay = Duration.zero});
 
@@ -107,7 +107,7 @@ void main() {
     expect(ids, isNot(contains('original')));
     expect(ids, isNot(contains('remote_1')));
     expect(ids, isNot(contains('off_1')));
-    // 核心阅读站 31 个全收，阅读标记正确。
+    // 核心阅读站 38 个全收，阅读标记正确。
     final reading = targets.where((t) => t.readingCore).toList();
     expect(reading.length, coreReadingSiteIds.length);
     expect(reading.length, 38);
@@ -171,11 +171,11 @@ void main() {
       'ximalaya',
       'hongguo',
       'shuyinfm',
+      'tingshuwang',
+      'lrts',
       'bilibili',
       'yuntu',
       'bookan',
-      'lrts',
-      'tingshuwang',
       'asmrmoon',
       'asmrhoney',
     });
@@ -195,8 +195,8 @@ void main() {
     expect(targets.map((t) => t.id), ['dj69']);
   });
 
-  test('无门禁：成人站（含原最高档 missav）零进度即可搜', () {
-    final ids = globalSearchTargets(
+  test('门禁：高档成人站修为够了才放行，第 1 档与表外站 xp=0 可见', () {
+    List<String> idsAt(int xp) => globalSearchTargets(
       dramaSiteRows: const [
         DramaSite('mjv011', '🔞mjv011'),
         DramaSite('missav', '🔞MissAV'),
@@ -204,24 +204,56 @@ void main() {
       ],
       customEntries: const [],
       isBuiltinEnabled: (_) => true,
+      xp: xp,
       includeReadingCore: false,
     ).map((t) => t.id).toList();
 
-    expect(ids, containsAll(['mjv011', 'missav', 'plain1']));
+    // mjv011 是分档表首站（第 1 档；2026-11-29 门槛放低一级后
+    // xp 0 即开）；missav 钉在第 4 档（放低后 15000 开）。
+    expect(idsAt(0), ['mjv011', 'plain1']);
+    expect(idsAt(8000), containsAll(['mjv011', 'plain1']));
+    expect(idsAt(8000), isNot(contains('missav')));
+    expect(idsAt(15000), containsAll(['mjv011', 'missav', 'plain1']));
   });
 
-  test('无门禁：阅读成人站（含原最高档）默认可搜', () {
-    final ids = globalSearchTargets(
+  test('门禁：阅读成人站按阅读登记顺序分档，非成人阅读站始终可见', () {
+    List<String> readingIdsAt(int xp) => globalSearchTargets(
       dramaSiteRows: const [],
       customEntries: const [],
       isBuiltinEnabled: (_) => true,
+      xp: xp,
     ).map((t) => t.id).toList();
 
+    // 阅读成人站按登记顺序分档：buliang 居第 1 档（2026-11-29
+    // 放低后 xp 0 即开）；hsvoice31 居第 3 档（8000 开；
+    // 2026-12-02 听书补齐后名单 31→38 站、其下标档位随之
+    // 由第 4 档降为第 3 档，名单相对公式的固有结果）；
+    // aabook 不在成人表里，始终可见。
     expect(coreAdultReadingSiteIds, contains('buliang'));
     expect(coreAdultReadingSiteIds, contains('hsvoice31'));
-    expect(ids, contains('buliang'));
-    expect(ids, contains('hsvoice31'));
-    expect(ids, contains('aabook'));
+    expect(readingIdsAt(0), contains('buliang'));
+    expect(readingIdsAt(0), isNot(contains('hsvoice31')));
+    expect(readingIdsAt(0), contains('aabook'));
+    expect(readingIdsAt(15000), contains('hsvoice31'));
+  });
+
+  test('门禁谓词与影视区口径一致：归一化 id 同样被拦', () {
+    // 种子 id 与 jar id 归一化后撞上分档表，同样按档位拦（本谓词
+    // 只供内置侧站点用；用户导入站的豁免在 globalSearchTargets
+    // 里按条目来源限定，见 zone_gate_scope_test）。
+    expect(
+      globalSearchSiteVisible('seed_mjv011', 0, readingCore: false),
+      isTrue, // 第 1 档 2026-11-29 放低后门槛为 xp 0
+    );
+    expect(
+      globalSearchSiteVisible('seed_missav', 0, readingCore: false),
+      isFalse,
+    );
+    expect(
+      globalSearchSiteVisible('seed_missav', 15000, readingCore: false),
+      isTrue,
+    );
+    expect(globalSearchSiteVisible('plain1', 0, readingCore: false), isTrue);
   });
 
   test('聚合：三家假站都出结果 → 三组，站名/类型/阅读标记正确', () async {
@@ -331,6 +363,7 @@ void main() {
     final results = await searchAllSites(
       '神瞳',
       siteIds: {'no-such-site'},
+      xp: 0,
     );
     expect(results, isEmpty);
   });
@@ -341,12 +374,14 @@ void main() {
     final results = await searchAllSites(
       '神瞳',
       types: {ContentType.audio},
+      xp: 30000,
       clientResolver: (target) async {
         seen.add(target.id);
         return _FakeClient(items: [_item('1', '神瞳·${target.name}')]);
       },
     );
-    // 13 个听书站（含书音FM）全被搜到，且都走了阅读客户端标记。
+    // 13 个听书站（含书音FM 与 2026-12-02 新补 7 站）全被搜到，
+    // 且都走了阅读客户端标记。
     expect(seen.toSet(), {
       'tingyou',
       'hsvoice31',
@@ -354,11 +389,11 @@ void main() {
       'ximalaya',
       'hongguo',
       'shuyinfm',
+      'tingshuwang',
+      'lrts',
       'bilibili',
       'yuntu',
       'bookan',
-      'lrts',
-      'tingshuwang',
       'asmrmoon',
       'asmrhoney',
     });

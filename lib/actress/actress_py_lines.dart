@@ -10,13 +10,16 @@ import 'actress_models.dart';
 import 'actress_online_sources.dart' show actressCodeKey;
 
 /// py 复用在线源（2026-11-26 六源扩线口径修正）：AVDB、
-/// JavMenu、MemoJav 三源在组装树里已有现成 py 站源
-/// （assets/py_spiders/ 的 avdb.py / javmenu.py /
-/// memojav.py），不新写 Dart 取流，直接复用
-/// 既有 py 蜘蛛链做在线线路查询——与 who's py 链同路子：
-/// 按番号走仓库 searchProgress（蜘蛛 searchContent）→
-/// detail（detailContent）→ resolve（playerContent，
-/// parse=0 直链 + dict 头）。状态如实回填线路区/竞速。
+/// JavMenu、MemoJav、MJV 四源在组装树里已有现成 py 站
+/// 源（avdb.py / javmenu.py / memojav.py / chaoliu.py），
+/// 不新写 Dart 取流，直接复用既有 py 蜘蛛链做在线线路
+/// 查询——与 who's py 链同路子：按番号走仓库
+/// searchProgress（蜘蛛 searchContent）→ detail
+/// （detailContent）→ resolve（playerContent，parse=0
+/// 直链 + dict 头）。状态如实回填线路区/竞速。
+/// 第四槽位 2026-11-30 演员库站点更新批起由 MJV 顶替
+/// MissAV（照火蚁现行换法：演员库走 MJV；MissAV 的名册/
+/// 分类框架/详情页竞速 B 路不动，见本批报告）。
 class ActressPyLineSource {
   const ActressPyLineSource({
     required this.id,
@@ -35,23 +38,26 @@ class ActressPyLineSource {
 }
 
 /// py 复用线路表（顺序按 AvPlay「在线播放」页签的提及序：
-/// AVDB、JavMenu、MemoJav）。
-/// MissAV 原列第四（懒查询）——2026-11-30 MJV 新源令：
-/// 在线路区的 MissAV 槽位由新写的 MJV Dart 源顶替
-/// （actress_mjv_source.dart，行序位置不变），MissAV 退
-/// 出本表；其按番号直达详情的探活分支（[actressPyLine
-/// Probe] 的 missav 特判）保留不动，女优页竞速的
-/// MissAV 直达 B 路（actress_py_bridge）也不在本表、
-/// 不受影响。
+/// AVDB、JavMenu、MemoJav、MJV——第四位原是 MissAV，
+/// 2026-11-30 演员库站点更新批起由 MJV 顶替该槽位，显
+/// 示名照火蚁口径 'MJV'、站点/蜘蛛 id 是 'chaoliu'）。
 const kActressPyLineSources = <ActressPyLineSource>[
   ActressPyLineSource(id: 'avdb', label: 'AVDB'),
   ActressPyLineSource(id: 'javmenu', label: 'JavMenu'),
   ActressPyLineSource(id: 'memojav', label: 'MemoJav'),
+  ActressPyLineSource(id: 'chaoliu', label: 'MJV', lazy: true),
 ];
 
-/// 竞速里走 py 链的三路（MissAV 不在此列：女优页竞速已有
-/// who's/MissAV 直达详情的 B 路，不重复查）。
-const kActressPyRaceSourceIds = <String>['avdb', 'javmenu', 'memojav'];
+/// 竞速里走 py 链的四路（2026-11-30 演员库站点更新批起
+/// 加 MJV：chaoliu 蜘蛛按番号直达解析，与探活同口径走
+/// [actressPyLineProbe]；MissAV 不在此列：女优页竞速已有
+/// who's/MissAV 直达详情的 B 路，不重复查、B 路保留）。
+const kActressPyRaceSourceIds = <String>[
+  'avdb',
+  'javmenu',
+  'memojav',
+  'chaoliu',
+];
 
 /// 慢源表（2026-11-29 渐进接入批）：javmenu、memojav 按番
 /// 号实搜耗时 91–124 秒（上一批蜘蛛实拉实证），远超跨站探
@@ -60,6 +66,16 @@ const kActressPyRaceSourceIds = <String>['avdb', 'javmenu', 'memojav'];
 /// 在 javmenu 实搜 23 命中）。这两家只在自动接入/在线播放
 /// 区这一路单独放长时限后台探（见 [kActressSlowPyLineTimeout]），
 /// 不动跨站探活与竞速链的既有预算。
+///
+/// chaoliu（MJV）不进慢源表（2026-11-30 站点更新批核
+/// 实）：慢源口径针对的是「走蜘蛛 search 的源」——chaoliu
+/// 在 py 线路探活里与 MissAV 同形态、不走搜索，是按番号
+/// 直达详情（detail 吃 code_<番号>、蜘蛛内部先查索引
+/// buckets，见 [actressPyLineProbe] 与 ActressPyBridge.
+/// playChaoliuIndex 的既有生产路径），没有 91–124 秒的
+/// 搜索腿可放长；它唯一走搜索的现拉线（playChaoliuLive，
+/// 整链约 45 秒）在桥上自带独立超时预算、不经本探活。
+/// 与火蚁慢源表（同为 javmenu/memojav 两家）一致。
 const kActressSlowPyLineSourceIds = <String>{'javmenu', 'memojav'};
 
 /// 慢源在自动接入/在线播放区的探活总时限：覆盖实测最慢的
@@ -96,6 +112,11 @@ enum ActressPyLineProbeStatus { found, empty, failed }
 /// 三态版）：
 /// - MissAV 特殊：蜘蛛按番号直达详情（detailContent 吃番
 ///   号本身，与女优页竞速 B 路同口径），不走搜索；
+/// - MJV 特殊（2026-11-30 演员库站点更新批）：chaoliu 蜘
+///   蛛按番号直达详情（detailContent 吃 'code_<番号>'、回
+///   一集「正片$jpcode:<番号>」，resolve 时蜘蛛内部按番号
+///   解址），同样不走搜索——与 ActressPyBridge.
+///   playChaoliuIndex 的既有生产路径同一入口；
 /// - 其余三源：先 searchProgress 按番号搜，标题或 id 归一
 ///   后含番号才认命中（对不上不算找到、不拿别片充数），
 ///   再 detail + resolve 首集；
@@ -143,6 +164,12 @@ _actressPyLineProbeRun({
     Drama? drama;
     if (sourceId == 'missav') {
       drama = Drama(id: code.trim(), source: 'missav', title: code.trim());
+    } else if (sourceId == 'chaoliu') {
+      drama = Drama(
+        id: 'code_${code.trim()}',
+        source: 'chaoliu',
+        title: code.trim(),
+      );
     } else {
       final page = await repository.searchProgress(sourceId, code.trim());
       for (final item in page.items) {

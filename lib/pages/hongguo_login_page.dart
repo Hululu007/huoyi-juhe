@@ -7,6 +7,7 @@ import '../cloud_drive/cloud_drive_login.dart';
 import '../services/hongguo_account.dart';
 import '../services/hongguo_account_sync.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 红果账号页：手机号登录（主路）+ 扫码登录（备用）+ 账号主页
 /// （云端收藏 / 云端继续观看 / 预约 / 退出）。
@@ -106,7 +107,7 @@ class _HongguoLoginPageState extends State<HongguoLoginPage> {
   Future<void> _logout() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: const Text('退出红果账号'),
         content: const Text(
           '退出后停止自动同步，账号收藏、云端历史与预约不再显示。\n'
@@ -495,7 +496,7 @@ class _HongguoLoginPageState extends State<HongguoLoginPage> {
   void _showResumeDialog(HongguoCloudProgress item) {
     showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: Text(item.title.isEmpty ? '剧集 ${item.seriesId}' : item.title),
         content: Text(
           '云端续播点：第 ${item.episodeIndex + 1} 集，'

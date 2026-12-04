@@ -28,6 +28,7 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/import_debug_log.dart';
+import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/site_library_bundle.dart';
 import 'package:fqapp/services/sql_text_stream.dart';
 

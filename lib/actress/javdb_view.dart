@@ -248,32 +248,19 @@ class _JavdbActorPageState extends State<JavdbActorPage> {
       _loading = true;
       _error = '';
     });
-    // 本地合并段先起（2026-11-30 真机三报修复批）：不再等
-    // JavDB 回来才接——JavDB 超时/失败时本地作品也照常合
-    // 进来，头顶总数与列表不陪着一起吊死。
-    unawaited(_loadLocalMerge());
     try {
-      // 超时封顶（2026-11-30 真机三报修复批）：JavDB 接口在
-      // 真机网络下可能连不上又不报错，原来裸 await 会让整页
-      // 无限转圈、无超时无提示。20 秒封顶，超时落到下面的失
-      // 败态（原因＋重试），本地合并段照常在后台接上。
-      final rows = await _client
-          .actorMovies(widget.actor.id)
-          .timeout(const Duration(seconds: 20));
+      final rows = await _client.actorMovies(widget.actor.id);
       if (!mounted) return;
       setState(() {
         _movies = rows;
         _loading = false;
       });
+      unawaited(_loadLocalMerge());
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = error is TimeoutException
-            ? 'JavDB 作品加载超时（20 秒），请检查网络后重试'
-            : error is AppFailure
-            ? error.message
-            : '作品暂时拉不到，请稍后再试';
+        _error = error is AppFailure ? error.message : '作品暂时拉不到，请稍后再试';
       });
     }
   }
@@ -286,20 +273,14 @@ class _JavdbActorPageState extends State<JavdbActorPage> {
     try {
       final person = await findLocalActressByName(db, widget.actor.name);
       if (person == null || !mounted) return;
-      // 本地查询同样封顶（2026-11-30 真机三报修复批）：库查
-      // 询在真机上慢/卡时 15 秒放弃合并，不许拖住整页。
-      final total = await db
-          .countWorks(person.localId)
-          .timeout(const Duration(seconds: 15));
+      final total = await db.countWorks(person.localId);
       final works = total <= 0
           ? const <ActressWork>[]
-          : await db
-                .worksForPerson(
-                  person.localId,
-                  offset: 0,
-                  limit: total.clamp(1, 3000),
-                )
-                .timeout(const Duration(seconds: 15));
+          : await db.worksForPerson(
+              person.localId,
+              offset: 0,
+              limit: total.clamp(1, 3000),
+            );
       if (!mounted) return;
       setState(() {
         _localWorks = works;
@@ -360,7 +341,7 @@ class _JavdbActorPageState extends State<JavdbActorPage> {
                       name: actor.name,
                       candidates: [actor.avatarUrl],
                       placeholder: Container(
-                        color: AvStyle.fieldFill,
+                        color: AvStyle.softBg,
                         alignment: Alignment.center,
                         child: const Icon(
                           Icons.image_outlined,

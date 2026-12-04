@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2026.12.02+20261151
+version: 2026.12.21+20261221
 
 environment:
   sdk: ^3.12.2
@@ -129,34 +129,34 @@ flutter:
     - assets/config/config.json
     # bytevc2 转码验证页的最小转码样本（64x64、0.5 秒、H.264+AAC）。
     - assets/bytevc2/test_sample.mp4
+    # 创建人物界面的背景音乐：《修仙缘》15 秒片段循环播。
+    - assets/audio/xiuxianyuan.mp3
+    - assets/audio/thunder.mp3
+    - assets/audio/sword_clash.mp3
     - assets/jars/zakatv.jar
     - assets/jars/youtube.jar
     - assets/jars/one.jar
-    # 女优库索引（who's 视频目录 + 番号→女优映射 + 三站番号元
-    # 数据）已于 2026-12-03 插件化瘦身步骤 2 摘除内置：三件
-    # .txtgz 改走「女优库数据包」（com.fanren.plugin.data.
-    # actress_index，插件仓在架）装入，加载器双路（数据包优先、
-    # 资产兜底）见 lib/actress/index_data_store.dart。仓库文件
-    # 本体保留（数据包的源＋回退时把下面三行声明加回即可）：
-    # - assets/jav_code_meta.txtgz
-    # - assets/whos_video_catalog.txtgz
-    # - assets/whos_actress_map.txtgz
+    # 女优库内置索引（魔蚁 v63 同款 gzip 索引，只读不写盘）：
+    # who's 视频目录 + 番号→女优映射 + 三站番号元数据。
+    # 随包 whos.json（49MB）已删：2026-11-22 用户令最终口径，
+    # App 里不内置任何数据库与 JSON 种子，女优库只读外置库。
+    - assets/jav_code_meta.txt.gz
+    - assets/whos_video_catalog.txt.gz
+    - assets/whos_actress_map.txt.gz
     # 合并演员库页（123AV 外壳 + whos 女优库板块，单文件网页，
     # 演员库 tab 的界面；宿主与桥见 lib/actress/actress_library_*）。
     - assets/actress_library.html
-    - assets/stations/
-    # 内置直播清单（assets/stations/live/*.m3u）已于 2026-12-03
-    # 插件化瘦身步骤 3 摘除：23 个清单源全部改走插件仓在架的
-    # 直播 .exe 包（装后组装进 LiveSources.pluginSources），
-    # manifest 的 liveM3u 行随之摘净（平台行保留）。
+    - assets/site_library/
     - assets/config/filter.json
     - assets/config/device_pool.example.json
     - assets/filters/
     - assets/plugins/
     - assets/onekey_templates.json
-    # 统一分类浏览页数据同随女优库数据包交付（2026-12-03 瘦身
-    # 步骤 2），不再内置；回退时把下面一行声明加回即可：
-    # - assets/unified_video_categories.json
+    # 统一分类浏览页数据：200 核心视频站的静态分类按名归并
+    # （127 站有静态 CATS、1600 去重名；73 站无静态分类，见
+    # unified_category_work/NOTES.md）。标签部分预留 "tags"，
+    # 数据到了再接，不阻塞分类。
+    - assets/unified_video_categories.json
     - assets/py_tools/yijianxiepy.py
     - assets/py_tools/universal_spider_template.py
     - assets/images/app_logo.webp
@@ -169,6 +169,9 @@ flutter:
     # docs/research/short-drama-decompile-comparison-20260921.md §8）。
     - assets/images/drama/
     - assets/images/reader/
+    # 道友档案卡右侧精修人物大图（按性别切换，白发女修/蓝金男修）。
+    - assets/images/cultivation/
+    - assets/images/game/
     # 「上滑查看更多视频」的官方箭头动画（`more_wonderful_series_up_arrow.json`），
     # 原样复制、仅把填充色改为白色——官方运行时用 LottieValueCallback 强制
     # `@color/al`=#ffffffff（见同文档 §19）。

@@ -11,21 +11,12 @@ import '../../services/m3u_export.dart';
 import '../../services/m3u_export_db.dart';
 import '../../services/midnight_gate.dart';
 import '../../services/site_health_tracking_client.dart';
-import '../../services/site_open_debug_log.dart';
 import '../../services/xbpq_content.dart';
 import '../../services/source_registry.dart';
 import '../series_detail/moyi_detail_theme.dart';
-import 'home_design.dart';
 import 'home_feed_states.dart';
 import 'home_media_card.dart';
 import 'home_shelf.dart';
-
-/// 站点网格的卡片呈现：[home] 是首页同款（5:7 封面＋两行标题＋
-/// 分类行）；[actressWorks] 是演员库女优作品式（3:4 封面＋一行
-/// 标题＋强调色副行），只给目录下钻页（SiteFolderPage）用——
-/// 用户 2026-12-02 点名：文件夹点开后的作品网格要和演员库里
-/// 女优库作品一模一样，不许还是站点网格的摆法。
-enum DramaSiteCardStyle { home, actressWorks }
 
 /// 外站短剧列表：只在选了有取数客户端的站时出现，替掉原站首页流。
 /// 卡片点开走原始详情页与播放页，翻页用底部按钮，不走原站分页。
@@ -41,9 +32,6 @@ class DramaSiteGrid extends StatefulWidget {
     this.browseCategory,
     this.dbSink,
     this.columns = 3,
-    this.readingCore = false,
-    this.cardKind,
-    this.cardStyle = DramaSiteCardStyle.home,
   });
 
   final String siteId;
@@ -71,21 +59,6 @@ class DramaSiteGrid extends StatefulWidget {
 
   /// 存库目标；为空时不存，避免测试与未传库的页面触到真实 Hive。
   final M3uExportDbSink? dbSink;
-
-  /// 核心阅读站（小说 / 漫画 / 听书）单源网格：点卡走
-  /// [openDramaSiteItem] 时把核心阅读标记透传下去，客户端走
-  /// 阅读工厂（hongguo 这类与视频站撞 id 的站，登记表解析会
-  /// 抢先拿到视频客户端）。影视 / 短剧网格不传、行为不变。
-  final bool readingCore;
-
-  /// 卡片 kind 覆盖：阅读站按视频口径只能算出 'film'，卡片会
-  /// 挂错「影视」角标；阅读区网格按区传 'book' / 'manga' /
-  /// 'audio'。为空时沿用站名判据（影视 / 短剧行为不变）。
-  final String? cardKind;
-
-  /// 卡片呈现：默认 [DramaSiteCardStyle.home]，全站既有页面不
-  /// 受影响；目录下钻页传 actressWorks 对齐演员库作品网格。
-  final DramaSiteCardStyle cardStyle;
 
   @override
   State<DramaSiteGrid> createState() => _DramaSiteGridState();
@@ -119,8 +92,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 'film'（下标「影视」）。站名先问登记表（jar/py 内置站），再问
   /// 短剧站表；两边都没有时按影视站算，不拿首站名字冒充。
   String get _cardKind {
-    final override = widget.cardKind;
-    if (override != null) return override;
     final id = widget.siteId;
     final name =
         SourceRegistry.instance.customById(id)?.name ??
@@ -297,25 +268,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (!mounted) return;
     _client = client;
     if (client == null) {
-      // 失败原因上屏＋落盘（2026-11-30 真机三报修复批）：不
-      // 再只有「该站源当前不可用」一句兜底话——具体哪一道
-      // 门拒绝（未登记/已停用/代码文件没落盘/jar 配置不全
-      // 等）直接显示在失败卡上，并写进 MYTV/db/site_open_
-      // debug.log，用户截图或回传日志即可定点。
-      final reason = await SourceRegistry.instance.clientUnavailableReasonZh(
-        widget.siteId,
-      );
-      unawaited(
-        SiteOpenDebugLog.record(
-          siteId: widget.siteId,
-          siteName: siteName,
-          reasonZh: reason,
-        ),
-      );
-      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = reason;
+        _error = '该站源当前不可用';
         _errorIsTimeout = false;
       });
       return;
@@ -468,47 +423,25 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     // 视频卡片列数固定，不跟随书架的响应列数（窄屏/大字号会掉到
     // 两列、宽屏会到四列以上）：默认三列（短剧区），影视页传 4 列。
     final dramaGridColumns = widget.columns;
-    // 演员库作品式：列距/行距/页边距照演员库女优详情页作品网格
-    // （横 10、纵 14、边 12），卡宽按这套度量算，不套 homeGridGap。
-    final actressStyle = widget.cardStyle == DramaSiteCardStyle.actressWorks;
-    final cardWidth = actressStyle
-        ? (widget.gridWidth - 24 - (dramaGridColumns - 1) * 10) /
-              dramaGridColumns
-        : (widget.gridWidth - (dramaGridColumns - 1) * homeGridGap) /
-              dramaGridColumns;
+    final cardWidth =
+        (widget.gridWidth - (dramaGridColumns - 1) * homeGridGap) /
+        dramaGridColumns;
     final scaler = MediaQuery.textScalerOf(context);
     return SliverMainAxisGroup(
       slivers: [
         if (widget.showFilterBar && _filterGroups.isNotEmpty)
           SliverToBoxAdapter(child: _filterBar()),
         SliverPadding(
-          padding: EdgeInsets.symmetric(
-            horizontal: actressStyle ? 12 : homeGutter,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           sliver: SliverGrid(
-            gridDelegate: actressStyle
-                ? SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: dramaGridColumns,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 14,
-                    mainAxisExtent: folderWorkCardExtent(cardWidth, scaler),
-                  )
-                : SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: dramaGridColumns,
-                    crossAxisSpacing: homeGridGap,
-                    mainAxisSpacing: 20,
-                    mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
-                  ),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: dramaGridColumns,
+              crossAxisSpacing: homeGridGap,
+              mainAxisSpacing: 20,
+              mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
+            ),
             delegate: SliverChildBuilderDelegate((context, index) {
               final item = _items[index];
-              if (actressStyle) {
-                return SiteFolderWorkCard(
-                  item: item,
-                  kind: _cardKind,
-                  coverWidth: cardWidth,
-                  onTap: () => openDramaSiteItem(context, widget.siteId, item),
-                );
-              }
               return HomeMediaCard(
                 item: MediaItem(
                   id: item.id,
@@ -520,12 +453,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                   kind: _cardKind,
                 ),
                 coverWidth: cardWidth,
-                onTap: () => openDramaSiteItem(
-                  context,
-                  widget.siteId,
-                  item,
-                  readingCore: widget.readingCore,
-                ),
+                onTap: () => openDramaSiteItem(context, widget.siteId, item),
               );
             }, childCount: _items.length),
           ),
@@ -591,116 +519,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// 演员库作品式卡片格高：封面 3:4 + 6 + 标题一行（12.5）+ 2 +
-/// 副行一行（11.5）+ 余量 6。余量口径与演员库作品网格的格比
-/// 实测一致（其 0.53 格比里内容高之外多约 6px）；本站作品没有
-/// 独立的日期字段，比演员库作品少一行日期，格高因此略矮。
-double folderWorkCardExtent(double cardWidth, TextScaler scaler) =>
-    cardWidth * 4 / 3 +
-    6 +
-    scaler.scale(12.5) * 1.35 +
-    2 +
-    scaler.scale(11.5) * 1.35 +
-    6;
-
-/// 目录下钻页的作品卡：照演员库 AvWorkCard 的摆法——竖版 3:4
-/// 封面（圆角 8）在上，其下一行标题（12.5 粗）、强调色副行
-/// （11.5 粗）。站点条目只有标题/封面/备注三件数据：备注落
-/// 强调行（whos 作品的备注就是番号、与演员库番号行同位；帝皇
-/// 作品的备注是时长，是该条目唯一的副文本），不另编字段。
-/// 配色与演员库 AvStyle 同值（占位面 #191029、强调 #FF4FA3、
-/// 次字 #B4A5CE）：本组件在首页组件层，不反向依赖演员库模块，
-/// 数值在此对齐；封面取图走 StoryCover 同一条路（代理地址解
-/// 析＋失败重试都在），只把占位换成演员库式纯色面＋居中备注。
-class SiteFolderWorkCard extends StatelessWidget {
-  const SiteFolderWorkCard({
-    super.key,
-    required this.item,
-    required this.kind,
-    required this.coverWidth,
-    required this.onTap,
-  });
-
-  final DramaSiteItem item;
-  final String kind;
-  final double coverWidth;
-  final VoidCallback onTap;
-
-  static const _softBg = Color(0xFF191029);
-  static const _accent = Color(0xFFFF4FA3);
-  static const _dim = Color(0xFFB4A5CE);
-
-  @override
-  Widget build(BuildContext context) {
-    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
-    return HomePressable(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      semanticLabel: item.title,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: AspectRatio(
-              aspectRatio: 3 / 4,
-              child: StoryCover(
-                item: MediaItem(
-                  id: item.id,
-                  title: item.title,
-                  cover: item.cover,
-                  author: '',
-                  badge: '',
-                  ep: item.remark,
-                  kind: kind,
-                ),
-                cacheWidth: (coverWidth * pixelRatio).ceil(),
-                fallbackOverride: ColoredBox(
-                  color: _softBg,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Text(
-                        item.remark,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: _dim, fontSize: 11),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            item.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            item.remark,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: _accent,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

@@ -574,13 +574,13 @@ void main() {
       expect(find.byKey(const ValueKey('pan-media-wall-empty')), findsOneWidget);
       expect(find.text('某部电影.mkv'), findsNothing);
       // 切到文件夹：原有网格原样出现。
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       expect(find.text('电影收藏'), findsOneWidget);
       expect(find.text('某部电影.mkv'), findsOneWidget);
       // 切回媒体库：墙回来（此时缓存已有富集落下的负记录，
       // 墙或空态二者必居其一），文件夹网格卡消失。
-      await tester.tap(find.byKey(const ValueKey('pan-multimedia-back')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-wall')));
       await settle(tester);
       expect(
         find.byKey(const ValueKey('pan-media-wall-empty')).evaluate().isNotEmpty ||

@@ -22,6 +22,19 @@ import '../services/import_failure_record.dart';
 ///   可写，绕开 WAL 模式库在只读目录建不出 -shm 打不开的坑。
 /// - 镜像同步按大小+修改时间戳只拷变化的；拷贝走原生临时文件
 ///   落定，半截不算数，断了重进按戳记续上未完的。
+///
+/// 导入加固批（2026-12-01）三条：
+/// - 持久授权回收：安卓持久授权有总量上限，只取不放迟早撞顶
+///   新授权静默失效——每次新授权落档后调 [ActressStorageAccess
+///   .prunePersistedGrants] 只保留在用的，其余释放。
+/// - 元数据兜底：部分厂商提供方不给大小/时间戳（size=-1、
+///   mtime=0），此时信旧戳记不重拷（旧口径恒判已变、每冷启
+///   全量重拷几个 GB）；代价是这类机型换了同名文件镜像认不
+///   出来，靠重新授权后的一次性强制重拷主库兜底。
+/// - 只急拷主库：副库变化/新增先登记待拷（deferredDocs），
+///   不整目录全量拷（用户目录几个 GB 串行拷是「授权后重新
+///   读取」回不来的主因）；消费方需要哪本调 mirrorDocument
+///   按需补拷。
 
 /// SAF 授权拿到的一个 .db 文档。
 class ActressDbDocument {
@@ -66,7 +79,7 @@ typedef ActressListDbFilesFn =
 typedef ActressStatFn = Future<Map<String, Object?>?> Function(String uri);
 typedef ActressCopyFn = Future<int> Function(String uri, String destPath);
 typedef ActressHasGrantFn = Future<bool> Function(String uri);
-typedef ActressPruneGrantsFn = Future<int> Function(List<String> keepUris);
+typedef ActressPruneGrantsFn = Future<int> Function(Set<String> keepUris);
 typedef ActressCancelCopyFn = Future<void> Function(String destPath);
 
 /// 通道门面：方法可注入假实现做测试；默认走真平台通道，任何一步
@@ -79,7 +92,7 @@ class ActressStorageAccess {
     ActressStatFn? statDocument,
     ActressCopyFn? copyDocument,
     ActressHasGrantFn? hasGrant,
-    ActressPruneGrantsFn? pruneGrants,
+    ActressPruneGrantsFn? prunePersistedGrants,
     ActressCancelCopyFn? cancelCopy,
   }) : _pickTree = pickTree ?? _channelPickTree,
        _pickFile = pickFile ?? _channelPickFile,
@@ -87,7 +100,8 @@ class ActressStorageAccess {
        _statDocument = statDocument ?? _channelStatDocument,
        _copyDocument = copyDocument ?? _channelCopyDocument,
        _hasGrant = hasGrant ?? _channelHasGrant,
-       _pruneGrants = pruneGrants ?? _channelPruneGrants,
+       _prunePersistedGrants =
+           prunePersistedGrants ?? _channelPrunePersistedGrants,
        _cancelCopy = cancelCopy ?? _channelCancelCopy;
 
   ActressStorageAccess._()
@@ -97,7 +111,7 @@ class ActressStorageAccess {
       _statDocument = _channelStatDocument,
       _copyDocument = _channelCopyDocument,
       _hasGrant = _channelHasGrant,
-      _pruneGrants = _channelPruneGrants,
+      _prunePersistedGrants = _channelPrunePersistedGrants,
       _cancelCopy = _channelCancelCopy;
 
   static final instance = ActressStorageAccess._();
@@ -110,7 +124,7 @@ class ActressStorageAccess {
   final ActressStatFn _statDocument;
   final ActressCopyFn _copyDocument;
   final ActressHasGrantFn _hasGrant;
-  final ActressPruneGrantsFn _pruneGrants;
+  final ActressPruneGrantsFn _prunePersistedGrants;
   final ActressCancelCopyFn _cancelCopy;
 
   /// 弹系统目录选择器；用户取消/打不开回 null。
@@ -166,10 +180,8 @@ class ActressStorageAccess {
         destPath,
       ).timeout(const Duration(minutes: 5));
     } on TimeoutException {
-      // 超时只作废 Dart 侧的等待，管不了原生拷贝线程：不喊
-      // 停，它会一直占着原生单线程拷贝队列，后面的拷贝全堵
-      // 在它后面、镜像同步像死了一样（2026-12-01 导入闪退
-      // 修复批）。喊停失败也无妨，超时本身照常往上抛。
+      // 超时只作废 Dart 侧等待不够：原生单线程执行器还在拷，
+      // 后面的拷贝全排在它后面假死。喊停原生拷贝再抛超时。
       unawaited(cancelCopy(destPath));
       rethrow;
     } on PlatformException catch (e) {
@@ -182,22 +194,21 @@ class ActressStorageAccess {
     }
   }
 
-  /// 通知原生侧停掉 destPath 的在途拷贝（见 [copyDocument]
-  /// 的超时处理）。失败静默，绝不反噬调用方。
+  /// 喊停一份正在进行的原生拷贝（按目标路径）；没在拷就是
+  /// 空操作。失败自己吞掉（喊停是尽力而为）。
   Future<void> cancelCopy(String destPath) async {
     try {
       await _cancelCopy(destPath);
     } catch (_) {}
   }
 
-  /// 释放多余的持久授权，只保留 [keepUris] 里的：安卓持久
-  /// URI 授权有配额上限（128 起步），此前每次选目录/选文件
-  /// 都新拿一份、从不释放，攒满后新授权会静默拿不到、用户
-  /// 被迫反复授权（2026-12-01 导入闪退修复批）。回实际释放
-  /// 数；失败回 0，不抛错。
-  Future<int> prunePersistedGrants(List<String> keepUris) async {
+  /// 回收持久授权：只保留 [keepUris] 里的，其余逐份释放，
+  /// 回实际释放了几份。安卓持久授权有总量上限（老版本 128
+  /// 起），只取不放迟早撞顶、新授权静默拿不到。失败回 0，
+  /// 不抛错（回收是卫生动作，不挡正事）。
+  Future<int> prunePersistedGrants({required Set<String> keepUris}) async {
     try {
-      return await _pruneGrants(keepUris);
+      return await _prunePersistedGrants(keepUris);
     } catch (_) {
       return 0;
     }
@@ -268,18 +279,21 @@ class ActressStorageAccess {
         false;
   }
 
-  static Future<int> _channelPruneGrants(List<String> keepUris) async {
+  static Future<int> _channelPrunePersistedGrants(
+    Set<String> keepUris,
+  ) async {
     final released = await _channel.invokeMethod<Object?>(
       'releasePersistedGrantsExcept',
-      {'keep': keepUris},
+      {'keepUris': keepUris.toList()},
     );
     return (released as num?)?.toInt() ?? 0;
   }
 
   static Future<void> _channelCancelCopy(String destPath) async {
-    await _channel.invokeMethod<Object?>('cancelCopy', {
-      'destPath': destPath,
-    });
+    await _channel.invokeMethod<Object?>(
+      'cancelCopy',
+      {'destPath': destPath},
+    );
   }
 }
 
@@ -352,8 +366,7 @@ class ActressMirrorResult {
   /// 没有主库时为空字符串。
   final String mainDbPath;
 
-  /// 已在镜像目录里可用的 .db 路径（主库＋此前已镜像且没变
-  /// 的副库）。
+  /// 全部镜像好的 .db 路径（多库勾选扫这个目录用）。
   final List<String> dbPaths;
 
   /// 本次实际拷贝的文件数（0 = 全是旧的，没重拷）。
@@ -362,35 +375,29 @@ class ActressMirrorResult {
   /// 失败/缺主库的原因；正常时为空。
   final String? error;
 
-  /// 本次没拷的副库（新出现或已变化）：同步只急拷主库，副
-  /// 库留待真正要用时走 [ActressDbMirror.mirrorDocument]
-  /// 按需拷（2026-12-01 导入闪退修复批：授权目录里几个 GB
-  /// 的 .db 全量急拷就是「授权后重新读取」半天回不来、进
-  /// 程被拖死的主因之一）。
+  /// 本次没急拷的副库（新增/已变化）：只登记不拷贝，消费方
+  /// 需要时调 [ActressDbMirror.mirrorDocument] 按需补拷。
   final List<ActressDbDocument> deferredDocs;
 
   bool get ok => error == null && mainDbPath.isNotEmpty;
 }
 
-/// 镜像同步：把授权目录/文件里的主库 .db 拷进应用私有目录。
+/// 镜像同步：把授权目录/文件里的 .db 拷进应用私有目录。
 ///
 /// 只从源往镜像拷，绝不回写源（演员库只读定版）。戳记
 /// （`.mirror_stamps.json`：镜像名 → 大小+修改时间）存镜像目录里，
 /// 没变的库不重拷；不再授权的文件从镜像里清掉（只清戳记里有记
 /// 录的，不碰别的）。
 ///
-/// 2026-12-01 导入闪退修复批两处改口径：
-/// - 同步只急拷主库：副库没变且已在镜像里的照常可用，新出现
-///   或变了的只登记进 [ActressMirrorResult.deferredDocs]，
-///   真要用时 [mirrorDocument] 按需拷。旧口径把授权目录里
-///   每一本 .db 都整本急拷（用户目录里合计几个 GB），「授权
-///   后重新读取」能拖十几分钟、进程被系统收掉也不奇怪。
-/// - 提供方给不出大小/时间戳（都是未知）时不再一律判「变
-///   了」：有旧戳记且镜像文件与戳记大小对得上就信旧拷贝。
-///   旧口径在这种提供方上每个冷启都全量重拷，杀掉重进还是
-///   拷，像个死循环；代价是这种提供方上用户换了文件又不给
-///   元数据时察觉不到——重新授权一次会强制重拷主库兜底
-///   （见 ActressMytvBind 的 forceRecopyMain 传递）。
+/// 导入加固批（2026-12-01）改三处语义：
+/// - 只急拷主库：副库新增/变化登记进结果的 deferredDocs 不当
+///   场拷（整目录几个 GB 串行拷是冷启回不来的主因），消费方
+///   按需调 [mirrorDocument] 补拷；
+/// - 元数据未知（提供方不给大小/时间戳）时信旧戳记判没变，
+///   不再每轮重拷；[forceRecopyMain] 可一次性强制重拷主库
+///   （重新授权后兜底同名换文件认不出的情况）；
+/// - 同步全进程串行：多轮 ensureBound(refresh) 并发时后一轮
+///   排队，不让两个同步同写一个 .part。
 class ActressDbMirror {
   ActressDbMirror({required this.access});
 
@@ -408,12 +415,38 @@ class ActressDbMirror {
   static String mirrorNameFor(String relPath) =>
       relPath.replaceAll('/', '__');
 
+  /// 同步串行链（全进程一份）：ActressDbMirror 每次绑定都新建
+  /// 实例，实例级锁不住并发，串行只能挂在静态链上。
+  static Future<void> _syncChain = Future<void>.value();
+
   Future<ActressMirrorResult> sync({
     required Directory documentsDir,
     String? treeUri,
     ActressDbDocument? fileDoc,
     bool forceRecopyMain = false,
     bool cleanStaleMirrors = true,
+    bool Function()? isCancelled,
+  }) {
+    final run = _syncChain.then(
+      (_) => _syncNow(
+        documentsDir: documentsDir,
+        treeUri: treeUri,
+        fileDoc: fileDoc,
+        forceRecopyMain: forceRecopyMain,
+        cleanStaleMirrors: cleanStaleMirrors,
+        isCancelled: isCancelled,
+      ),
+    );
+    _syncChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<ActressMirrorResult> _syncNow({
+    required Directory documentsDir,
+    String? treeUri,
+    ActressDbDocument? fileDoc,
+    required bool forceRecopyMain,
+    required bool cleanStaleMirrors,
     bool Function()? isCancelled,
   }) async {
     final mirrorDir = Directory(
@@ -474,12 +507,11 @@ class ActressDbMirror {
     final stampFile = File(path.join(mirrorDir.path, _stampFileName));
     final stamps = _readStamps(stampFile);
 
-    // 3）主库急拷、副库只认没变的。主库拷失败整单失败；副
-    // 库新出现或变了的不在这一步拷（登记进 deferredDocs，
-    // 旧镜像若已过期先删掉，免得被当成新版用）。
+    // 3）逐个拷变化的。主库拷失败整单失败；副库失败跳过这一本
+    //（勾选列表里少一本，不拖垮主库）。
     final dbPaths = <String>[];
-    final deferredDocs = <ActressDbDocument>[];
     var copied = 0;
+    String? firstError;
     // 主库挑选：db/女优库.db 最优先，其次根下同名，再其次任意层级
     // 的同名文件。
     ActressDbDocument? mainDoc;
@@ -495,77 +527,65 @@ class ActressDbMirror {
     if (fileDoc != null && docs.isNotEmpty) {
       mainDoc = docs.first;
     }
-    final keptNames = <String>{
-      for (final doc in docs) mirrorNameFor(doc.relPath),
-    };
-    for (final doc in docs) {
+    final ordered = [
+      ?mainDoc,
+      for (final doc in docs)
+        if (!identical(doc, mainDoc)) doc,
+    ];
+    final keptNames = <String>{};
+    final deferredDocs = <ActressDbDocument>[];
+    for (final doc in ordered) {
       final mirrorName = mirrorNameFor(doc.relPath);
+      keptNames.add(mirrorName);
       final dest = File(path.join(mirrorDir.path, mirrorName));
       final stamp = stamps[mirrorName];
       final isMain = identical(doc, mainDoc);
-      final unchanged = _isUnchanged(doc, stamp, dest);
-      if (!isMain) {
-        if (unchanged) {
-          // 没变且已在镜像里：照常可用，戳记保留原值（提供
-          // 方给不出元数据时别把好戳记覆盖成未知值）。
-          if (doc.size >= 0 || doc.lastModifiedMs > 0) {
-            stamps[mirrorName] = {
-              'size': doc.size,
-              'lastModifiedMs': doc.lastModifiedMs,
-            };
-          }
-          dbPaths.add(dest.path);
-        } else {
-          // 过期旧镜像先删：内容已经不是源文件那一版，留着
-          // 会被误当新版打开。戳记一并摘掉，按需拷时重建。
-          if (stamp != null) {
-            try {
-              if (dest.existsSync()) dest.deleteSync();
-            } catch (_) {}
-            stamps.remove(mirrorName);
-          }
-          deferredDocs.add(doc);
-        }
+      final unchanged = _isUnchanged(
+        doc,
+        stamp,
+        dest,
+        isMain: isMain,
+        forceRecopyMain: forceRecopyMain,
+      );
+      if (!unchanged && !isMain) {
+        // 副库不当场拷：登记待拷，戳记不更新（下次同步仍认得
+        // 出它没跟上），旧镜像文件留着不清（还在授权里）。
+        deferredDocs.add(doc);
         continue;
       }
-      // 主库：没变（且没要求强制重拷）就直接用镜像。
-      if (unchanged && !forceRecopyMain) {
-        if (doc.size >= 0 || doc.lastModifiedMs > 0) {
-          stamps[mirrorName] = {
-            'size': doc.size,
-            'lastModifiedMs': doc.lastModifiedMs,
-          };
+      if (!unchanged) {
+        if (isCancelled?.call() ?? false) {
+          return ActressMirrorResult(
+            mirrorDir: mirrorDir,
+            mainDbPath: '',
+            dbPaths: dbPaths,
+            copiedCount: copied,
+            error: '镜像同步已取消',
+            deferredDocs: deferredDocs,
+          );
         }
-        dbPaths.add(dest.path);
-        continue;
-      }
-      if (isCancelled?.call() == true) {
-        return ActressMirrorResult(
-          mirrorDir: mirrorDir,
-          mainDbPath: '',
-          dbPaths: dbPaths,
-          copiedCount: copied,
-          deferredDocs: deferredDocs,
-          error: '镜像同步已取消',
-        );
-      }
-      try {
-        await access.copyDocument(doc.uri, dest.path);
-        if (!dest.existsSync() || dest.lengthSync() == 0) {
-          throw StateError('拷贝后文件不存在或为空');
+        try {
+          await access.copyDocument(doc.uri, dest.path);
+          if (!dest.existsSync() || dest.lengthSync() == 0) {
+            throw StateError('拷贝后文件不存在或为空');
+          }
+          copied++;
+        } catch (e) {
+          if (isMain) {
+            return ActressMirrorResult(
+              mirrorDir: mirrorDir,
+              mainDbPath: '',
+              dbPaths: dbPaths,
+              copiedCount: copied,
+              // 镜像错误会进绑定结果的 note 上界面：异常一律
+              // 过清洗，不许带英文原文（2026-11-29 专查批）。
+              error: '主库镜像失败：${sanitizeImportFailureReason('$e')}',
+              deferredDocs: deferredDocs,
+            );
+          }
+          firstError ??= '有库镜像失败：${sanitizeImportFailureReason('$e')}';
+          continue;
         }
-        copied++;
-      } catch (e) {
-        return ActressMirrorResult(
-          mirrorDir: mirrorDir,
-          mainDbPath: '',
-          dbPaths: dbPaths,
-          copiedCount: copied,
-          deferredDocs: deferredDocs,
-          // 镜像错误会进绑定结果的 note 上界面：异常一律
-          // 过清洗，不许带英文原文（2026-11-29 专查批）。
-          error: '主库镜像失败：${sanitizeImportFailureReason('$e')}',
-        );
       }
       stamps[mirrorName] = {
         'size': doc.size,
@@ -574,9 +594,9 @@ class ActressDbMirror {
       dbPaths.add(dest.path);
     }
 
-    // 4）清掉不再授权的旧镜像（只清戳记里记过的）。单文件
-    // 选文件这种局部同步不许清目录授权的镜像（传
-    // cleanStaleMirrors=false 跳过这一步）。
+    // 4）清掉不再授权的旧镜像（只清戳记里记过的；选文件拷
+    // 贝这类借用镜像目录的流程会传 cleanStaleMirrors=false，
+    // 防把目录镜像误删）。
     if (cleanStaleMirrors) {
       for (final oldName in stamps.keys.toList()) {
         if (keptNames.contains(oldName)) continue;
@@ -589,9 +609,7 @@ class ActressDbMirror {
     }
 
     // 5）落戳记。
-    try {
-      stampFile.writeAsStringSync(jsonEncode(stamps));
-    } catch (_) {}
+    _writeStamps(stampFile, stamps);
 
     if (mainDoc == null) {
       return ActressMirrorResult(
@@ -599,8 +617,8 @@ class ActressDbMirror {
         mainDbPath: '',
         dbPaths: dbPaths,
         copiedCount: copied,
+        error: firstError ?? '授权目录里没有 $mainDbFileName',
         deferredDocs: deferredDocs,
-        error: '授权目录里没有 $mainDbFileName',
       );
     }
     return ActressMirrorResult(
@@ -608,54 +626,67 @@ class ActressDbMirror {
       mainDbPath: path.join(mirrorDir.path, mirrorNameFor(mainDoc.relPath)),
       dbPaths: dbPaths,
       copiedCount: copied,
+      error: firstError,
       deferredDocs: deferredDocs,
     );
   }
 
-  /// 戳记比对：这本在镜像里的拷贝还是不是源文件当前这一版。
+  /// 一份文档与旧戳记比对是否没变。
   ///
-  /// - 提供方给了大小或时间戳：戳记两者都要对上、镜像文件
-  ///   在且大小对得上（大小未知时只看戳记）才算没变；
-  /// - 提供方两样都给不出（size<0 且时间戳 0，某些文档提供
-  ///   方/容器就是这样）：有旧戳记且镜像文件大小与戳记一致
-  ///   就信旧拷贝——旧口径一律判「变了」，在这种提供方上每
-  ///   个冷启全量重拷几个 GB，是重进死循环的根（见类注释）。
-  bool _isUnchanged(
+  /// 元数据齐（大小或时间戳至少给一样）时按值比对，镜像长度
+  /// 也要对上已知大小；元数据全缺（size=-1 且 mtime=0，部分
+  /// 厂商提供方不给）时比不出变化——信旧戳记判没变，不再每
+  /// 轮全量重拷。代价是这类机型在授权目录里换了同名文件镜像
+  /// 认不出来，靠 [forceRecopyMain] 在重新授权后一次性强制
+  /// 重拷主库兜底（且只对主库）。
+  static bool _isUnchanged(
     ActressDbDocument doc,
     Map<String, int>? stamp,
-    File dest,
-  ) {
-    if (stamp == null || !dest.existsSync()) return false;
+    File dest, {
+    required bool isMain,
+    required bool forceRecopyMain,
+  }) {
+    if (stamp == null) return false;
+    if (!dest.existsSync() || dest.lengthSync() == 0) return false;
     final metadataKnown = doc.size >= 0 || doc.lastModifiedMs > 0;
-    if (metadataKnown) {
-      if (stamp['size'] != doc.size ||
-          stamp['lastModifiedMs'] != doc.lastModifiedMs) {
-        return false;
-      }
-      return doc.size < 0 || dest.lengthSync() == doc.size;
+    if (!metadataKnown) {
+      return !(forceRecopyMain && isMain);
     }
-    final stampedSize = stamp['size'] ?? -1;
-    return stampedSize <= 0 || dest.lengthSync() == stampedSize;
+    if (stamp['size'] != doc.size ||
+        stamp['lastModifiedMs'] != doc.lastModifiedMs) {
+      return false;
+    }
+    if (doc.size >= 0 && dest.lengthSync() != doc.size) return false;
+    return true;
   }
 
-  /// 按需镜像一本（同步时被推迟的副库真正要用时调）：没变
-  /// 直接回现有镜像路径；要拷就拷这一本、落戳记。失败回
-  /// null（调用方给中文提示），不抛错。
+  /// 按需补拷一份待拷文档（同步时登记进 deferredDocs 的）：
+  /// 拷进镜像目录并更新戳记，成功回镜像路径，失败回 null。
   Future<String?> mirrorDocument({
     required Directory documentsDir,
     required ActressDbDocument doc,
   }) async {
-    final mirrorDir = Directory(path.join(documentsDir.path, mirrorDirName));
+    final mirrorDir = Directory(
+      path.join(documentsDir.path, mirrorDirName),
+    );
     try {
       mirrorDir.createSync(recursive: true);
     } catch (_) {
       return null;
     }
-    final stampFile = File(path.join(mirrorDir.path, _stampFileName));
-    final stamps = _readStamps(stampFile);
     final mirrorName = mirrorNameFor(doc.relPath);
     final dest = File(path.join(mirrorDir.path, mirrorName));
-    if (_isUnchanged(doc, stamps[mirrorName], dest)) return dest.path;
+    final stampFile = File(path.join(mirrorDir.path, _stampFileName));
+    final stamps = _readStamps(stampFile);
+    if (_isUnchanged(
+      doc,
+      stamps[mirrorName],
+      dest,
+      isMain: false,
+      forceRecopyMain: false,
+    )) {
+      return dest.path;
+    }
     try {
       await access.copyDocument(doc.uri, dest.path);
       if (!dest.existsSync() || dest.lengthSync() == 0) return null;
@@ -666,10 +697,17 @@ class ActressDbMirror {
       'size': doc.size,
       'lastModifiedMs': doc.lastModifiedMs,
     };
+    _writeStamps(stampFile, stamps);
+    return dest.path;
+  }
+
+  static void _writeStamps(
+    File stampFile,
+    Map<String, Map<String, int>> stamps,
+  ) {
     try {
       stampFile.writeAsStringSync(jsonEncode(stamps));
     } catch (_) {}
-    return dest.path;
   }
 
   static int _mainDocScore(ActressDbDocument doc) {

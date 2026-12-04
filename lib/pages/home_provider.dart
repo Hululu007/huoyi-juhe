@@ -351,17 +351,7 @@ MediaItem coreAdultRecommendItem(
     coreReadingRecommendItem(item, siteId, type);
 
 class HomeNotifier extends Notifier<HomeState> {
-  static const tabs = [
-    '全部',
-    '小说',
-    '短剧',
-    '影视',
-    '漫剧',
-    '漫画',
-    '听书',
-    '短篇',
-    '视频',
-  ];
+  static const tabs = ['全部', '小说', '短剧', '影视', '漫剧', '漫画', '听书', '视频'];
   static const tabKinds = {
     '小说': 'book',
     '短剧': 'video',
@@ -371,10 +361,6 @@ class HomeNotifier extends Notifier<HomeState> {
     '漫剧': 'manju',
     '漫画': 'manga',
     '听书': 'audio',
-    // 首页「短篇」是番茄 UGC 短故事 tab（走独立的短故事流，不拉书城流）：
-    // 与影视同法，tabType 不给；种类 book 只对齐服务端 tab_type 103 的
-    // 归类口径，内容区由短故事组件自理（见 isUgcTab 的加载短路）。
-    '短篇': 'book',
     // The 短剧 tab's 推荐 channel. `BookstoreTabType.video_feed = 16`; the
     // bookstore strip happens to label 16 「视频」, while the seriesmall tab
     // shows the same feed under 「推荐」 (用户截图与 ap3.xml 的兜底名都如此).
@@ -428,17 +414,6 @@ class HomeNotifier extends Notifier<HomeState> {
   /// 频道（推荐），不许被网盘特判抢走，故缺省关、只首页开。
   bool isPanTab(int tabIndex) =>
       panTabEnabled && usesLocalTabs && tabIndex == panTabIndex;
-
-  /// 首页「短篇」档在本地表里的下标：以 homeCategories 里「短篇」的
-  /// 位置为准（与本地 tabs 的「短篇」位同格），不写死数字。
-  int get ugcTabIndex =>
-      homeCategories.indexWhere((c) => c.label == ugcHomeCategoryLabel);
-
-  /// 这一格是不是短篇档：只认首页实例（[ugcTabEnabled]）+ 本地表
-  /// 口径，与网盘档同法。短篇档不拉书城流：内容区直接画短故事流，
-  /// 加载路径只置空闲态（见 load 与 _loadInitial 的短路）。
-  bool isUgcTab(int tabIndex) =>
-      ugcTabEnabled && usesLocalTabs && tabIndex == ugcTabIndex;
 
   ({String name, String kind, int? tabType}) identityOf(int tabIndex) {
     if (isPanTab(tabIndex)) {
@@ -515,10 +490,6 @@ class HomeNotifier extends Notifier<HomeState> {
   /// [isPanTab] 的说明），短剧页实例保持关闭。
   final bool panTabEnabled;
 
-  /// 首页短篇档特判开关：与网盘同法，只有首页的 homeProvider 打开，
-  /// 短剧页实例保持关闭（见 [isUgcTab]）。
-  final bool ugcTabEnabled;
-
   /// 短剧区随机显示开关：只有短剧页的 dramaProvider 打开。
   ///
   /// 打开时，每批新到的卡片在落表前洗一次牌——用户每次打开短剧区
@@ -526,6 +497,13 @@ class HomeNotifier extends Notifier<HomeState> {
   /// 重排，追加页只洗新批次再接上，分页去重（`seen` 集）与服务端游标
   /// 都与顺序无关，不重不漏。首页实例保持关闭、原序不动。
   final bool shuffleOnLoad;
+
+  /// 是否用落地缓存续接上次停留的那张卡（`HomeFeedCache`）。
+  ///
+  /// 短剧页实例关掉它（用户 2026-12-18 令：每次进去都要随机，不能接着
+  /// 上次的顺序播）。关掉后 [load] 一律当整页替换处理，快照既不播种
+  /// 列表也不参与去重，随机洗牌就直接决定首卡。
+  final bool resumeFeedCache;
 
   /// 洗牌种子来源（测试缝）：缺省用系统随机源，每次 [load] 新起一个
   /// [Random]；测试注入固定/序列种子即可断言两次打开顺序不同。
@@ -559,8 +537,8 @@ class HomeNotifier extends Notifier<HomeState> {
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.panTabEnabled = false,
-    this.ugcTabEnabled = false,
     this.shuffleOnLoad = false,
+    this.resumeFeedCache = true,
     int Function()? shuffleSeedSource,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
        _shuffleSeedSource = shuffleSeedSource, // ignore: prefer_initializing_formals
@@ -661,6 +639,9 @@ class HomeNotifier extends Notifier<HomeState> {
   /// at that card and the network response is appended after it, so the video
   /// on screen never flips to a different one (official landing-cache flow,
   /// `Se` → `sf(listOf(cache))` + `Te` → `uf` append).
+  /// 首屏自动重试计数（见 load 的 catch 分支）：成功一次就归零。
+  int _autoRetries = 0;
+
   Future<void> load({bool manualRefresh = false}) async {
     final tabIndex = state.tabIndex;
     final generation = ++_generation;
@@ -684,25 +665,11 @@ class HomeNotifier extends Notifier<HomeState> {
       );
       return;
     }
-    // 短篇档同法短路：内容区直接画短故事流（ugcStoriesProvider 自理），
-    // 这里只置空闲态，不许落到下面的书城流/搜索兜底里去搜「短篇」。
-    if (isUgcTab(tabIndex)) {
-      feed.loaded = true;
-      feed.hasMore = false;
-      state = state.copyWith(
-        items: const [],
-        cells: const [],
-        cellsTabIndex: tabIndex,
-        isLoading: false,
-        isLoadMore: false,
-        hasMore: false,
-        clearError: true,
-      );
-      return;
-    }
     // Stale-while-revalidate: show the last rendered cards while the network
     // refresh runs. The cursors stay reset, so the response replaces page one.
-    final snapshot = manualRefresh ? null : _feedCache?.load(tabIndex);
+    final snapshot = (manualRefresh || !resumeFeedCache)
+        ? null
+        : _feedCache?.load(tabIndex);
     if (snapshot != null) {
       final resumeIndex = snapshot.lastVid == null
           ? -1
@@ -808,6 +775,7 @@ class HomeNotifier extends Notifier<HomeState> {
       // 下一次冷启动成立。整页替换立即落盘，并清掉翻页留下的待写防抖。
       _saveDebounce?.cancel();
       _dirtySaveTabs.clear();
+      _autoRetries = 0;
       _writeSnapshot(tabIndex);
       AppLog.d(
         'home',
@@ -830,6 +798,21 @@ class HomeNotifier extends Notifier<HomeState> {
         isLoadMore: false,
         hasMore: false,
       );
+      // 自动重试（2026-12-03 用户令：首页"没有自动加载"）：首屏空着
+      // 等用户手点太难受——静默再拉两次，失败一多就停手交给错误面，
+      // 免得一直空转烧流量。
+      if (!manualRefresh && feed.items.isEmpty && _autoRetries < 2) {
+        _autoRetries++;
+        final retryGeneration = generation;
+        Future<void>.delayed(const Duration(milliseconds: 1500), () {
+          if (!ref.mounted ||
+              retryGeneration != _generation ||
+              state.tabIndex != tabIndex) {
+            return;
+          }
+          unawaited(load());
+        });
+      }
     }
   }
 
@@ -987,17 +970,6 @@ class HomeNotifier extends Notifier<HomeState> {
   Future<_FetchedFeed> _loadInitial(int tabIndex) async {
     // 网盘档兜底（loadMore 等路径万一走到这里）：回空页，不搜「网盘」。
     if (isPanTab(tabIndex)) {
-      return const _FetchedFeed(
-        items: [],
-        nextOffset: null,
-        sessionId: null,
-        searchPage: 0,
-        recommendExhausted: true,
-        hasMore: false,
-      );
-    }
-    // 短篇档兜底（同网盘）：回空页，不搜「短篇」。
-    if (isUgcTab(tabIndex)) {
       return const _FetchedFeed(
         items: [],
         nextOffset: null,
@@ -1661,7 +1633,7 @@ final homeProvider = NotifierProvider<HomeNotifier, HomeState>(
   // 漫剧/漫画/听书），不用服务端下发的 11 项——服务端表里没有「短剧/漫剧」，
   // 过滤不出这套组合，所以身份口径整条走本地表（同 dramaProvider 的
   // usesLocalTabs 机制）。
-  () => HomeNotifier(usesLocalTabs: true, panTabEnabled: true, ugcTabEnabled: true),
+  () => HomeNotifier(usesLocalTabs: true, panTabEnabled: true),
 );
 
 // Note: 底部导航的短剧目的地用第二个 HomeNotifier 实例而不是复用 homeProvider，
@@ -1683,5 +1655,8 @@ final dramaProvider = NotifierProvider<HomeNotifier, HomeState>(
     // 短剧区每次打开随机显示（用户 2026-11-29 令）：只这个实例开，
     // 首页与最近/收藏（本地源、不经 feed）都不受影响。
     shuffleOnLoad: true,
+    // 不续接落地缓存里上次停留的那张卡：短剧区每次进去都要随机洗牌
+    // 决定首卡，接着上次的顺序播就是用户反馈的「老按顺序来」。
+    resumeFeedCache: false,
   ),
 );

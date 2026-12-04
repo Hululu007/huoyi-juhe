@@ -230,9 +230,9 @@ extension _PlayerPagePreload on _PlayerPageState {
   }
 
   /// 还没出过画面的这一集失败时先静默重来，加载封面不撤：按回退
-  /// 阶梯（A6）依次换新地址、换备用地址、换一档清晰度、换解码路，
-  /// 每步只试一次，档位不允许该类失败或阶梯走完就交给报错界面。
-  /// CDN 偶发卡住、某一档流坏掉时，用户只是多等一会儿，看不到「播放失败」。
+  /// 阶梯（A6）依次换新地址、换一档清晰度、换解码路，每步只试
+  /// 一次，档位不允许该类失败或阶梯走完就交给报错界面。CDN 偶发
+  /// 卡住、某一档流坏掉时，用户只是多等一会儿，看不到「播放失败」。
   /// 已经在播的集中途出错不在这里重来（走 _fail 的出画后解码回退）。
   bool _retrySilently() {
     if (DateTime.now().isAfter(_silentRetryUntil) ||
@@ -248,22 +248,16 @@ extension _PlayerPagePreload on _PlayerPageState {
         unawaited(
           _loadVideo(refresh: true, autoplay: _lastAutoplay, silent: true),
         );
-      case PlaybackFallbackStep.backupUrl:
-        unawaited(
-          _loadVideo(
-            refresh: true,
-            autoplay: _lastAutoplay,
-            silent: true,
-            useBackup: true,
-          ),
-        );
       case PlaybackFallbackStep.switchVariant:
         unawaited(
           _loadVideo(
             refresh: true,
             autoplay: _lastAutoplay,
             silent: true,
-            avoidVariant: _currentVariantName(),
+            // 站源的 variants 只列备选线路、主地址不在表里，按名认领
+            // 会落空；认领不到名就传主地址本身，_episodeSource 据此
+            // 挑第一条不同地址的备选（variantAfterFailure）。
+            avoidVariant: _currentVariantName() ?? _currentSource?.url,
           ),
         );
       case PlaybackFallbackStep.decoderSoft:
@@ -292,7 +286,6 @@ extension _PlayerPagePreload on _PlayerPageState {
     Chapter episode, {
     bool refresh = false,
     String? avoidVariant,
-    bool useBackup = false,
     PlayerLoadTrace? trace,
   }) async {
     final offline = await _offlineSource(episode);
@@ -311,15 +304,7 @@ extension _PlayerPagePreload on _PlayerPageState {
               )
             : null;
     final EpisodeSource resolved;
-    // 红果兜底源（番茄链取址终局失败后按剧名＋集序取到的同集源，
-    // 见 _runHongguoFallback）：本页会话内已存下的集直接用它，
-    // 后续装载（阶梯重试、切档重建）不再回番茄链重复撞墙；画质
-    // 记忆/换备用/bytevc2 等后处理与正常源同路走下面的公共段。
-    final hongguoSource = _hongguoFallbackSources[episode.itemId];
-    if (hongguoSource != null) {
-      trace?.source = 'hongguoFallback';
-      resolved = hongguoSource;
-    } else if (shared != null) {
+    if (shared != null) {
       trace?.source = 'sharedPrefetchHit';
       resolved = shared;
     } else {
@@ -346,7 +331,8 @@ extension _PlayerPagePreload on _PlayerPageState {
     }
     // 换档只为这一次起播，不写进 [QualityMemory]。
     if (avoidVariant != null) {
-      if (fallbackVariant(online.variants, avoidVariant) case final variant?) {
+      if (variantAfterFailure(online.variants, avoidVariant, online.url)
+          case final variant?) {
         online = online.withVariant(variant);
         height = variant.height > 0 ? variant.height : null;
       }
@@ -377,22 +363,7 @@ extension _PlayerPagePreload on _PlayerPageState {
         height = next.height > 0 ? next.height : null;
       }
     }
-    // 换备用地址（回退阶梯 backupUrl 步）：同档另一 CDN 路径，内容
-    // 与密钥不变，主地址对象缺失（404）时换它起播。只换这一次，
-    // 不写任何记忆；备用为空或与主地址相同则原样穿过。
-    if (useBackup &&
-        online.backupUrl.isNotEmpty &&
-        online.backupUrl != online.url) {
-      online = online.useBackup();
-    }
-    // bytevc2 档在这里换成本地 H.264 文件再交给播放器：非 bytevc2 源
-    // 原样穿过。放最后一步，画质/坏档换档都先在原始源上做完。
-    return (
-      await _withPreparedSubs(
-        await Bytevc2TranscodeService.playable(episode, online),
-      ),
-      height,
-    );
+    return (await _withPreparedSubs(online), height);
   }
 }
 

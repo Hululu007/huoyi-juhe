@@ -2,7 +2,8 @@
 // 分类行点非「全部」的分类，不再按人物属性筛人（选「中
 // 文字幕」出「暂无人物」是错的）——改按关联出作品：本
 // 地库该分类作品先行（带女优时只取该女优名下的），挂载
-// 库同分类作品其次，MissAV 在线同分类列表补齐，按番号
+// 库同分类作品其次，在线同分类列表补齐（映射类先 MJV、
+// 回落 MissAV，2026-11-30 站点更新批），按番号
 // 归一去重混成一个视频列表、顶栏标总数。用户示例口径：
 // 「波多野结衣 中文字幕 有多少这样的作品，在线和本地
 // 数据库混淆出视频列表」，其他分类以此类推。
@@ -15,11 +16,8 @@ import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
-import 'actress_javdb_image.dart';
-import 'actress_mjv_source.dart';
+import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
-import 'actress_online_sources.dart'
-    show ActressOnlineClient, actressOnlineCardCode;
 import 'javdb_view.dart';
 import 'missav_categories.dart';
 import 'mounted_library.dart';
@@ -118,6 +116,12 @@ class _ActressCategoryWorksPageState
   String? _error;
   var _onlineFailed = false;
 
+  /// 在线段 MJV 回落旗（2026-11-30 站点更新批）：映射类在
+  /// 线段先 MJV 供数，某页取空/失败置此旗、后续页整段改
+  /// 走 MissAV——回落按整次浏览算，不让 MJV 第一页与
+  /// MissAV 第二页混排（见 _defaultOnlineLoader）。
+  var _onlineMjvFellBack = false;
+
   @override
   void initState() {
     super.initState();
@@ -155,7 +159,7 @@ class _ActressCategoryWorksPageState
           _defaultMountedLoader)(category, actress);
       if (!mounted) return;
       setState(() => _absorb(mountedRows));
-      // 在线补齐（MissAV 同分类两页）。
+      // 在线补齐（同分类两页，第一段口径见 _defaultOnlineLoader）。
       try {
         final loader = widget.onlineLoader ?? _defaultOnlineLoader;
         for (var page = 1; page <= 2; page++) {
@@ -252,13 +256,39 @@ class _ActressCategoryWorksPageState
     MissavCategory category,
     int page,
   ) async {
-    // MJV 先行（2026-11-30 晚 MJV 新源令）：带演员名走
-    // MJV 按名搜（MJV 搜索实证可按女优名出卡——它没有
-    // 女优页，按名搜就是它的女优关联路）；没演员名走
-    // MJV 分类映射卡。MJV 未映射/失败/取空回 null，下方
-    // MissAV 原路兜底不变。
-    final mjvRows = await _mjvOnlineRows(category, page);
-    if (mjvRows != null) return mjvRows;
+    // 在线段第一段（2026-11-30 演员库站点更新批，照火蚁
+    // 现行换法、与 nvku 页尾段同一口径）：映射得上的分类
+    // 先问 MJV（潮流蜘蛛 'chaoliu' + 映射表给的分类 id），
+    // 取出非空才用、标 'MJV'；空/失败回落 MissAV（回落旗
+    // 见 _onlineMjvFellBack：第一页回落后整段走 MissAV；
+    // MJV 已供过货的后续页取空即收尾、不混 MissAV 的页）。
+    // 映射不上的分类直接走 MissAV。
+    final mjvTid = mjvTailCategoryFor(category.tid);
+    if (mjvTid != null && !_onlineMjvFellBack) {
+      try {
+        final mjv = await widget.repository.catalog(
+          'chaoliu',
+          page: page,
+          category: mjvTid,
+        );
+        if (mjv.items.isNotEmpty) {
+          return [
+            for (final drama in mjv.items)
+              CategoryWorkItem(
+                title: drama.title,
+                cover: drama.cover,
+                code: actressCodeOfDrama(drama) ?? '',
+                sourceLabel: 'MJV',
+                drama: drama,
+              ),
+          ];
+        }
+      } catch (_) {
+        // MJV 取不到回落 MissAV（下方既有路）。
+      }
+      _onlineMjvFellBack = true;
+      if (page > 1) return const [];
+    }
     final result = await widget.repository.catalog(
       'missav',
       page: page,
@@ -274,60 +304,6 @@ class _ActressCategoryWorksPageState
           drama: drama,
         ),
     ];
-  }
-
-  /// MJV 在线关联段：成功且有卡回行（sourceLabel 标
-  /// 'MJV'）；MJV 接不了这个（演员名为空且分类未映射）
-  /// 或取数失败/取空回 null，调用方回落 MissAV。
-  Future<List<CategoryWorkItem>?> _mjvOnlineRows(
-    MissavCategory category,
-    int page,
-  ) async {
-    final actress = widget.actressName.trim();
-    try {
-      final client = ActressOnlineClient();
-      const source = MjvActressSource();
-      if (actress.isNotEmpty) {
-        final cards = await source.fetchCards(
-          primaryId: '',
-          secondaryId: '',
-          query: actress,
-          page: page,
-          fetch: client.get,
-        );
-        if (cards.isEmpty) return null;
-        return [
-          for (final card in cards)
-            CategoryWorkItem(
-              title: card.title,
-              cover: card.cover,
-              code: actressOnlineCardCode(source, card),
-              sourceLabel: 'MJV',
-              drama: mjvDramaFromOnlineCard(card),
-            ),
-        ];
-      }
-      final result = await fetchMjvTailDramas(
-        missavTid: category.tid,
-        page: page,
-        fetch: client.get,
-      );
-      if (result == null) return null;
-      final (dramas, _) = result;
-      if (dramas.isEmpty) return null;
-      return [
-        for (final drama in dramas)
-          CategoryWorkItem(
-            title: drama.title,
-            cover: drama.cover,
-            code: actressCodeOfDrama(drama) ?? '',
-            sourceLabel: 'MJV',
-            drama: drama,
-          ),
-      ];
-    } catch (_) {
-      return null;
-    }
   }
 
   Future<void> _openItem(CategoryWorkItem item) async {
@@ -369,7 +345,16 @@ class _ActressCategoryWorksPageState
         ? widget.category.name
         : '$actress · ${widget.category.name}';
     return Scaffold(
+      // 2026-12-02 配色对齐（与名单页同病同修）：本页原先没设
+      // 底色、默认吃主题浅色面，而页内文字走 AvStyle 深底口
+      // 径（dim 次字、卡标题），浅色主题下同样「浅底＋白字」。
+      // 照详情页口径：Scaffold 与 AppBar 都用 AvStyle.bg。
+      backgroundColor: AvStyle.bg,
       appBar: AppBar(
+        backgroundColor: AvStyle.bg,
+        foregroundColor: AvStyle.text,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         title: Text(title),
         actions: [
           Center(
@@ -398,9 +383,17 @@ class _ActressCategoryWorksPageState
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(error, textAlign: TextAlign.center),
+            Text(
+              error,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: AvStyle.warm),
+            ),
             const SizedBox(height: 12),
             OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AvStyle.accent,
+                side: const BorderSide(color: AvStyle.border),
+              ),
               onPressed: () => unawaited(_load()),
               child: const Text('重试'),
             ),
@@ -419,6 +412,10 @@ class _ActressCategoryWorksPageState
             ),
             const SizedBox(height: 12),
             OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AvStyle.accent,
+                side: const BorderSide(color: AvStyle.border),
+              ),
               onPressed: () => unawaited(_load()),
               child: const Text('重试'),
             ),
@@ -482,11 +479,12 @@ class _CategoryWorkCard extends StatelessWidget {
                 width: double.infinity,
                 child: item.cover.isEmpty
                     ? const ColoredBox(color: AvStyle.fieldFill)
-                    // 封面走演员库共用网络图（2026-11-30 真机
-                    // 三报修复批，与 AvWorkCard 同口径）：JavDB
-                    // 图床加密图普通 Image.network 解不出且旧
-                    // 写法把失败吞成空白。
-                    : ActressNetImage(url: item.cover, fit: BoxFit.cover),
+                    : Image.network(
+                        item.cover,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) =>
+                            const ColoredBox(color: AvStyle.fieldFill),
+                      ),
               ),
             ),
           ),
@@ -495,7 +493,11 @@ class _CategoryWorkCard extends StatelessWidget {
             item.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12, height: 1.25),
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.25,
+              color: AvStyle.text,
+            ),
           ),
           Text(
             [

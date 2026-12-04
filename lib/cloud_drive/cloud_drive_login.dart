@@ -26,6 +26,7 @@ import 'cloud_drive_stations.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_providers.dart';
 import 'qr_code_widget.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 对某一家网盘发起登录：移动云盘走短信登录，其余走扫码登录。
 /// 成功落盘并刷新站表后返回 true。
@@ -83,7 +84,7 @@ Future<bool> startCloudDriveManualLogin(
   final isAliyun = provider.id == 'aliyun';
   final pasted = await showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => XpAlertDialog(
       title: Text('手动登录${provider.displayName}'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -363,7 +364,7 @@ class CloudQrLoginDialogState extends State<CloudQrLoginDialog> {
               child: Center(child: Text('二维码内容过长，无法生成图片，请复制链接')),
             ),
           );
-    return AlertDialog(
+    return XpAlertDialog(
       title: Text('${widget.provider.displayName}扫码登录'),
       content: SingleChildScrollView(
         child: Column(
@@ -533,7 +534,7 @@ class CloudSmsLoginDialogState extends State<CloudSmsLoginDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return XpAlertDialog(
       title: const Text('移动云盘短信登录'),
       content: SingleChildScrollView(
         child: Column(
@@ -746,7 +747,7 @@ class _CloudDriveAccountSectionState extends State<CloudDriveAccountSection> {
     if (store == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: Text('退出${provider.displayName}？'),
         content: const Text('退出后该网盘会从站源列表里消失，文件本身不受影响。'),
         actions: [

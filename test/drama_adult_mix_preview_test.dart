@@ -112,7 +112,7 @@ class _Session {
               'video_url': 'https://example.invalid/$itemId.mp4',
             },
             historyStore: store,
-            adultMixLoader: () async => adultMixEntries,
+            adultMixLoader: ({required int xp}) async => adultMixEntries,
             hotCommentsLoader: (seriesId) async => const <PlayletComment>[],
             playerFactory: () {
               final player = ControlledNativePlayer(

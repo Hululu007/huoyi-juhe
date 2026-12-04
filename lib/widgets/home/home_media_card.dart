@@ -67,19 +67,16 @@ class StoryCover extends StatefulWidget {
   /// 总尝试次数：首次 + 重试次数。
   static const int maxAttempts = 3;
 
-  /// 占位图覆盖：为空时用几何占位图（全站默认）；目录下钻页的
-  /// 作品卡传演员库式纯色面占位（见 SiteFolderWorkCard），只换
-  /// 占位长相，取图/重试/代理地址解析都还是本组件同一条路。
-  final Widget? fallbackOverride;
-
   const StoryCover({
     super.key,
     required this.item,
     required this.cacheWidth,
     this.alignment = Alignment.center,
     this.fit = BoxFit.cover,
-    this.fallbackOverride,
-    this.retryDelays = const [Duration(seconds: 2), Duration(seconds: 6)],
+    this.retryDelays = const [
+      Duration(seconds: 2),
+      Duration(seconds: 6),
+    ],
   });
 
   @override
@@ -128,18 +125,16 @@ class _StoryCoverState extends State<StoryCover> {
 
   @override
   Widget build(BuildContext context) {
-    final fallback =
-        widget.fallbackOverride ??
-        CustomPaint(
-          painter: _CoverArtwork(widget.item.kind),
-          child: Center(
-            child: Icon(
-              homeKindIcon(widget.item.kind),
-              color: Colors.white.withValues(alpha: 0.32),
-              size: 38,
-            ),
-          ),
-        );
+    final fallback = CustomPaint(
+      painter: _CoverArtwork(widget.item.kind),
+      child: Center(
+        child: Icon(
+          homeKindIcon(widget.item.kind),
+          color: Colors.white.withValues(alpha: 0.32),
+          size: 38,
+        ),
+      ),
+    );
     if (widget.item.cover.isEmpty) return fallback;
     // 蜘蛛给的封面形态不止一种：旧壳代理地址（127.0.0.1/proxy?p=）、
     // proxy://do=py 形态（danai 加密图）、http 明文图（系统禁明文直取）、

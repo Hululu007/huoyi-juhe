@@ -36,8 +36,6 @@ class PanScrapedMeta {
     this.durationMinutes = 0,
     this.code = '',
     this.tmdbId = 0,
-    this.mediaType = '',
-    this.genres = const [],
     this.sourceSite = '',
     this.fieldSources = const {},
   });
@@ -75,23 +73,6 @@ class PanScrapedMeta {
 
   /// TMDB 编号（film 型 TMDB 命中时）。
   final int tmdbId;
-
-  /// 站点给出的媒体类型（'tv'/'movie'，TMDB 系命中时直
-  /// 给；其余站为空）。分类判定的「站点识别」证据通道：
-  /// 类型判定要有证据，不许靠文件名猜（2026-12-01 刮削
-  /// 重做批）。老记录没有这个字段、读回为空。
-  final String mediaType;
-
-  /// 源站给出的分类/题材/标签名（源站原样、逐字不译不
-  /// 改写）：JavDB 类别标签、DMM ジャンル、网页站类别
-  /// 栏、本地库 typeName、TVMaze genres 等。记录分类以
-  /// 它为准（首项即记录的源站分类，见 pan_scrape_archive
-  /// 的 panSiteCategoryOf），本地分型推断只在它为空时补
-  /// 缺（2026-12-02 分类口径批，与火蚁侧定版一致）。
-  /// 例外：TMDB 本站的 genres 只作数据留存、**不进分类
-  /// 判定**（用户 08:01 更正，收口在 panSiteCategoryOf
-  /// 一处）。老记录没有这个字段、读回为空表。
-  final List<String> genres;
 
   /// 本条（未合并时）出自哪站；合并后为主要来源站。
   final String sourceSite;
@@ -137,8 +118,6 @@ class PanScrapedMeta {
     'durationMinutes': durationMinutes,
     'code': code,
     'tmdbId': tmdbId,
-    if (mediaType.isNotEmpty) 'mediaType': mediaType,
-    if (genres.isNotEmpty) 'genres': genres,
     'sourceSite': sourceSite,
     'fieldSources': fieldSources,
   };
@@ -174,8 +153,6 @@ class PanScrapedMeta {
       durationMinutes: (json['durationMinutes'] as num?)?.toInt() ?? 0,
       code: s(json['code']),
       tmdbId: (json['tmdbId'] as num?)?.toInt() ?? 0,
-      mediaType: s(json['mediaType']),
-      genres: ls(json['genres']),
       sourceSite: s(json['sourceSite']),
       fieldSources: ms(json['fieldSources']),
     );
@@ -247,8 +224,6 @@ abstract final class PanScrapeMerger {
     // 剧照整组回退：pickList 天然整组取一个站，正合口径。
     final stills = pickList('stills', (m) => m.stills);
     final actresses = pickList('actress', (m) => m.actresses);
-    // 源站分类整组取一个站（不跨站混搭词表），来源留痕。
-    final genres = pickList('genres', (m) => m.genres);
 
     // 头像逐名按 actressAvatar 优先序补：先到先得、后站只补缺。
     final avatars = <String, String>{};
@@ -274,7 +249,6 @@ abstract final class PanScrapeMerger {
 
     var duration = 0;
     var tmdbId = 0;
-    var mediaType = '';
     var code = '';
     var originalTitle = '';
     var director = '';
@@ -284,9 +258,6 @@ abstract final class PanScrapeMerger {
         duration = meta.durationMinutes;
       }
       if (tmdbId == 0 && meta.tmdbId > 0) tmdbId = meta.tmdbId;
-      if (mediaType.isEmpty && meta.mediaType.isNotEmpty) {
-        mediaType = meta.mediaType;
-      }
       if (code.isEmpty && meta.code.isNotEmpty) code = meta.code;
       if (originalTitle.isEmpty && meta.originalTitle.isNotEmpty) {
         originalTitle = meta.originalTitle;
@@ -317,8 +288,6 @@ abstract final class PanScrapeMerger {
       durationMinutes: duration,
       code: code,
       tmdbId: tmdbId,
-      mediaType: mediaType,
-      genres: genres,
       sourceSite: sources['cover'] ?? sources['title'] ?? '',
       fieldSources: sources,
     );

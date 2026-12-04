@@ -1,43 +1,8 @@
-import 'dart:io';
-import 'dart:typed_data';
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/services/builtin_stations.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
 
 void main() {
-  // 2026-11-30 内置站改版：内置直播源改由 BuiltinStations
-  // 读 manifest 组装进 LiveSources.manifestSources。本文件验的是
-  // 装载后的完整源表，故先经接缝真装载一次（资产从盘上读、
-  // 落盘到临时目录），用完还原。2026-12-03 瘦身步骤 3 后
-  // manifest 只剩 3 个平台行，23 个清单源改走直播插件包
-  // （组装进 pluginSources，见 apk_plugin_data_live 测试）。
-  setUpAll(() async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    final supportDir = await Directory.systemTemp.createTemp(
-      'live_sources_test_',
-    );
-    addTearDown(() async {
-      BuiltinStations.debugAssetLoader = null;
-      BuiltinStations.debugAssetBytesLoader = null;
-      BuiltinStations.debugSupportDirectoryProvider = null;
-      BuiltinStations.instance.debugResetForTest();
-      LiveSources.manifestSources = [];
-      if (await supportDir.exists()) {
-        await supportDir.delete(recursive: true);
-      }
-    });
-    BuiltinStations.debugAssetLoader =
-        (asset) async => File(asset).readAsString();
-    BuiltinStations.debugAssetBytesLoader = (asset) async {
-      final bytes = await File(asset).readAsBytes();
-      return ByteData.sublistView(bytes);
-    };
-    BuiltinStations.debugSupportDirectoryProvider = () async => supportDir;
-    await BuiltinStations.instance.ensureLoaded();
-  });
-
   test('m3u 解析：EXTINF 标题与分组、非 http 行跳过', () {
     const text = '''
 #EXTM3U
@@ -54,17 +19,47 @@ notaurl
     expect(channels.last.title, '地方台');
   });
 
-  test('内置源：平台三源为成人直播，清单源已摘走插件包', () {
+  test('内置源：秀果、欲火聚合与百年直播为成人直播，用户 m3u 为内置频道表', () {
     expect(
       LiveSources.builtin.map((source) => source.id),
-      ['whos_lib', 'xiuguo', 'maiyoux', 'bnzb', 'bilibili'],
+      [
+        'whos_lib',
+        'xiuguo',
+        'maiyoux',
+        'bnzb',
+        'user_m3u',
+        'm3u_zhubo',
+        'm3u_luanlun',
+        'm3u_huayu',
+        'm3u_guochan',
+        'm3u_xuesheng',
+        'm3u_tanhua',
+        'm3u_riben',
+        'm3u_oumei',
+        'm3u_heilian',
+        'm3u_community10',
+        'm3u_community11',
+        'm3u_wuma',
+        'm3u_wanghong',
+        'm3u_xingba',
+        'm3u_chengtou',
+        'm3u_zhifu',
+        'm3u_qunjiao',
+        'm3u_mingxing',
+        'm3u_zipai',
+        'm3u_avxiongdi',
+        'm3u_guochanse',
+        'm3u_riben2',
+        'bilibili',
+      ],
     );
-    expect(LiveSources.byId('user_m3u'), isNull);
+    final userM3u = LiveSources.byId('user_m3u')!;
+    expect(userM3u.endpoint, 'asset://assets/live/user_m3u.m3u');
+    expect(userM3u.adult, true);
     expect(LiveSources.byId('xiuguo')!.paginated, false);
     expect(LiveSources.byId('bnzb')!.adult, true);
     expect(LiveSources.byId('bnzb')!.paginated, false);
-    // 全新未装态默认源＝第一个平台源，直播区不是死区。
-    expect(LiveSources.defaultSource.id, 'xiuguo');
+    expect(userM3u.paginated, true);
   });
 
   test('聚合分类解析：失效分类剔除、计数取大', () {

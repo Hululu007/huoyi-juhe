@@ -18,7 +18,7 @@
     <!-- Device identity and reading data stay on-device; see
          .agents/notes/implemented/bug-fix/2026-09-18-home-geometry-and-backup.md -->
     <application
-        android:label="凡人影视"
+        android:label="鸿蒙番茄"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -38,6 +38,7 @@
             android:name=".FloatingVideoService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>
+        <!-- 换核交接页：独立进程占住任务栈，杀主进程后把 MainActivity 拉回来。 -->
         <activity
             android:name=".CoreRestartActivity"
             android:exported="false"
@@ -68,82 +69,32 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- .exe 站点插件包文件关联（2026-11-30）：自定义 MIME
-                 application/x-fanren-exe 与 .exe 扩展名两路，文件
-                 管理器点 .exe 唤起本 App，intent 数据经
-                 fqapp/fxp_intake 通道交 Dart 侧装载器走同一安装
-                 函数。.exe 是自有格式、系统安装器不接管；系统文件
-                 视图是否在关联处显示本 App 图标属系统行为。 -->
-            <!-- 关联一处登记、双路：①MIME 路（content/file +
-                 application/x-fanren-exe）②扩展名路（*/* +
-                 .exe pathPattern，含多级转义写法防老坑匹配不到）。 -->
+            <!-- 外部打开导入（导入核查第二卷）：在电报/文件管理器里
+                 点开本站源文件（.py/.js/.json/.xbpq/.html/.idjplugin/
+                 .sql/.db/.gz）时，本 App 出现在「打开方式」里。intent
+                 由 ExternalIntakePlugin 接住、保留原始文件名交给 Dart
+                 的 intake 分流，门后全是现行解析器，不在此判型。
+                 MIME 取发送方常用口径并集：py/js 多为 text/* 或
+                 octet-stream 兜底，库文件多为 octet-stream/sqlite/
+                 gzip——收宽了不要紧，分流认不出会保留原名中文报错。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
-                <action android:name="android.intent.action.EDIT"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <data android:scheme="file"/>
                 <data android:scheme="content"/>
-                <data android:mimeType="application/x-fanren-exe"/>
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <action android:name="android.intent.action.EDIT"/>
-                <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="file"/>
-                <data android:scheme="content"/>
-                <data android:mimeType="*/*"/>
-                <data android:pathPattern=".*\\.exe"/>
-                <data android:pathPattern=".*\\..*\\.exe"/>
-                <data android:pathPattern=".*\\..*\\..*\\.exe"/>
-            </intent-filter>
-            <!-- 源文件/列表文件关联扩围（2026-12-02 用户令「外部
-                 打开支不支持」）：.py 蜘蛛、.js 蜘蛛、.json（书源
-                 /TVBox 配置/XBPQ 规则）、.m3u/.m3u8 直播列表、
-                 .zip（存量迁移包）同样接住，仍走 fqapp/fxp_intake
-                 通道，Dart 侧按内容嗅探分流各回各的导入路（插件
-                 包走装载器、源文件走站源登记、列表走直播订阅），
-                 无法识别的保留原名中文报错。双路同 .exe 口径：
-                 ①常见 MIME 路②*/* + 扩展名 pathPattern 路。 -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <action android:name="android.intent.action.EDIT"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:scheme="file"/>
-                <data android:scheme="content"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="text/html"/>
                 <data android:mimeType="text/x-python"/>
                 <data android:mimeType="application/x-python"/>
                 <data android:mimeType="text/javascript"/>
                 <data android:mimeType="application/javascript"/>
                 <data android:mimeType="application/json"/>
-                <data android:mimeType="application/x-mpegURL"/>
-                <data android:mimeType="audio/x-mpegurl"/>
-                <data android:mimeType="application/zip"/>
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <action android:name="android.intent.action.EDIT"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:scheme="file"/>
-                <data android:scheme="content"/>
-                <data android:mimeType="*/*"/>
-                <data android:pathPattern=".*\\.py"/>
-                <data android:pathPattern=".*\\..*\\.py"/>
-                <data android:pathPattern=".*\\..*\\..*\\.py"/>
-                <data android:pathPattern=".*\\.js"/>
-                <data android:pathPattern=".*\\..*\\.js"/>
-                <data android:pathPattern=".*\\..*\\..*\\.js"/>
-                <data android:pathPattern=".*\\.json"/>
-                <data android:pathPattern=".*\\..*\\.json"/>
-                <data android:pathPattern=".*\\..*\\..*\\.json"/>
-                <data android:pathPattern=".*\\.m3u"/>
-                <data android:pathPattern=".*\\..*\\.m3u"/>
-                <data android:pathPattern=".*\\..*\\..*\\.m3u"/>
-                <data android:pathPattern=".*\\.m3u8"/>
-                <data android:pathPattern=".*\\..*\\.m3u8"/>
-                <data android:pathPattern=".*\\..*\\..*\\.m3u8"/>
-                <data android:pathPattern=".*\\.zip"/>
-                <data android:pathPattern=".*\\..*\\.zip"/>
-                <data android:pathPattern=".*\\..*\\..*\\.zip"/>
+                <data android:mimeType="application/octet-stream"/>
+                <data android:mimeType="application/x-sqlite3"/>
+                <data android:mimeType="application/vnd.sqlite3"/>
+                <data android:mimeType="application/gzip"/>
+                <data android:mimeType="application/x-gzip"/>
+                <data android:mimeType="application/java-archive"/>
             </intent-filter>
         </activity>
         <!-- 软件内更新（B8）：把应用支持目录里的新版安装包以 content URI
@@ -176,9 +127,5 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
-        <!-- 应用模块插件（2026-12-02）：Android 11+ 包可见性，不在
-             这里声明的包 getPackageInfo 一律 NameNotFound。演员库
-             模块插件装上后底栏才出「演员库」入口。 -->
-        <package android:name="com.fanren.yingshi.actressmodule"/>
     </queries>
 </manifest>

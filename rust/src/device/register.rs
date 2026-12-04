@@ -216,8 +216,6 @@ impl Registrar {
             }
         };
 
-        let openudid = di.openudid;
-
         let now = crate::timeutil::now_string();
         Ok(Device {
             device_id,
@@ -229,7 +227,7 @@ impl Registrar {
             last_used: now,
             use_count: 0,
             cdid: di.cdid,
-            openudid,
+            openudid: di.openudid,
         })
     }
 

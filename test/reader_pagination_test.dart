@@ -83,7 +83,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('rapid taps queue pages during an unfinished turn', (
+  testWidgets('rapid taps cannot skip pages during an unfinished turn', (
     tester,
   ) async {
     await _size(tester, const Size(390, 760));
@@ -96,7 +96,7 @@ void main() {
     await tester.tapAt(right);
     await tester.tapAt(right);
     await tester.pumpAndSettle();
-    expect(_pager(tester).pageIndex, 3);
+    expect(_pager(tester).pageIndex, 1);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

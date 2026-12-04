@@ -1,9 +1,8 @@
-//! 阅读核心小说 14 + 听书 13 站分类核对测试。
+//! 阅读核心小说 14 + 听书 6 站分类核对测试。
 //!
 //! 2026-11-07 用户令「所有听书和小说都要有分类」后逐个核对：每站
 //! `reading_categories` 必须回非空分类表（静态表照站导航写死，
-//! 动态站红果、听书网除外，见下）。改分类表后跑这条即知哪站空了。
-//! 听书后 7 站为 2026-12-02 自火蚁听书区补入（见 reading/mod.rs）。
+//! 动态站红果除外，见下）。改分类表后跑这条即知哪站空了。
 //!
 //! ```text
 //! cargo test --manifest-path rust/Cargo.toml --test reading_categories -- --nocapture --test-threads=1
@@ -55,13 +54,6 @@ const EXPECTED: &[(&str, &str, usize, &str)] = &[
     ("hysxs", "audio", 2, "音声剧场"),
     ("ximalaya", "audio", 10, "有声书"),
     ("shuyinfm", "audio", 51, "言情"),
-    // 听书补入 7 站中的静态分类 6 站（听书网分类是动态解析，见下 live 测试）
-    ("bilibili", "audio", 6, "有声小说"),
-    ("yuntu", "audio", 13, "听见真知"),
-    ("bookan", "audio", 17, "经典必读"),
-    ("lrts", "audio", 35, "玄幻奇幻"),
-    ("asmrmoon", "audio", 3, "中文音声"),
-    ("asmrhoney", "audio", 6, "音频"),
 ];
 
 #[tokio::test]
@@ -105,35 +97,6 @@ async fn static_reading_categories_are_nonempty() {
             );
         }
     }
-}
-
-#[tokio::test]
-#[ignore = "hits the live tingshuwang site"]
-async fn live_tingshuwang_categories() {
-    let dir = TempDir::new("reading-categories-tingshuwang");
-    let srv = build_server(&dir, None, &[], &[], &pool_json(1)).await;
-    let handler = srv.handler("reading_categories").expect("route");
-    let value = handler(&srv.ctx, &pairs(&[("site_id", "tingshuwang")]))
-        .await
-        .expect("live tingshuwang categories must succeed");
-    let cats = value["categories"].as_array().expect("categories");
-    println!(
-        "tingshuwang (audio): {} categories: {}",
-        cats.len(),
-        cats.iter()
-            .map(|c| c["name"].as_str().unwrap_or("?").to_string())
-            .collect::<Vec<_>>()
-            .join(" / ")
-    );
-    assert!(
-        cats.len() >= 5,
-        "tingshuwang must parse real categories, got {}",
-        cats.len()
-    );
-    assert!(
-        cats.iter().any(|c| c["name"] == "玄幻武侠"),
-        "tingshuwang must contain 玄幻武侠"
-    );
 }
 
 #[tokio::test]

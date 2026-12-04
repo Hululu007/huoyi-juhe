@@ -9,19 +9,21 @@ import '../services/book_open_preferences.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
 import '../widgets/home/home_shelf.dart';
+import '../widgets/mine/cultivation_profile_card.dart';
 import '../widgets/mine/mine_entries.dart';
 import '../widgets/mine/mine_heatmap.dart';
-import '../widgets/mine/mine_plugin_section.dart';
+import '../widgets/mine/plugin_market_xp.dart';
 import '../widgets/mine/mine_summary.dart';
 import '../widgets/mine/mine_top_books.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
+import 'cultivation_titles_page.dart';
 import 'detail_page.dart';
 import 'hongguo_login_page.dart';
 import 'settings_page.dart';
 
-/// 我的：修仙档案卡下面是内嵌插件管理（用户 2026-11-27 20:16
-/// 令：占今日阅读原来的位置，市场与已装两段原地折叠展开、不跳
-/// 页），再往下是阅读统计（今日阅读已挪到读得最多下面、入口列
+/// 我的：修仙档案卡下面内嵌插件市场（鸿蒙市场的观感：搜索 + 分类 +
+/// 卡片网格 + 已装列表，装完直接进站点表；原凡人那套折叠插件管理
+/// 已下线），再往下是阅读统计（今日阅读已挪到读得最多下面、入口列
 /// 表上面，内容不变）、热力图、读得最多，最后是离线缓存 /
 /// 备份与导入 / 数据库导入。应用设置在标题栏齿轮。
 ///
@@ -37,6 +39,7 @@ class MinePage extends StatefulWidget {
 class _MinePageState extends State<MinePage> {
   ReadingStats _stats = ReadingStats.empty;
   bool _loading = true;
+  int _totalTitles = 0;
   late final Listenable _historyChanges;
   late final Listenable _readTimeChanges;
   Timer? _reloadTimer;
@@ -95,6 +98,7 @@ class _MinePageState extends State<MinePage> {
     );
     setState(() {
       _stats = stats;
+      _totalTitles = history.length;
       _loading = false;
     });
   }
@@ -151,7 +155,16 @@ class _MinePageState extends State<MinePage> {
                 children: [
                   const HongguoAccountTile(),
                   const SizedBox(height: 8),
-                  const MinePluginSection(),
+                  CultivationProfileCard(
+                    totalTitles: _totalTitles,
+                    onOpenTitles: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CultivationTitlesPage(),
+                      ),
+                    ),
+                  ),
+                  const PluginMarketSection(key: Key('mine-plugin-section')),
                   MineHeatmap(stats: _stats, today: today),
                   MineTopBooks(rank: _stats.rank, onOpen: _openEntry),
                   MineSummary(stats: _stats, today: today),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_db_import.dart';
+import 'package:fqapp/actress/actress_db_kind.dart';
 import 'package:fqapp/actress/actress_db_manage_page.dart';
 import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/actress/actress_library_version.dart';
@@ -10,9 +11,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 双库＋激活批测试：来源层（选择存取兼容、激活解析、存量
 /// 过渡）、.db 收编判定（注入式假校验器/假版本回读，
-/// 不硬依赖真机 sqflite）、外置导入、管理页两卡渲染与
+/// 不硬依赖真机 sqflite）、外置导入激活、管理页两卡渲染与
 /// 未激活引导。sqflite 在 flutter test 里跑不起来，凡是要真
 /// 开库的地方都注入假件（与 actress_sql_import_test 同款口径）。
+
+/// 写一个「内容像 SQLite」的假库：真魔数 + 标记文本。
+///
+/// 导入分路自 2026-12-01 起按**内容**嗅探（后缀只作收件门槛），
+/// 所以 .db 用例的假件必须带真魔数才会走 .db 直收路；校验器与
+/// 版本回读在测试里都是注入的假件，不真开库。
+List<int> fakeDbBytes(String tag) => [
+  ...actressDbSqliteMagicBytes,
+  ...tag.codeUnits,
+];
+
+File writeFakeDb(File file, String tag) {
+  file.parent.createSync(recursive: true);
+  file.writeAsBytesSync(fakeDbBytes(tag));
+  return file;
+}
 
 ActressDbSource fakeSource({
   required String externalPath,
@@ -277,8 +294,10 @@ void main() {
 
     test('结构校验过：拷进 imported 槽、旧 imported 留 .bak、落激活记录', () async {
       File(importedDb).writeAsStringSync('OLDIMP');
-      final picked = File('${tempDir.path}/picked.db')
-        ..writeAsStringSync('NEWDB');
+      final picked = writeFakeDb(
+        File('${tempDir.path}/picked.db'),
+        'NEWDB',
+      );
       final source = fakeSource(
         externalPath: externalDb,
         importedPath: importedDb,
@@ -294,12 +313,12 @@ void main() {
       expect(outcome.ok, isTrue, reason: outcome.error);
       expect(outcome.videos, 7);
       expect(outcome.needsReload, isTrue);
-      expect(File(importedDb).readAsStringSync(), 'NEWDB');
+      expect(File(importedDb).readAsBytesSync(), fakeDbBytes('NEWDB'));
       expect(File('$importedDb.bak').readAsStringSync(), 'OLDIMP');
       expect(File('$importedDb.importing-db').existsSync(), isFalse);
       expect(closeCalls, 1);
       // 选中文件原样保留（没有被原地当库改动过）。
-      expect(picked.readAsStringSync(), 'NEWDB');
+      expect(picked.readAsBytesSync(), fakeDbBytes('NEWDB'));
       // 激活记录落下（origin=import、带版本信息）。
       final status = await source.status();
       expect(status.activated, isTrue);
@@ -309,8 +328,10 @@ void main() {
 
     test('坏文件被拒：imported 原样不动、不关库', () async {
       File(importedDb).writeAsStringSync('OLDIMP');
-      final picked = File('${tempDir.path}/bad.db')
-        ..writeAsStringSync('GARBAGE');
+      final picked = writeFakeDb(
+        File('${tempDir.path}/bad.db'),
+        'GARBAGE',
+      );
       final source = fakeSource(
         externalPath: externalDb,
         importedPath: importedDb,
@@ -336,8 +357,10 @@ void main() {
 
     test('作品数为 0 被拒：imported 不动', () async {
       File(importedDb).writeAsStringSync('OLDIMP');
-      final picked = File('${tempDir.path}/empty.db')
-        ..writeAsStringSync('EMPTYDB');
+      final picked = writeFakeDb(
+        File('${tempDir.path}/empty.db'),
+        'EMPTYDB',
+      );
       final source = fakeSource(
         externalPath: externalDb,
         importedPath: importedDb,
@@ -356,8 +379,10 @@ void main() {
 
     test('版本字段缺失照常导入（2026-11-28 版本门全拆，旧例翻转）', () async {
       File(importedDb).writeAsStringSync('OLDIMP');
-      final picked = File('${tempDir.path}/old.db')
-        ..writeAsStringSync('OLDDB');
+      final picked = writeFakeDb(
+        File('${tempDir.path}/old.db'),
+        'OLDDB',
+      );
       final source = fakeSource(
         externalPath: externalDb,
         importedPath: importedDb,
@@ -379,7 +404,7 @@ void main() {
       expect(outcome.videos, 7);
       expect(outcome.needsReload, isTrue);
       expect(closeCalls, 1);
-      expect(File(importedDb).readAsStringSync(), 'OLDDB');
+      expect(File(importedDb).readAsBytesSync(), fakeDbBytes('OLDDB'));
       expect(File('$importedDb.bak').readAsStringSync(), 'OLDIMP');
       expect(File('$importedDb.importing-db').existsSync(), isFalse);
       final status = await source.status();
@@ -389,8 +414,10 @@ void main() {
 
     test('核心版本是未来值 2099 也照常导入（2026-11-28 取消核心门）', () async {
       File(importedDb).writeAsStringSync('OLDIMP');
-      final picked = File('${tempDir.path}/future.db')
-        ..writeAsStringSync('FUTUREDB');
+      final picked = writeFakeDb(
+        File('${tempDir.path}/future.db'),
+        'FUTUREDB',
+      );
       final source = fakeSource(
         externalPath: externalDb,
         importedPath: importedDb,
@@ -411,7 +438,7 @@ void main() {
       ).importLocalFile(localPath: picked.path, closeDatabase: () async {});
       expect(outcome.ok, isTrue);
       expect(outcome.error, isNull);
-      expect(File(importedDb).readAsStringSync(), 'FUTUREDB');
+      expect(File(importedDb).readAsBytesSync(), fakeDbBytes('FUTUREDB'));
     });
 
     test('不支持的后缀直接拒绝', () async {
@@ -453,7 +480,7 @@ void main() {
     });
   });
 
-  group('ActressDbImportService 外置导入', () {
+  group('ActressDbImportService 外置导入激活', () {
     test('外置在、校验与版本都过：拷入 imported、外置原样、已激活', () async {
       File(externalDb).writeAsStringSync('EXTDB');
       final source = fakeSource(
@@ -621,17 +648,17 @@ void main() {
       expect(find.byKey(const ValueKey('dual-card-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-card-imported')), findsOneWidget);
       expect(find.text('外置库（导入来源）'), findsOneWidget);
-      expect(find.text('导入库（当前使用）'), findsOneWidget);
+      expect(find.text('导入库（已激活）'), findsOneWidget);
       // 导入库在 = 存量 legacy 已激活：当前标记在导入卡上。
       expect(find.byKey(const ValueKey('dual-current-imported')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
-      // 激活制下没有切换钮；外置卡有「导入」。
+      // 激活制下没有切换钮；外置卡有「导入激活」。
       expect(find.byKey(const ValueKey('dual-switch-imported')), findsNothing);
       expect(find.byKey(const ValueKey('dual-switch-external')), findsNothing);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       // 激活行在、且是已激活（存量）。
       expect(find.byKey(const ValueKey('dual-activation-line')), findsOneWidget);
-      expect(find.textContaining('已导入 · 存量库'), findsOneWidget);
+      expect(find.textContaining('已激活 · 存量库'), findsOneWidget);
       // 已激活时没有未激活引导。
       expect(find.byKey(const ValueKey('activation-guide')), findsNothing);
       // 作品数由假统计给出（两槽各 42）。
@@ -641,34 +668,34 @@ void main() {
       expect(find.byKey(const ValueKey('dual-import-button')), findsOneWidget);
     });
 
-    testWidgets('未导入＋外置过关：兜底已收口、只出未导入引导（2026-11-29 定版）', (
+    testWidgets('未激活＋外置过关：兜底已收口、只出未激活引导（2026-11-29 定版）', (
       tester,
     ) async {
       await pumpPage(tester, withImported: false);
       expect(find.byKey(const ValueKey('activation-guide')), findsOneWidget);
       // 只认导入版定版：外置库再完整也不冒充当前库、不
-      // 出兜底字样；外置卡只保留「导入」入口。
+      // 出兜底字样；外置卡只保留「导入激活」入口。
       expect(find.textContaining('当前使用外置库兜底（只读）'), findsNothing);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
-      expect(find.textContaining('未导入'), findsWidgets);
+      expect(find.textContaining('未激活'), findsWidgets);
       // 导入库不存在：没有删除钮。
       expect(find.byKey(const ValueKey('dual-delete-imported')), findsNothing);
     });
 
-    testWidgets('未导入＋外置不过关：回引导态、两卡都无当前标记', (tester) async {
+    testWidgets('未激活＋外置不过关：回引导态、两卡都无当前标记', (tester) async {
       await pumpPage(tester, withImported: false, sourceWorks: 0);
       expect(find.byKey(const ValueKey('activation-guide')), findsOneWidget);
-      expect(find.textContaining('演员库还没导入数据库'), findsWidgets);
+      expect(find.textContaining('演员库还没激活'), findsWidgets);
       expect(find.byKey(const ValueKey('dual-import-external')), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-external')), findsNothing);
-      expect(find.textContaining('状态：未导入'), findsOneWidget);
+      expect(find.textContaining('激活：未激活'), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-delete-imported')), findsNothing);
     });
 
-    testWidgets('点导入（外置）：成功提示出现、引导消失', (tester) async {
+    testWidgets('点导入激活（外置）：成功提示出现、引导消失', (tester) async {
       final source = await pumpPage(
         tester,
         withImported: false,
@@ -682,14 +709,14 @@ void main() {
           await Future.delayed(const Duration(milliseconds: 100));
           await tester.pump(const Duration(milliseconds: 50));
           if (find
-              .text('外置库导入成功：7 部作品')
+              .text('外置库导入成功，已激活：7 部作品')
               .evaluate()
               .isNotEmpty) {
             break;
           }
         }
       });
-      expect(find.text('外置库导入成功：7 部作品'), findsOneWidget);
+      expect(find.text('外置库导入成功，已激活：7 部作品'), findsOneWidget);
       expect(find.byKey(const ValueKey('activation-guide')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsOneWidget);
       final status = await source.status();
@@ -697,7 +724,7 @@ void main() {
       expect(status.activation!.origin, 'import');
     });
 
-    testWidgets('点导入：格式版本任意值照常导入成功（版本门已拆）',
+    testWidgets('点导入激活：格式版本任意值照常导入成功（版本门已拆）',
         (tester) async {
       // 新口径（2026-11-28 版本门全拆）：format_version 写什么
       // 都不再拒，只剩结构校验；版本字段只随激活记录留痕。
@@ -719,14 +746,14 @@ void main() {
           await Future.delayed(const Duration(milliseconds: 100));
           await tester.pump(const Duration(milliseconds: 50));
           if (find
-              .text('外置库导入成功：7 部作品')
+              .text('外置库导入成功，已激活：7 部作品')
               .evaluate()
               .isNotEmpty) {
             break;
           }
         }
       });
-      expect(find.text('外置库导入成功：7 部作品'), findsOneWidget);
+      expect(find.text('外置库导入成功，已激活：7 部作品'), findsOneWidget);
       expect(find.byKey(const ValueKey('dual-error')), findsNothing);
       expect(find.byKey(const ValueKey('activation-guide')), findsNothing);
       expect(find.byKey(const ValueKey('dual-current-imported')), findsOneWidget);

@@ -4,6 +4,7 @@ import 'dart:convert';
 import '../models/media_item.dart';
 import 'api_client.dart';
 import 'drama_playback.dart';
+import 'fixad_m3u8.dart';
 import 'player_tracks.dart';
 
 class EpisodeVariant {
@@ -12,17 +13,11 @@ class EpisodeVariant {
   final String keyHex;
   final int height;
 
-  /// 这一档的备用地址（同档另一 CDN 路径，内容与主地址同一份、密钥
-  /// 共用）。主地址的对象在 CDN 上缺失（404）时换它起播；上游没给
-  /// 或与主地址相同时为空串。
-  final String backupUrl;
-
   const EpisodeVariant({
     required this.name,
     required this.url,
     required this.keyHex,
     required this.height,
-    this.backupUrl = '',
   });
 }
 
@@ -55,15 +50,6 @@ class EpisodeSource {
   /// 镜像批件③）：随源保留，起播路由据此强制选核。普通源恒 false。
   final bool forceMpv;
 
-  /// 这一档的流编码，由 Rust 核心标注（上游 #466 同款契约）。`''` = 正常
-  /// 可解码；`bytevc2` = 只有自带转码器的客户端能播（核心只在请求带
-  /// `transcode=1` 时才可能回这个值）。判定与转码见 `bytevc2_transcode.dart`。
-  final String codec;
-
-  /// 当前主地址的备用地址（同一档的另一 CDN 路径）。回退阶梯的
-  /// 「换备用地址」步用它替换 [url]；为空表示上游没给可用备用。
-  final String backupUrl;
-
   const EpisodeSource(
     this.url, [
     this.keyHex = '',
@@ -73,8 +59,6 @@ class EpisodeSource {
     this.headers = const {},
     this.originalUrl = '',
     this.forceMpv = false,
-    this.codec = '',
-    this.backupUrl = '',
   ]);
 
   EpisodeSource withVariant(EpisodeVariant variant) => EpisodeSource(
@@ -86,8 +70,6 @@ class EpisodeSource {
     headers,
     originalUrl,
     forceMpv,
-    codec,
-    variant.backupUrl,
   );
 
   /// 只换外挂字幕（.sub 批：取源出口做转码／配对预处理时用）。
@@ -100,22 +82,6 @@ class EpisodeSource {
     headers,
     originalUrl,
     forceMpv,
-    codec,
-    backupUrl,
-  );
-
-  /// 换到备用地址起播：地址换 [backupUrl]，内容密钥不变（同一份
-  /// 内容的另一 CDN 路径）；备用只用一次，结果不再带备用。
-  EpisodeSource useBackup() => EpisodeSource(
-    backupUrl,
-    keyHex,
-    variants,
-    vertical,
-    subs,
-    headers,
-    originalUrl,
-    forceMpv,
-    codec,
   );
 
   factory EpisodeSource.fromResponse(Map<String, dynamic> response) {
@@ -150,15 +116,12 @@ class EpisodeSource {
             vUri.host.isEmpty) {
           continue;
         }
-        final rawBackup = '${row['backup_url'] ?? ''}'.trim();
-        final backup = rawBackup.isEmpty ? '' : _validBackup(rawBackup, vUrl);
         variants.add(
           EpisodeVariant(
             name: name,
             url: vUrl,
             keyHex: key,
             height: int.tryParse('${row['height'] ?? ''}') ?? 0,
-            backupUrl: backup,
           ),
         );
       }
@@ -170,21 +133,6 @@ class EpisodeSource {
         if (value != null) headers[key.toString()] = value.toString();
       });
     }
-    // 主地址的备用地址：优先响应顶层 backup_url；缺失时按主地址从
-    // 变体行认领同档的 backup_url（本地核心的流式响应只在变体行带）。
-    var backupUrl = '';
-    final rawTopBackup = '${data['backup_url'] ?? ''}'.trim();
-    if (rawTopBackup.isNotEmpty) {
-      backupUrl = _validBackup(rawTopBackup, url);
-    }
-    if (backupUrl.isEmpty) {
-      for (final variant in variants) {
-        if (variant.url == url && variant.backupUrl.isNotEmpty) {
-          backupUrl = variant.backupUrl;
-          break;
-        }
-      }
-    }
     return EpisodeSource(
       url,
       (data['key_hex'] ?? '').toString().trim(),
@@ -194,25 +142,8 @@ class EpisodeSource {
       headers,
       (data['original_url'] ?? '').toString().trim(),
       data['force_mpv'] == true || response['force_mpv'] == true,
-      (data['codec'] ?? response['codec'] ?? '').toString().trim(),
-      backupUrl,
     );
   }
-}
-
-/// 备用地址认领校验：原始字段本身必须是 http/https 绝对地址（不走
-/// absoluteUrl 的相对补全——备用是 CDN 地址，相对值只会是未解密的
-/// 垃圾串）且与主地址不同，否则回退阶梯换过去也只是重播同一条
-/// 死地址。
-String _validBackup(String candidate, String primary) {
-  if (candidate.isEmpty || candidate == primary) return '';
-  final uri = Uri.tryParse(candidate);
-  if (uri == null ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      uri.host.isEmpty) {
-    return '';
-  }
-  return candidate;
 }
 
 /// The rendition to try after [failed] could not start: the next lower one
@@ -227,6 +158,28 @@ EpisodeVariant? fallbackVariant(List<EpisodeVariant> variants, String failed) {
   }
   for (final variant in variants.take(index).toList().reversed) {
     if (variant.url != url) return variant;
+  }
+  return null;
+}
+
+/// The stream to try after the one at [currentUrl] failed to start.
+///
+/// [failed] is the failed variant's name when the playing stream is listed
+/// in [variants] (official path: the rendition list includes the primary),
+/// which keeps [fallbackVariant]'s next-lower-then-higher order. Site
+/// sources list only the alternates — the primary is not among them — so
+/// when the name lookup misses, the first listed stream whose URL differs
+/// from [currentUrl] is the switch target. Null when no other stream
+/// exists.
+EpisodeVariant? variantAfterFailure(
+  List<EpisodeVariant> variants,
+  String failed,
+  String currentUrl,
+) {
+  final byName = fallbackVariant(variants, failed);
+  if (byName != null) return byName;
+  for (final variant in variants) {
+    if (variant.url != currentUrl) return variant;
   }
   return null;
 }
@@ -285,6 +238,11 @@ class EpisodeSourceCache {
   final Duration Function() _now;
   final _ready = <String, _SourceEntry>{};
   final _pending = <String, _SourceEntry>{};
+
+  /// 已交付源的留底（与 _ready 同生命周期）：播放页失败路径调
+  /// [invalidate] 时，FIXAD 终端兜底要凭它反查被包裹源的原始
+  /// 地址（见 [FixAdService.noteInvalidated]）。
+  final _delivered = <String, EpisodeSource>{};
   Set<String>? _retained;
   Future<void>? _prefetching;
   bool _disposed = false;
@@ -295,6 +253,7 @@ class EpisodeSourceCache {
   void retainOnly(Set<String> ids) {
     _retained = Set.of(ids);
     _ready.removeWhere((id, _) => !ids.contains(id));
+    _delivered.removeWhere((id, _) => !ids.contains(id));
   }
 
   EpisodeSourceRequest request(Chapter chapter, {bool refresh = false}) =>
@@ -330,24 +289,35 @@ class EpisodeSourceCache {
     }
     final entry = _SourceEntry(_now(), prefetch);
     _pending[id] = entry;
-    entry.future = Future.sync(() => _loader(chapter)).then(
-      (source) {
-        if (!_disposed && identical(_pending[id], entry)) {
-          _pending.remove(id);
-          if (_fresh(entry) && (_retained?.contains(id) ?? true)) {
-            _ready[id] = entry;
-            while (_ready.length > capacity) {
-              _ready.remove(_ready.keys.first);
+    // 取源出口统一收口（FIXAD 智能去广告）：全部播放面（EXO/MPV/
+    // MDK/内嵌）共经本缓存，loader 产出的源在此一处过
+    // FixAdService.applyToSource——开关关/守卫不命中时原样同一
+    // 实例返回，开启且命中时包成本机 /fixad 地址。下载链不经
+    // 本缓存，不受影响。applyToSource 全程吞错回原源，不改错误
+    // 传播：loader 的错误仍按下方 onError 原样上抛。
+    entry.future = Future.sync(() => _loader(chapter))
+        .then((raw) => FixAdService.instance.applyToSource(raw))
+        .then(
+          (source) {
+            if (!_disposed && identical(_pending[id], entry)) {
+              _pending.remove(id);
+              if (_fresh(entry) && (_retained?.contains(id) ?? true)) {
+                _ready[id] = entry;
+                _delivered[id] = source;
+                while (_ready.length > capacity) {
+                  final evicted = _ready.keys.first;
+                  _ready.remove(evicted);
+                  if (evicted != id) _delivered.remove(evicted);
+                }
+              }
             }
-          }
-        }
-        return source;
-      },
-      onError: (Object error, StackTrace stack) {
-        if (identical(_pending[id], entry)) _pending.remove(id);
-        Error.throwWithStackTrace(error, stack);
-      },
-    );
+            return source;
+          },
+          onError: (Object error, StackTrace stack) {
+            if (identical(_pending[id], entry)) _pending.remove(id);
+            Error.throwWithStackTrace(error, stack);
+          },
+        );
     return EpisodeSourceRequest(entry.future, EpisodeSourceOrigin.network);
   }
 
@@ -373,6 +343,11 @@ class EpisodeSourceCache {
   bool _fresh(_SourceEntry entry) => _now() - entry.started < timeToLive;
 
   void invalidate(String id) {
+    // FIXAD 终端兜底（三级降级之三）：播放页的失败路径都经这里
+    // 逐出坏源——被逐出的若是 /fixad 包裹源，其原始地址记一次
+    // 性免包裹，紧随的 refresh 重取将直连原地址（带广告原片），
+    // 与 DS 的 rawUrl 直连自愈同义。非包裹源回告为空操作。
+    FixAdService.instance.noteInvalidated(_delivered.remove(id));
     _ready.remove(id);
     // A late result from this request cannot replace a refreshed entry.
     _pending.remove(id);
@@ -382,6 +357,7 @@ class EpisodeSourceCache {
     _disposed = true;
     _ready.clear();
     _pending.clear();
+    _delivered.clear();
     _retained = null;
   }
 }
@@ -482,12 +458,6 @@ class _SharedEntry {
 /// - 树内同类签名地址缓存（EpisodeSourceCache、SharedEpisodePrefetch）
 ///   早已用 10 分钟，且 10 分钟远小于上述两个已知有效期下限（3600 秒
 ///   的约 1/6），过期地址硬播的风险低；过期后再次调用重新解析。
-///
-/// 播放失败逐出（2026-12-01 播放诊断批）：解析成功不等于能播——CDN
-/// 对象缺失（404）时解析照样「成功」。三个播放页确认某集起播失败后
-/// 都按站+剧+集逐出本缓存，否则刷新/重试只会把同一条死地址瞬间还
-/// 回来（诊断样本 address=0ms 的成因、自动重试全灭）。解析失败本身
-/// 不缓存（见上），逐出管的是「解析成功但播不了」这一类。
 class DramaPlaySourceCache {
   static const timeToLive = Duration(minutes: 10);
 

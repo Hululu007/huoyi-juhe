@@ -10,13 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'pan_scrape_models.dart';
 
-/// 刮削规则代次（2026-12-01 刮削重做批）：记录落盘时盖
-/// 当代代次；规则升级后，旧代次记录由代次清扫
-/// （pan_scrape_sweep.dart）按误判类别审计——该保留的盖
-/// 新代次、该作废的失效进重刮队列。老存档无此字段、读
-/// 回为 0（最旧代）。
-const int panScrapeRulesGeneration = 1;
-
 /// 一条缓存记录：meta 为 null 表示负缓存（刮过但没刮到）。
 class PanScrapeCacheRecord {
   const PanScrapeCacheRecord({
@@ -27,16 +20,11 @@ class PanScrapeCacheRecord {
     this.fileName = '',
     this.folderId = '',
     this.folderPath = '',
-    this.gen = 0,
   });
 
   final int atMs;
   final String identityKey;
   final PanScrapedMeta? meta;
-
-  /// 本条记录产出时遵循的刮削规则代次（见
-  /// [panScrapeRulesGeneration]）。
-  final int gen;
 
   /// 原始文件名（2026-11-30 镜像批件①）：海报墙点卡直达
   /// 靠它给引擎种条目（引擎详情/播放只认文件名重建的条
@@ -71,7 +59,6 @@ class PanScrapeCacheRecord {
         fileName: fileName,
         folderId: folderId,
         folderPath: folderPath,
-        gen: gen,
       );
 
   PanScrapeCacheRecord withLocation(String folderId, String folderPath) =>
@@ -83,21 +70,6 @@ class PanScrapeCacheRecord {
         fileName: fileName,
         folderId: folderId,
         folderPath: folderPath,
-        gen: gen,
-      );
-
-  /// 换元数据与代次（代次清扫用：清瞎猜字段时只换 meta、
-  /// 其余记账原样保留，落盘时间也不动）。
-  PanScrapeCacheRecord withMetaAndGen(PanScrapedMeta? nextMeta, int nextGen) =>
-      PanScrapeCacheRecord(
-        atMs: atMs,
-        identityKey: identityKey,
-        meta: nextMeta,
-        archivedCategory: archivedCategory,
-        fileName: fileName,
-        folderId: folderId,
-        folderPath: folderPath,
-        gen: nextGen,
       );
 
   Map<String, dynamic> toJson() => {
@@ -108,7 +80,6 @@ class PanScrapeCacheRecord {
     if (fileName.isNotEmpty) 'fn': fileName,
     if (folderId.isNotEmpty) 'fid': folderId,
     if (folderPath.isNotEmpty) 'fpath': folderPath,
-    if (gen > 0) 'gen': gen,
   };
 
   factory PanScrapeCacheRecord.fromJson(Map<String, dynamic> json) {
@@ -123,7 +94,6 @@ class PanScrapeCacheRecord {
       fileName: json['fn']?.toString() ?? '',
       folderId: json['fid']?.toString() ?? '',
       folderPath: json['fpath']?.toString() ?? '',
-      gen: (json['gen'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -156,11 +126,6 @@ abstract class PanScrapeCache {
   /// 覆盖时与归档标记同口径——钥匙没变保留位置（位置的
   /// 权威更新走本方法，put 不猜位置）。
   Future<void> markLocation(String itemKey, String folderId, String folderPath);
-
-  /// 整条替换一条已有记录（代次清扫专用：换 meta/代次而
-  /// 不动落盘时间与归档/位置记账——put 会刷新时间戳，不
-  /// 合清扫口径）。记录不存在时不动。
-  Future<void> replaceRecord(String itemKey, PanScrapeCacheRecord record);
   Future<void> remove(String itemKey);
 }
 
@@ -261,7 +226,6 @@ class PanScrapePrefsCache implements PanScrapeCache {
       atMs: _nowMs(),
       identityKey: identityKey,
       meta: meta,
-      gen: panScrapeRulesGeneration,
       // 归档标记保留：同一条目、同一识别钥匙的重刮不冲掉
       // 已归档标记（幂等）；钥匙变了标记自然作废。
       archivedCategory:
@@ -317,25 +281,6 @@ class PanScrapePrefsCache implements PanScrapeCache {
   }
 
   @override
-  Future<void> replaceRecord(
-    String itemKey,
-    PanScrapeCacheRecord record,
-  ) async {
-    await _ensureLoaded();
-    final previous = _items![itemKey];
-    if (previous == null) return;
-    if (previous.identityKey.isNotEmpty &&
-        previous.identityKey != record.identityKey) {
-      _identityIndex!.remove(previous.identityKey);
-    }
-    _items![itemKey] = record;
-    if (record.identityKey.isNotEmpty) {
-      _identityIndex![record.identityKey] = itemKey;
-    }
-    await _persist();
-  }
-
-  @override
   Future<void> remove(String itemKey) async {
     await _ensureLoaded();
     final removed = _items!.remove(itemKey);
@@ -380,7 +325,6 @@ class PanScrapeMemoryCache implements PanScrapeCache {
       atMs: _nowMs(),
       identityKey: identityKey,
       meta: meta,
-      gen: panScrapeRulesGeneration,
       archivedCategory:
           previous != null && previous.identityKey == identityKey
           ? previous.archivedCategory
@@ -412,23 +356,6 @@ class PanScrapeMemoryCache implements PanScrapeCache {
     final previous = _items[itemKey];
     if (previous == null) return;
     _items[itemKey] = previous.withLocation(folderId, folderPath);
-  }
-
-  @override
-  Future<void> replaceRecord(
-    String itemKey,
-    PanScrapeCacheRecord record,
-  ) async {
-    final previous = _items[itemKey];
-    if (previous == null) return;
-    if (previous.identityKey.isNotEmpty &&
-        previous.identityKey != record.identityKey) {
-      _identityIndex.remove(previous.identityKey);
-    }
-    _items[itemKey] = record;
-    if (record.identityKey.isNotEmpty) {
-      _identityIndex[record.identityKey] = itemKey;
-    }
   }
 
   @override

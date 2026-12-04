@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../services/gzip_sniff.dart';
 import 'actress_json_fallback.dart';
 import 'actress_models.dart';
 
@@ -84,7 +85,7 @@ class WhosM3uIndex {
     // 自己的 MYTV/m3u，不再抛异常拖慢每次点播。
     try {
       final bytes = await _bytesReader(manifestAsset);
-      final doc = jsonDecode(utf8.decode(gzip.decode(bytes)));
+      final doc = jsonDecode(utf8.decode(maybeGunzipBytes(bytes)));
       if (doc is! Map<String, dynamic>) return const {};
       return doc;
     } catch (_) {
@@ -98,7 +99,7 @@ class WhosM3uIndex {
     Map<String, dynamic> doc;
     try {
       final bytes = await _bytesReader(shardAsset(idx));
-      final parsed = jsonDecode(utf8.decode(gzip.decode(bytes)));
+      final parsed = jsonDecode(utf8.decode(maybeGunzipBytes(bytes)));
       doc = parsed is Map<String, dynamic> ? parsed : const {};
     } catch (_) {
       // 分片不在包里（已删）/资源读失败：当这个分片没有数据。

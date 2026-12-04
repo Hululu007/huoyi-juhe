@@ -9,6 +9,7 @@ import '../widgets/home/home_design.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../widgets/settings/settings_widgets.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 class TextReplacementPage extends StatefulWidget {
   const TextReplacementPage({super.key, this.store});
@@ -356,7 +357,7 @@ class _RuleEditorState extends State<_RuleEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => XpAlertDialog(
     backgroundColor: moyiSheetFill,
     titleTextStyle: const TextStyle(
       fontSize: 18,

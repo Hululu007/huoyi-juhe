@@ -27,7 +27,6 @@ import '../models/reader_video_match.dart';
 import '../models/category_front.dart';
 import '../models/search_discovery.dart';
 import '../models/series_detail.dart';
-import '../models/ugc_story.dart';
 import 'app_log.dart';
 import 'api_response_decoder.dart';
 import 'backend_service.dart';
@@ -37,7 +36,6 @@ import 'request_gate.dart';
 
 export '../models/homepage_page.dart';
 part 'reader_video_api.dart';
-part 'ugc_story_api.dart';
 
 /// API client talking to the local Rust core.
 ///
@@ -185,6 +183,10 @@ class ApiClient {
   static const Duration dramaCategoriesTimeout = Duration(seconds: 30);
   static const Duration dramaCatalogTimeout = Duration(seconds: 45);
   static const Duration dramaDetailTimeout = Duration(seconds: 45);
+
+  /// 短剧/漫剧取流（`/api/v1/videos/{id}`）：番茄官方取流阶梯最长要
+  /// 45 秒（分档位逐个试探），默认 20 秒会把慢成功误判成失败。
+  static const Duration dramaPlayTimeout = Duration(seconds: 45);
   static const Duration dramaSearchTimeout = Duration(seconds: 45);
 
   /// 阅读区核心调用的超时（与影视区同款：Rust 侧阅读客户端单次请求
@@ -621,15 +623,11 @@ class ApiClient {
     String? toneId,
     String? mode,
     String? bookId,
-    bool transcode = false,
   }) {
     final id = Uri.encodeComponent(itemId);
     return switch (tab) {
       '漫画' => _url('/api/v1/manga/$id', {'book_id': ?bookId}),
-      '短剧' || '漫剧' => _url('/api/v1/videos/$id', {
-        'mode': ?mode,
-        if (transcode) 'transcode': '1',
-      }),
+      '短剧' || '漫剧' => _url('/api/v1/videos/$id', {'mode': ?mode}),
       _ => _url('/api/v1/chapters/$id', {'tone_id': ?toneId}),
     };
   }
@@ -639,16 +637,11 @@ class ApiClient {
     String tab = '小说',
     String? toneId,
     String? mode,
-    bool transcode = false,
+    Duration? timeout,
   }) async {
     final r = await _get(
-      _contentUrl(
-        itemId,
-        tab: tab,
-        toneId: toneId,
-        mode: mode,
-        transcode: transcode,
-      ),
+      _contentUrl(itemId, tab: tab, toneId: toneId, mode: mode),
+      timeout: timeout,
     );
     return _decodeAsync(r);
   }

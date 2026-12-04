@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/live_page.dart';
 import 'package:fqapp/pages/live_player_page.dart';
+import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_epg.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
@@ -22,13 +23,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 播放器是 PlatformChannels 假原生播放器，create 的 cdnUrl 记
 /// 下来断言实际起播地址。
 /// 站点库批（2026-11-27）适配（组装 20261127+3 补）：直播 26 源
-/// （3 平台＋23 清单）已改由manifest 供数（LiveSources.manifestSources），
+/// （3 平台＋23 清单）已改由站点库供数（LiveSources.sqlSources），
 /// 未导入时 builtin 只剩原生 2 源。本文件验的是「导入后」的完整
 /// 源表行为，故在 setUp 注入与生产站点库等值的 26 源夹具（id/名/
 /// 协议与生成器 ACCOUNT 对账一致，与 live_port_verify_test 同款），
 /// tearDown 清空。断言一字未动。
 void injectSqlLiveFixture() {
-  LiveSources.manifestSources = <LiveSource>[
+  LiveSources.sqlSources = <LiveSource>[
     const LiveSource(
       id: 'xiuguo',
       name: '秀果',
@@ -97,6 +98,8 @@ void main() {
   setUp(() async {
     injectSqlLiveFixture();
     SharedPreferences.setMockInitialValues({});
+    await CultivationService.instance.resetForTest();
+    await CultivationService.instance.ensureInitialized();
     createdUrls.clear();
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
@@ -125,13 +128,14 @@ void main() {
   });
 
   tearDown(() async {
-    LiveSources.manifestSources = <LiveSource>[];
+    LiveSources.sqlSources = <LiveSource>[];
     livePlatformsFetcherForTest = null;
     liveChannelsFetcherForTest = null;
     liveEpgLoaderForTest = null;
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
+    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -153,6 +157,10 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    CultivationService.instance.snapshotNotifier.value =
+        const CultivationSnapshot(
+          seconds: {CultivationCategory.novel: 6000.0},
+        );
   }
 
   Future<void> drainRetireTimer(WidgetTester tester) async {

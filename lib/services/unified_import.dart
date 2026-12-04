@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'gzip_sniff.dart';
+
 /// 统一导入口的认库结果（2026-11-28 统一导入口批）：数据库管理
 /// 页只留一个导入入口，用户选哪份文件都由软件按内容认库、走
 /// 各自原有的导入路（校验、版本门、签名、落位语义一字不改，
@@ -9,6 +11,9 @@ enum UnifiedImportKind {
   /// 三段合并文件（bundle_manifest 在场）：走站点库服务的
   /// 分段导入器，三段各落各位。
   bundle,
+
+  /// 站点库单段文件：走站点库服务单段路。
+  siteLibrary,
 
   /// 女优库 .db 本体（SQLite 文件头）：走女优库 .db 收编路。
   actressDb,
@@ -29,18 +34,12 @@ extension UnifiedImportKindLabel on UnifiedImportKind {
   /// 给用户看的中文名（进度与结果回报用）。
   String get labelZh => switch (this) {
     UnifiedImportKind.bundle => '三库合并文件',
+    UnifiedImportKind.siteLibrary => '站点库',
     UnifiedImportKind.actressDb => '女优库',
     UnifiedImportKind.actressSql => '女优库',
     UnifiedImportKind.magnetSql => '磁力库',
     UnifiedImportKind.unknown => '未知文件',
   };
-}
-
-/// 嗅探被取消（用户点了取消）：分发器据此按「已取消」收尾，
-/// 不当成失败报错。扫描是流式的、块间查一次取消口径——文件
-/// 再大，取消也能在一个块内生效，不会把整份扫完才停。
-class UnifiedImportSniffCancelled implements Exception {
-  const UnifiedImportSniffCancelled();
 }
 
 /// 流式认库嗅探器：按块扫文件（.sql.gz 先流式解压），每块按
@@ -67,9 +66,11 @@ class UnifiedImportSniffCancelled implements Exception {
 ///    磁力库.sql，106MB、99,301 条磁力）：全文 `actress_`
 ///    `library` 与 `schema_meta` 均 0 次，独立标记不会误伤
 ///    纯磁力库，不必退回组合判据。
-/// 4.（已移除）旧站点库单段判定随内置站改版删除：站点改为
-///    随包内置、不再有站点库文件可导；带站点标记的旧文件扫
-///    不到女优/磁力证据时落 unknown，页面给中文提示。
+/// 4. 扫到站点库独有标记（`station_code` / `INSERT INTO
+///    stations`）→ 站点库单段。注意站点标记里**不含裸
+///    `schema_meta`**：女优/合并文件同样有这张表，靠它认站
+///    点必误判。合并文件的段表带 seg_ 前缀且 bundle 清单在
+///    更前面，第 2 条先定，不会误判。
 /// 5. 女优与磁力同结构（videos 等标准表），没有女优标记时
 ///    靠播放地址区分：磁力库的地址值以 `'magnet:` 开头。磁
 ///    力计数达 25 条 → 磁力（此判定排在女优标记之后，不再
@@ -79,6 +80,17 @@ class UnifiedImportSniffCancelled implements Exception {
 ///    的封面 http 不算证据）；样本没采到时磁力计数 >0 →
 ///    磁力；一条都没有、且有标准表 → 女优库。
 /// 6. 以上都不命中（没有标准表、或读不出内容）→ unknown。
+/// 嗅探被取消（导入加固批）：GB 级 .sql 全程扫没有取消时，
+/// 用户点了取消也要把整个文件扫完才停，界面上就是取消没
+/// 反应。嗅探逐块查取消、命中抛这个；分发层按「导入已取消」
+/// 收尾，不当失败落记录。
+class UnifiedImportSniffCancelled implements Exception {
+  const UnifiedImportSniffCancelled();
+
+  @override
+  String toString() => 'UnifiedImportSniffCancelled';
+}
+
 class UnifiedImportSniffer {
   UnifiedImportSniffer._();
 
@@ -94,7 +106,7 @@ class UnifiedImportSniffer {
   static const _sampleWindowBytes = 600;
 
   /// 库 format 标记嗅探（2026-11-29 瘦身批）：流式扫全文件
-  /// （.gz 流式解压、二进制 .db 按 latin1 字节扫），找
+  /// （gzip 按魔数嗅探流式解压、二进制 .db 按 latin1 字节扫），找
   /// schema_meta 的 format 值，命中回
   /// `actress_library_slim` / `actress_library`，扫不到回
   /// null。瘦身标记是完整标记的超集（后者是前者的子串），
@@ -110,17 +122,17 @@ class UnifiedImportSniffer {
     final file = File(path);
     if (!await file.exists() || await file.length() == 0) return null;
     try {
-      Stream<List<int>> stream = file.openRead();
-      if (path.toLowerCase().endsWith('.gz')) {
-        stream = stream.transform(gzip.decoder);
-      }
+      // 解压按内容嗅探不按扩展名（gzip_sniff.dart）：名为
+      // .gz 实为明文、名为 .sql 实为 gzip，两种形态都认得出
+      // format 标记（瘦身标记在 .dump 尾部，必须全程扫）。
+      final stream = maybeGunzipStream(file.openRead());
       const slimPattern = 'actress_library_slim';
       const fullPattern = 'actress_library';
       const tailKeep = 32;
       var tail = '';
       var fullSeen = false;
       await for (final chunk in stream) {
-        if (isCancelled?.call() == true) {
+        if (isCancelled?.call() ?? false) {
           throw const UnifiedImportSniffCancelled();
         }
         final data = tail + latin1.decode(chunk);
@@ -147,9 +159,10 @@ class UnifiedImportSniffer {
       return UnifiedImportKind.unknown;
     }
     // 1. SQLite 文件头（.db 本体；.sql.gz 的头是 gzip 魔数，
-    //    不会撞）。
+    //    不会撞）。head 提到 try 外：1b 还要用它判 gzip 魔数。
+    var head = <int>[];
     try {
-      final head = await file.openRead(0, 16).fold<List<int>>(
+      head = await file.openRead(0, 16).fold<List<int>>(
         <int>[],
         (all, chunk) => all..addAll(chunk),
       );
@@ -167,13 +180,16 @@ class UnifiedImportSniffer {
     //     数据页里有 format 标记原文，按文本扫会把 .db.gz
     //     误判成 .sql.gz 送进 SQL 回放路（2026-11-29 瘦身
     //     批查实并修；完整库 .db.gz 此前同病、同样受益）。
-    //     只读解压流的头一小段，不整文件解压。
-    if (path.toLowerCase().endsWith('.gz')) {
+    //     只读解压流的头一小段，不整文件解压。gzip 只认魔数
+    //     不认后缀（2026-12-01 导入嗅探批）：压缩库改名叫
+    //     .sql 也走这一档，不再被后缀漏过送进文本扫。
+    if (hasGzipMagic(head)) {
       try {
         final buffer = <int>[];
-        await for (final chunk in file.openRead().transform(
-          gzip.decoder,
-        )) {
+        await for (final chunk in maybeGunzipStream(file.openRead())) {
+          if (isCancelled?.call() ?? false) {
+            throw const UnifiedImportSniffCancelled();
+          }
           buffer.addAll(chunk);
           if (buffer.length >= _sqliteMagic.length) break;
         }
@@ -182,17 +198,15 @@ class UnifiedImportSniffer {
                 _sqliteMagic) {
           return UnifiedImportKind.actressDb;
         }
+      } on UnifiedImportSniffCancelled {
+        rethrow;
       } catch (_) {
         // 解压流读不动：留给下面的文本扫按认不出处理。
       }
     }
-    // 2–5. 流式扫描（.gz 流式解压，解压失败按认不出）。
+    // 2–5. 流式扫描（gzip 按魔数嗅探流式解压，解压失败按认不出）。
     try {
-      return await _scanStream(
-        file,
-        isGz: path.toLowerCase().endsWith('.gz'),
-        isCancelled: isCancelled,
-      );
+      return await _scanStream(file, isCancelled: isCancelled);
     } on UnifiedImportSniffCancelled {
       rethrow;
     } catch (_) {
@@ -202,13 +216,16 @@ class UnifiedImportSniffer {
 
   static Future<UnifiedImportKind> _scanStream(
     File file, {
-    required bool isGz,
     bool Function()? isCancelled,
   }) async {
-    Stream<List<int>> stream = file.openRead();
-    if (isGz) stream = stream.transform(gzip.decoder);
+    // 解压按内容嗅探不按扩展名：明文叫 .gz、压缩叫 .sql 的
+    // 改名文件与正名文件走同一条解压路（gzip_sniff.dart）。
+    final stream = maybeGunzipStream(file.openRead());
 
     const bundlePattern = 'bundle_manifest';
+    // 站点单段靠 station_code / INSERT INTO stations 认；
+    // 裸 schema_meta 不算站点标记（女优/合并文件也有这张表）。
+    const sitePatterns = ['station_code', 'INSERT INTO stations'];
     // 女优库身份标记：schema_meta 里的 format 值。合并库里
     // 它在文件尾部，必须全程扫（见类注释第 3 条实证）。
     const actressPattern = 'actress_library';
@@ -219,12 +236,15 @@ class UnifiedImportSniffer {
 
     const tailKeep = 32; // 最长模式 20 字符，尾巴留够跨块匹配。
     // bundle 清单在合并文件第 32 字节处：只在前 8MB 查它、
-    // 命中即提前返回。女优标记全程扫、不设窗口。
+    // 命中即提前返回。站点标记在单段文件头部同样提前定案；
+    // 头部窗口之后才出现的站点标记只记旗、扫完按优先级定
+    // （女优标记优先于它）。女优标记全程扫、不设窗口。
     const headWindowBytes = 8 * 1024 * 1024;
     var scannedBytes = 0;
     var tail = '';
     var videosSeen = false;
     var actressSeen = false;
+    var siteSeen = false;
     var magnetHits = 0;
     // video_play_urls 首个样本：null=还没采到，true=magnet，
     // false=http。
@@ -233,14 +253,27 @@ class UnifiedImportSniffer {
     var sampleWindowOpen = false;
 
     await for (final chunk in stream) {
-      if (isCancelled?.call() == true) {
+      if (isCancelled?.call() ?? false) {
         throw const UnifiedImportSniffCancelled();
       }
       scannedBytes += chunk.length;
       final data = tail + latin1.decode(chunk);
-      if (scannedBytes <= headWindowBytes &&
-          data.contains(bundlePattern)) {
-        return UnifiedImportKind.bundle;
+      if (scannedBytes <= headWindowBytes) {
+        if (data.contains(bundlePattern)) {
+          return UnifiedImportKind.bundle;
+        }
+        if (!siteSeen) {
+          for (final pattern in sitePatterns) {
+            if (data.contains(pattern)) return UnifiedImportKind.siteLibrary;
+          }
+        }
+      } else if (!siteSeen) {
+        for (final pattern in sitePatterns) {
+          if (data.contains(pattern)) {
+            siteSeen = true;
+            break;
+          }
+        }
       }
       if (!videosSeen) {
         for (final pattern in videosPatterns) {
@@ -298,10 +331,11 @@ class UnifiedImportSniffer {
           : data.substring(data.length - tailKeep);
     }
 
-    // 扫完定案，优先级：女优标记 > 标准表＋地址形态。女优
-    // 标记在场即女优库（合并库形态），哪怕磁力线路成千上万
-    // 条也不许落磁力路。
+    // 扫完定案，优先级：女优标记 > 站点标记 > 标准表＋地址
+    // 形态。女优标记在场即女优库（合并库形态），哪怕磁力
+    // 线路成千上万条也不许落磁力路。
     if (actressSeen) return UnifiedImportKind.actressSql;
+    if (siteSeen) return UnifiedImportKind.siteLibrary;
     if (!videosSeen) return UnifiedImportKind.unknown;
     // 磁力计数达决定线（25 条）→ 磁力：这条旧规则本身没
     // 错，错的是它当年排在女优标记之前提前定案；现在女优

@@ -3,12 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
-import 'package:fqapp/services/audio_preferences.dart';
 
 import 'support/controlled_player.dart';
 
@@ -19,11 +17,6 @@ import 'support/controlled_player.dart';
 ///  * p09-audio-sleep-timer-dismiss-cancels: dismissing the timer sheet must
 ///    not silently cancel an active timer.
 void main() {
-  setUp(() {
-    SharedPreferences.setMockInitialValues({});
-    AudioPreferences.instance.resetForTest();
-  });
-
   testWidgets('a completed chapter survives a voice change and replays', (
     tester,
   ) async {

@@ -288,7 +288,7 @@ abstract final class ReaderAudioBridge {
                               if (narrator) {
                                 final confirmed = await showDialog<bool>(
                                   context: sheetContext,
-                                  builder: (dialogContext) => AlertDialog(
+                                  builder: (dialogContext) => XpAlertDialog(
                                     title: const Text('切换真人讲书？'),
                                     content: const Text(
                                       '这是另一本书的音频，切换后本页会停止跟随，'

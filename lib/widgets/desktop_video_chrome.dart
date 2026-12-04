@@ -8,6 +8,7 @@ import '../services/desktop_platform.dart';
 import 'video_player_chrome.dart';
 import 'player/playlet_danmaku_layer.dart';
 import 'player/playlet_danmaku_settings.dart';
+import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 class DesktopVideoChrome extends StatefulWidget {
   const DesktopVideoChrome({
@@ -427,11 +428,13 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
       context: context,
       builder: (context) => Theme(
         data: ThemeData.dark(useMaterial3: true),
-        child: Dialog(
-          alignment: Alignment.centerRight,
-          insetPadding: const EdgeInsets.all(12),
+        child: XpDialogShell(
+          title: '选集',
+          maxWidth: 380,
+          maxHeight: MediaQuery.sizeOf(context).height - 24,
+          contentColor: const Color(0xFF14161A),
           child: SizedBox(
-            height: MediaQuery.sizeOf(context).height - 24,
+            height: MediaQuery.sizeOf(context).height - 100,
             child: _catalog(),
           ),
         ),
@@ -658,9 +661,12 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                         tooltip: '弹幕设置',
                                         onPressed: () => showDialog<void>(
                                           context: context,
-                                          builder: (_) => Dialog(
+                                          builder: (_) => XpDialogShell(
+                                            title: '弹幕设置',
+                                            maxWidth: 420,
+                                            contentColor: const Color(0xFF14161A),
                                             child: SizedBox(
-                                              width: 420,
+                                              width: 380,
                                               child: PlayletDanmakuSettingsPanel(
                                                 settings:
                                                     c.danmakuSettings,

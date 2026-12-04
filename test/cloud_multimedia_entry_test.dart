@@ -2,8 +2,7 @@
 // 1) 首页分类行：网盘不再是横滑末位一档，钉在右端固定显示，
 //    不横滑就能看到、点到；行内不出现第二个网盘。
 // 2) 网盘多媒体主体：未登录空态、登录态海报墙、文件夹下钻、
-//    点视频走打开链、网盘恒聚合（2026-12-01 删切换片）、
-//    番号封面补刮。
+//    点视频走打开链、网盘源切换、番号封面补刮。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,7 +10,6 @@ import 'package:fqapp/cloud_drive/cloud_drive_client.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_models.dart';
 import 'package:fqapp/cloud_drive/cloud_multimedia_body.dart';
-import 'package:fqapp/cloud_drive/pan_media_wall.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/source_registry.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
@@ -198,12 +196,14 @@ void main() {
         ),
       );
       await settle(tester);
-      // 默认媒体库墙：本用例验文件夹网格，经墙空态按钮切过去
-      // （2026-12-01 改版删视图切换片，入口走分段头/空态）。
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      // 2026-11-30 起默认媒体库墙：本用例验文件夹网格，先切过去。
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       expect(find.text('电影收藏'), findsOneWidget);
       expect(find.text('某部电影.mkv'), findsOneWidget);
+      // 「文件夹」三字有两处同名：视图切换 chip 的标签与文件夹卡的
+      // 角标。本用例验的是角标，查找收窄到「电影收藏」卡内部，
+      // 不再全树裸找（裸找会撞 chip、期望 1 实际 2）。
       expect(
         find.descendant(
           of: find.ancestor(
@@ -214,11 +214,8 @@ void main() {
         ),
         findsOneWidget,
       );
-      // 2026-12-01 顶部精简：网盘切换片已删；同日晚追加
-      // 「网盘」标题文字也摘除，顶部无标题、只剩右上设置。
-      expect(find.widgetWithText(ChoiceChip, '全部网盘'), findsNothing);
-      expect(find.widgetWithText(ChoiceChip, '115网盘'), findsNothing);
-      expect(find.byKey(const ValueKey('pan-multimedia-title')), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, '全部网盘'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, '115网盘'), findsOneWidget);
     });
 
     testWidgets('点文件夹下钻、面包屑出现、返回回根', (tester) async {
@@ -244,7 +241,7 @@ void main() {
         ),
       );
       await settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       await tester.tap(find.text('电影收藏'));
       await settle(tester);
@@ -284,7 +281,7 @@ void main() {
         ),
       );
       await settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       await tester.tap(find.text('某部电影.mkv'));
       await settle(tester);
@@ -318,12 +315,11 @@ void main() {
       await settle(tester);
       // 先切文件夹视图让富集把记录写进刮削缓存（带文件名），
       // 再切回墙：墙上应有这条卡。
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-multimedia-back')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-wall')));
       await settle(tester);
-      // 2026-12-01 改版：墙内容行是横版卡 PanMediaWideCard。
-      final wallCard = find.byType(PanMediaWideCard);
+      final wallCard = find.byType(HomeMediaCard);
       expect(wallCard, findsWidgets);
       await tester.tap(wallCard.first);
       await settle(tester);
@@ -333,9 +329,7 @@ void main() {
       expect(opened.single.item.id, 'cloud:pan115:f1');
     });
 
-    testWidgets('网盘恒聚合：切换片已删，两家盘的片同屏都在', (tester) async {
-      // 2026-12-01 顶部精简删了逐家切换片：原「切网盘源」用
-      // 例的切换行为随功能下线，本用例改验恒聚合口径。
+    testWidgets('切网盘源：只拉被选中的盘', (tester) async {
       final gateway = _FakeGateway({
         'cloud:pan115||': CatalogPage([
           _video('cloud:pan115', 'f1', '115的片.mkv'),
@@ -361,13 +355,20 @@ void main() {
         ),
       );
       await settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
-      // 全部网盘聚合：两家的片都在，且没有可点的切换片。
+      // 全部网盘聚合：两家的片都在。
       expect(find.text('115的片.mkv'), findsOneWidget);
       expect(find.text('夸克的片.mkv'), findsOneWidget);
-      expect(find.widgetWithText(ChoiceChip, '夸克网盘'), findsNothing);
-      expect(find.widgetWithText(ChoiceChip, '全部网盘'), findsNothing);
+      gateway.calls.clear();
+      await tester.tap(find.widgetWithText(ChoiceChip, '夸克网盘'));
+      await settle(tester);
+      expect(find.text('夸克的片.mkv'), findsOneWidget);
+      expect(find.text('115的片.mkv'), findsNothing);
+      expect(
+        gateway.calls.every((c) => c.source == 'cloud:quark'),
+        isTrue,
+      );
     });
 
     testWidgets('番号封面补刮：无封面番号条目补上真封面', (tester) async {
@@ -394,7 +395,7 @@ void main() {
         ),
       );
       await settle(tester);
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-open-folder')));
+      await tester.tap(find.byKey(const ValueKey('pan-multimedia-view-folder')));
       await settle(tester);
       expect(coveredCode, 'ABC-123');
       final card = tester.widget<HomeMediaCard>(
@@ -403,8 +404,40 @@ void main() {
       expect(card.item.cover, 'https://img.example/ABC-123.jpg');
     });
 
-    // 原「页内搜索」用例已随 2026-12-01 改版删除：网盘页
-    // 搜索栏下线，搜网盘走全局搜索网盘段（pan_global_
-    // search_test 覆盖）；页内无搜索框由顶部精简用例断言。
+    testWidgets('搜索：提交后按关键词拉当前盘', (tester) async {
+      final gateway = _FakeGateway({
+        'cloud:pan115||': CatalogPage([
+          _video('cloud:pan115', 'f1', '根目录片.mkv'),
+        ]),
+        'cloud:pan115||关键词': CatalogPage([
+          _video('cloud:pan115', 'f2', '命中的片.mkv'),
+        ]),
+      });
+      await tester.pumpWidget(
+        scene(
+          CloudMultimediaBody(
+            driveEntries: () => [_drive('pan115', '115网盘')],
+            clientFactory: (id) =>
+                CloudDriveContentClient(providerId: id, gateway: gateway),
+            coverFetcher: (_) async => '',
+            metadataFetcher:
+                ({required String title, String? year, String? typeHint}) async =>
+                    null,
+          ),
+        ),
+      );
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('pan-multimedia-search')),
+        '关键词',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await settle(tester);
+      expect(find.text('命中的片.mkv'), findsOneWidget);
+      expect(
+        gateway.calls.any((c) => c.query == '关键词'),
+        isTrue,
+      );
+    });
   });
 }

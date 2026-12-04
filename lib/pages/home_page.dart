@@ -8,26 +8,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../cloud_drive/cloud_multimedia_body.dart';
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
-import '../services/adult_site_ids.dart';
 import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_update.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/core_novel_categories.dart';
+import '../services/cultivation.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_sites.dart';
 import '../services/site_thumb_cache.dart';
-import '../services/builtin_stations.dart';
+import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
-import '../services/reading_zone_sites.dart';
 import '../services/library_store.dart';
+import '../services/reading_zone_sites.dart';
 import '../services/video_category_tags.dart';
+import '../services/zone_source_gate.dart';
 import '../widgets/home/drama_site_grid.dart';
+import '../widgets/home/reading_site_grid.dart';
 import '../widgets/home/home_film_zone.dart';
 import '../widgets/home/home_moyi_card.dart';
 import '../widgets/home/home_moyi_carousel.dart';
@@ -45,7 +47,6 @@ import '../widgets/home/home_reading_row.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
-import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'adult_novels_page.dart';
 import 'cached_book_reader.dart';
@@ -58,6 +59,8 @@ import 'home_provider.dart';
 import 'home_tab_switch.dart';
 import 'video_page.dart';
 import '../widgets/site_import_flow.dart';
+import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
+import 'package:fqapp/widgets/xp/xp_window_kit.dart';
 
 /// 书城首页：以书为主的书架。
 ///
@@ -79,67 +82,6 @@ import '../widgets/site_import_flow.dart';
 /// 推荐页版式按魔蚁box首页重做：顶部品牌行 + 大轮播 + 「热播推荐 / 猜你想看」
 /// 两段 3 列卡片（见 [_moyiSections]、[MoyiHeroCarousel]）；其它分类仍是
 /// 原来的书架网格。
-
-/// 首页分区页签显隐判定（用户 2026-11-30 18:42 机制，纯函数）：
-/// 影视/短剧/漫画/听书四个分区**当且仅当登记表里有 enabled 的对应
-/// 站行时才显示页签**，判定源就是登记表全集快照——APK 插件行、
-/// builtin 行、idj 插件行、用户导入行同口径计入（三桥的站一并算，
-/// 只装了 idj 站也亮影视），演员库内部借用行（internal）不算用户
-/// 分区站。推荐/小说/漫剧/网盘恒显（本体内容不依赖站表）。
-///
-/// 这是用户的安装选择驱动的显隐，**不是门禁**：只读登记/安装
-/// 状态，不读 cultivation/xp、不锁任何已装内容，装回即恢复。
-/// 判定与各分区站表同源（影视走 videoZoneSiteEntries 的
-/// internal 排除与短剧分流口径、短剧走 isShortDramaSite 判据），
-/// 保证页签与点开后的内容永不对不上账。
-bool homeZoneTabVisible(List<SourceEntry> entries, String label) {
-  const zoneByLabel = {
-    '影视': 'video',
-    '短剧': 'drama',
-    '漫画': 'comic',
-    '听书': 'audio',
-  };
-  final zone = zoneByLabel[label];
-  if (zone == null) return true;
-  for (final entry in entries) {
-    if (!entry.enabled) continue;
-    if (entry.extra['internal'] == true) continue;
-    final rowZone = entry.extra['zone'] as String?;
-    final contentType = entry.extra['contentType'] as String? ?? 'video';
-    if (zone == 'video') {
-      // 影视区站表摘短剧站（isFilmVideoSite 同判据）：纯短剧站
-      // 只点亮短剧、不点亮影视。
-      if ((rowZone == 'video' || (rowZone == null && contentType == 'video')) &&
-          !isShortDramaSite(adultSiteIdForUnifiedId(entry.id), entry.name)) {
-        return true;
-      }
-    } else if (zone == 'drama') {
-      if (rowZone == 'drama' ||
-          contentType == 'drama' ||
-          ((contentType == 'video' || contentType == 'mixed') &&
-              isShortDramaSite(
-                adultSiteIdForUnifiedId(entry.id),
-                entry.name,
-              ))) {
-        return true;
-      }
-    } else if (rowZone == zone || contentType == zone) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/// 首页品牌行头像点按切站的归属（2026-12-01 用户定版「哪个区域
-/// 就显示哪个区域的源」，纯函数）：影视、短剧两区在首页有
-/// 选站状态，头像分别切本区站表。2026-12-02 用户点名补齐：
-/// 小说 / 听书 / 漫画三区首页也要有本区选站表（点名听书区
-/// 「没有像影视区一样左上角点头像弹站点列表窗」），头像挂
-/// 本区站表（见 reading_zone_sites.dart）；漫剧 / 推荐 / 网盘
-/// 仍不挂点按——不把别区的站表弹给它们。
-bool homeAvatarHasSiteSwitch(String? label) =>
-    label == '影视' || label == '短剧' || readingZoneForHomeLabel(label) != null;
-
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({
     super.key,
@@ -176,10 +118,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   String _dramaSiteId = DramaSitePreferences.selectedId;
 
   /// 当前短剧站点的分类：随站点变化，换站时回到该站第一个分类。
-  String _dramaCategoryId = dramaSiteById(DramaSitePreferences.selectedId)
-      .categories
-      .first
-      .id;
+  String _dramaCategoryId = dramaSiteById(
+    DramaSitePreferences.selectedId,
+  ).categories.first.id;
 
   /// 当前影视站点：只在影视分类下显示为品牌行副标题，头像点按切站。
   /// 与底部导航影视区共用同一把选择（`video_zone_site_id`），
@@ -206,24 +147,29 @@ class _HomePageState extends ConsumerState<HomePage> {
   List<MergedNovelCategory>? _novelCategories;
   var _loadingNovelCategories = false;
 
-  /// 阅读三区（小说 / 漫画 / 听书）的首页选站：null＝多源合并
-  /// （默认态，页签走官方合并流）；选中某站后页签按该站单源
-  /// 消费（站目录网格）。选择落盘一区一把键、与阅读 / 收听页
-  /// 内换源同账（见 reading_zone_sites.dart）。
-  final Map<ReadingZone, String?> _readingSiteIds = {
-    for (final zone in ReadingZone.values) zone: null,
-  };
+  /// 小说 / 听书 / 漫画三区的「当前源」（2026-12-02 补源切换，漫画
+  /// 同日续补）：null = 多源合并默认态（合并分类、番茄流、成人
+  /// 轨道照旧）；非 null = 单源态，本区 tab 改画该源自己的分类
+  /// 与目录（ReadingSiteGrid）。选择一区一把持久化
+  /// （ReadingZone.preferenceKey），与影视 / 短剧各记各的、互不
+  /// 干扰。
+  String? _novelSiteId;
+  String? _audioSiteId;
+  String? _comicSiteId;
 
-  /// 阅读区单源态的当前分类：随站点变化，换站时回到该站第一个
-  /// 真实分类（与影视站同口径）。
-  final Map<ReadingZone, String> _readingCategoryIds = {
-    for (final zone in ReadingZone.values) zone: 'all',
-  };
-
-  /// 阅读区单源态的真实分类（客户端分类优先）：按区＋站号记，
-  /// 换站后旧站的结果不落地。
-  final Map<ReadingZone, List<DramaSiteCategory>?> _readingCategories = {};
-  final Map<ReadingZone, String> _readingCategoriesSiteId = {};
+  /// 单源态下该源的真实分类与当前分类：随源变，换源时回到第一个
+  /// 真实分类；取法与影视站同款（客户端分类优先，取不到回落
+  /// 「全部」）。'author' 是主播索引、不是作品分类，不进条（与
+  /// 成人聚合取数同款跳过）。
+  List<DramaSiteCategory>? _novelSiteCategories;
+  String _novelSiteCategoriesSiteId = '';
+  String _novelSiteCategoryId = 'all';
+  List<DramaSiteCategory>? _audioSiteCategories;
+  String _audioSiteCategoriesSiteId = '';
+  String _audioSiteCategoryId = 'all';
+  List<DramaSiteCategory>? _comicSiteCategories;
+  String _comicSiteCategoriesSiteId = '';
+  String _comicSiteCategoryId = 'all';
 
   Future<void> _refreshEngineCategories(String siteId) async {
     final custom = SourceRegistry.instance.customById(siteId);
@@ -273,15 +219,16 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 影视站选择：与底部导航影视区同一把选择（`video_zone_site_id`），
   /// 站表走影视区现有的统一表（`visibleVideoZoneSites`，含午夜区站，
-  /// 全量可见）。保存过的选择若不在表里，回落到第一个站；一个站都
-  /// 没有时保持空，影视 tab 显示空态。登记表读不到也不让首页崩：
-  /// 失败就当没有站。
+  /// 按修为分档过滤，未解锁的站完全不出现）。保存过的选择若不在已解锁
+  /// 表里，回落到第一个已解锁站；一个已解锁站都没有时保持空，影视
+  /// tab 显示空态。登记表读不到也不让首页崩：失败就当没有站。
   Future<void> _loadFilmSite() async {
     String? picked;
     try {
       await SourceRegistry.instance.load();
       final saved = await currentVideoZoneSiteId();
-      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom);
+      final xp = CultivationService.instance.snapshot.totalXp;
+      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom, xp);
       picked = sites.any((site) => site.id == saved)
           ? saved
           : (sites.isEmpty ? null : sites.first.id);
@@ -304,6 +251,268 @@ class _HomePageState extends ConsumerState<HomePage> {
         dramaSiteById(id).name;
   }
 
+  String? _readingSiteIdOf(ReadingZone zone) => switch (zone) {
+    ReadingZone.novel => _novelSiteId,
+    ReadingZone.audio => _audioSiteId,
+    ReadingZone.comic => _comicSiteId,
+  };
+
+  String _readingSiteCategoryIdOf(ReadingZone zone) => switch (zone) {
+    ReadingZone.novel => _novelSiteCategoryId,
+    ReadingZone.audio => _audioSiteCategoryId,
+    ReadingZone.comic => _comicSiteCategoryId,
+  };
+
+  /// 小说 / 听书 / 漫画三区当前源的启动装载：读持久化选择，存过的
+  /// 源若已不在当前可见站表里（被删 / 被关 / 境界锁住）就清掉、
+  /// 回多源合并默认态，不留野 id。登记表读不到也不让首页崩：
+  /// 失败就当没选过。
+  Future<void> _loadReadingZoneSelections() async {
+    for (final zone in ReadingZone.values) {
+      String? picked;
+      try {
+        await SourceRegistry.instance.load();
+        final saved = await savedReadingZoneSiteId(zone);
+        if (saved != null) {
+          final xp = CultivationService.instance.snapshot.totalXp;
+          final entries = readingZoneSiteEntries(
+            zone,
+            SourceRegistry.instance.custom,
+            xp,
+          );
+          if (entries.any((entry) => entry.id == saved)) {
+            picked = saved;
+          } else {
+            await saveReadingZoneSiteId(zone, null);
+          }
+        }
+      } catch (_) {
+        picked = null;
+      }
+      if (!mounted) return;
+      setState(() {
+        switch (zone) {
+          case ReadingZone.novel:
+            _novelSiteId = picked;
+          case ReadingZone.audio:
+            _audioSiteId = picked;
+          case ReadingZone.comic:
+            _comicSiteId = picked;
+        }
+      });
+      if (picked != null) _refreshReadingSiteCategories(zone, picked);
+    }
+  }
+
+  /// 单源态该源的真实分类：客户端分类优先（核心阅读站走核心阅读
+  /// 工厂、导入源走登记表，与网格取数同一路），取不到时回落只有
+  /// 「全部」；换源后旧源的结果不落地（站号守）。
+  Future<void> _refreshReadingSiteCategories(
+    ReadingZone zone,
+    String siteId,
+  ) async {
+    final cachedSiteId = switch (zone) {
+      ReadingZone.novel => _novelSiteCategoriesSiteId,
+      ReadingZone.audio => _audioSiteCategoriesSiteId,
+      ReadingZone.comic => _comicSiteCategoriesSiteId,
+    };
+    final cachedCategories = switch (zone) {
+      ReadingZone.novel => _novelSiteCategories,
+      ReadingZone.audio => _audioSiteCategories,
+      ReadingZone.comic => _comicSiteCategories,
+    };
+    if (cachedSiteId == siteId && cachedCategories != null) return;
+    switch (zone) {
+      case ReadingZone.novel:
+        _novelSiteCategoriesSiteId = siteId;
+      case ReadingZone.audio:
+        _audioSiteCategoriesSiteId = siteId;
+      case ReadingZone.comic:
+        _comicSiteCategoriesSiteId = siteId;
+    }
+    List<DramaSiteCategory>? categories;
+    try {
+      final client =
+          readingSiteContentClient(siteId) ??
+          await SourceRegistry.instance.clientFor(siteId);
+      if (client != null) {
+        final fetched = await client.categories();
+        if (fetched.isNotEmpty) categories = fetched;
+      }
+    } catch (_) {}
+    if (!mounted || _readingSiteIdOf(zone) != siteId) return;
+    final usable = (categories ?? const <DramaSiteCategory>[])
+        .where((c) => c.id.isNotEmpty && c.id != 'author')
+        .toList();
+    final firstReal = usable.where((c) => c.id != 'all').firstOrNull;
+    setState(() {
+      switch (zone) {
+        case ReadingZone.novel:
+          _novelSiteCategories = usable.isEmpty ? null : usable;
+          _novelSiteCategoryId = usable.isEmpty
+              ? 'all'
+              : (firstReal ?? usable.first).id;
+        case ReadingZone.audio:
+          _audioSiteCategories = usable.isEmpty ? null : usable;
+          _audioSiteCategoryId = usable.isEmpty
+              ? 'all'
+              : (firstReal ?? usable.first).id;
+        case ReadingZone.comic:
+          _comicSiteCategories = usable.isEmpty ? null : usable;
+          _comicSiteCategoryId = usable.isEmpty
+              ? 'all'
+              : (firstReal ?? usable.first).id;
+      }
+    });
+  }
+
+  /// 小说 / 听书 / 漫画区源切换：点头像弹与影视 / 短剧同一个切换弹窗，
+  /// 只列本区源（站表走 readingZoneSiteEntries，区判据在
+  /// zone_source_gate 单点，切换名单与本区站点列表同一份表）。
+  /// 点一项即切换并持久化；选「多源合并（默认）」回合并态；
+  /// 弹窗里删 / 藏了当前源就回落合并态。
+  Future<void> _openReadingSiteList(
+    ReadingZone zone, {
+    List<String> landOnSiteIds = const [],
+  }) async {
+    // 同影视弹窗：先装载就绪＋对账，再算本区站表。
+    await _awaitSiteLibraryReady();
+    await SourceRegistry.instance.syncSqlSites();
+    await SourceRegistry.instance.load();
+    if (!mounted) return;
+    final xp = CultivationService.instance.snapshot.totalXp;
+    final entries = readingZoneSiteEntries(
+      zone,
+      await SourceRegistry.instance.customWithBundledRosterFallback(),
+      xp,
+    );
+    // 装载失败原因直接上弹窗空态（同影视口径）。
+    final loadFailureHint =
+        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+    if (!mounted) return;
+    SiteGridEntry? landing;
+    for (final id in landOnSiteIds) {
+      landing = entries.where((entry) => entry.id == id).firstOrNull;
+      if (landing != null) break;
+    }
+    // 源分区定版：可选项只有「多源合并」一个（本区一个真源都
+    // 没有）时不弹。阅读区核心站常驻、真源恒 ≥1，此闸主要防站表
+    // 异常全空时弹个只有默认项的空弹窗。
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
+      await _fallBackReadingSiteIfHidden(zone);
+      return;
+    }
+    final currentId = _readingSiteIdOf(zone);
+    final picked = await showSiteGridDialog(
+      context: context,
+      sites: entries,
+      selectedId: currentId ?? readingZoneMergedSiteId,
+      builtinEmptyHint: loadFailureHint,
+      initialZone:
+          landing?.zone ??
+          entries
+              .where(
+                (entry) =>
+                    entry.id == (currentId ?? readingZoneMergedSiteId),
+              )
+              .firstOrNull
+              ?.zone ??
+          SiteGridZone.builtin,
+      focusSiteId: landing?.id,
+      // 「多源合并」是默认态伪项、不是真站，不挂长按删/藏。
+      onDeleteSite: (entry) => entry.id == readingZoneMergedSiteId
+          ? Future<bool>.value(false)
+          : deleteSiteGridEntry(entry),
+      onImport: () => _importSitesThenReopenReadingList(zone),
+    );
+    if (!mounted) return;
+    if (picked == null) {
+      // 弹窗里删/藏了当前源：不在可见表里就回落合并态，别留野 id。
+      await _fallBackReadingSiteIfHidden(zone);
+      return;
+    }
+    await _applyReadingSitePick(zone, picked);
+  }
+
+  /// 落地一次阅读区选源结果（选「多源合并」= 清选择回默认态）。
+  Future<void> _applyReadingSitePick(ReadingZone zone, String picked) async {
+    final siteId = picked == readingZoneMergedSiteId ? null : picked;
+    await saveReadingZoneSiteId(zone, siteId);
+    if (!mounted) return;
+    setState(() {
+      switch (zone) {
+        case ReadingZone.novel:
+          _novelSiteId = siteId;
+          _novelSiteCategoryId = 'all';
+          _novelSiteCategories = null;
+          _novelSiteCategoriesSiteId = '';
+        case ReadingZone.audio:
+          _audioSiteId = siteId;
+          _audioSiteCategoryId = 'all';
+          _audioSiteCategories = null;
+          _audioSiteCategoriesSiteId = '';
+        case ReadingZone.comic:
+          _comicSiteId = siteId;
+          _comicSiteCategoryId = 'all';
+          _comicSiteCategories = null;
+          _comicSiteCategoriesSiteId = '';
+      }
+    });
+    if (siteId != null) _refreshReadingSiteCategories(zone, siteId);
+  }
+
+  /// 当前源已不在可见表里（弹窗里删 / 藏、或表已变）时清掉选择、
+  /// 回多源合并默认态；还在表里就不动。
+  Future<void> _fallBackReadingSiteIfHidden(ReadingZone zone) async {
+    final currentId = _readingSiteIdOf(zone);
+    if (currentId == null) return;
+    final xp = CultivationService.instance.snapshot.totalXp;
+    final entries = readingZoneSiteEntries(
+      zone,
+      SourceRegistry.instance.custom,
+      xp,
+    );
+    if (entries.any((entry) => entry.id == currentId)) return;
+    await saveReadingZoneSiteId(zone, null);
+    if (!mounted) return;
+    setState(() {
+      switch (zone) {
+        case ReadingZone.novel:
+          _novelSiteId = null;
+          _novelSiteCategoryId = 'all';
+          _novelSiteCategories = null;
+          _novelSiteCategoriesSiteId = '';
+        case ReadingZone.audio:
+          _audioSiteId = null;
+          _audioSiteCategoryId = 'all';
+          _audioSiteCategories = null;
+          _audioSiteCategoriesSiteId = '';
+        case ReadingZone.comic:
+          _comicSiteId = null;
+          _comicSiteCategoryId = 'all';
+          _comicSiteCategories = null;
+          _comicSiteCategoriesSiteId = '';
+      }
+    });
+  }
+
+  /// 阅读区切换弹窗的导入钮回调：导完重开本区弹窗、落到新源上。
+  Future<void> _importSitesThenReopenReadingList(ReadingZone zone) async {
+    final result = await runSiteImportFlow(context);
+    if (!mounted) return;
+    await _openReadingSiteList(zone, landOnSiteIds: result.importedSiteIds);
+  }
+
+  /// 单源态下品牌行副标题用的源名：核心站读核心站名表、导入源读
+  /// 登记名；合并态回 null（副标题用分类名）。
+  String? _readingSiteNameOf(ReadingZone zone) {
+    final id = _readingSiteIdOf(zone);
+    if (id == null) return null;
+    return coreReadingSiteNames[id] ??
+        SourceRegistry.instance.customById(id)?.name ??
+        id;
+  }
+
   /// 切站弹窗右上角导入钮（2026-11-29 用户令，照魔蚁站点列表
   /// 同位钮）：弹窗已由 + 钮关掉，这里走导入分流框（本地多选 /
   /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
@@ -320,6 +529,60 @@ class _HomePageState extends ConsumerState<HomePage> {
     await _openSiteList(landOnSiteIds: result.importedSiteIds);
   }
 
+  /// 等站点库装到底（2026-12-01）：包内 45MB 转储首次解析在真机要
+  /// 十几秒，旧写法只等 3 秒就退化到「只有名字的名单」，点站必打
+  /// 不开。现在显式转圈等到装完（上限 120 秒）再出弹窗；装过一次
+  /// 之后走站表索引缓存，几百毫秒即回。
+  Future<void> _awaitSiteLibraryReady() async {
+    final library = SiteLibraryService.instance;
+    if (library.imported && library.stations.isNotEmpty) return;
+    var closed = false;
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => const PopScope(
+        canPop: false,
+        child: XpDialogShell(
+          title: '站点库',
+          maxWidth: 340,
+          contentColor: XpPalette.beige,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 22),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.4),
+                ),
+                const SizedBox(width: 16),
+                const Text(
+                  '正在装载站点库…',
+                  style: TextStyle(color: Color(0xFF1B1B18)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).then((_) => closed = true);
+    try {
+      await library
+          .ensureLoadedForRead()
+          .timeout(const Duration(seconds: 120));
+    } catch (_) {
+      // 超时/失败都不挡后续（弹窗会带装载失败原因出来）。
+    } finally {
+      if (!closed && mounted) {
+        try {
+          Navigator.of(context, rootNavigator: true).pop();
+        } catch (_) {}
+      }
+    }
+    await dialog;
+  }
+
   /// 影视站切换：点头像弹居中弹窗，站点四列网格，点一项即切换并持久化
   /// （与影视区共用同一把选择，两边互相记得）。
   /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
@@ -327,32 +590,51 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _openFilmSiteList({
     List<String> landOnSiteIds = const [],
   }) async {
-    // 算计数前先走内置站装载＋对账：冷启那程没装上时在这里
-    // 补装，不再整场全 0。
-    await BuiltinStations.instance.syncBuiltinStations();
+    // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
+    // 那程没装上时在这里补装，不再整场全 0。
+    // 装载最多等 3 秒（2026-11-30 站点打不开）：包内站点库要解析
+    // 45MB 转储再落 588 份代码，真机首启几十秒；干等会让「站源」
+    // 弹窗看着像点不开。超时先拿名单（roster 直读兜底）出弹窗，
+    // 装载在后台继续，点站时由登记表那侧再等一程。
+    await _awaitSiteLibraryReady();
+    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    // 站点库体系已删：内置站走 manifest 注册表组表，不再有名单
-    // 兜底；全站默认可见、无境界门禁（2026-11-30 两令合流）。
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
-    if (!hasSwitchableSiteGridEntry(entries, _filmSiteId)) {
-      // 没有别的影视站可切就不弹列表（2026-12-01 定版）；当前站
-      // 若已被删/藏，照旧回落到首站，别留野 id。
-      await _fallBackFilmSiteIfHidden();
-      return;
-    }
+    final xp = CultivationService.instance.snapshot.totalXp;
+    // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
+    // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
+    final entries = videoZoneSiteEntries(
+      await SourceRegistry.instance.customWithBundledRosterFallback(),
+      xp,
+    );
+    // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
+    // 图即可定案，不再无声全 0。
+    final loadFailureHint =
+        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+    if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
       landing = entries.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
     }
+    // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
+    // 在用这一个时不弹列表——只做一次当前站回落校正（刚导入唯一
+    // 新站时它在这里成为当前站）就返回，点按不弹空列表。
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
+      await _fallBackFilmSiteIfHidden();
+      return;
+    }
     final picked = await showSiteGridDialog(
       context: context,
       sites: entries,
       selectedId: _filmSiteId,
+      builtinEmptyHint: loadFailureHint,
       initialZone:
           landing?.zone ??
-          entries.where((entry) => entry.id == _filmSiteId).firstOrNull?.zone ??
+          entries
+              .where((entry) => entry.id == _filmSiteId)
+              .firstOrNull
+              ?.zone ??
           SiteGridZone.builtin,
       focusSiteId: landing?.id,
       enablePluginZone: true,
@@ -385,10 +667,12 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 弹窗里删/藏了当前影视站：当前站不在可见表里就回落到首站（或空）。
   Future<void> _fallBackFilmSiteIfHidden() async {
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
-    final resolved = resolveCurrentSiteId(_filmSiteId, [
-      for (final entry in entries) entry.id,
-    ]);
+    final xp = CultivationService.instance.snapshot.totalXp;
+    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
+    final resolved = resolveCurrentSiteId(
+      _filmSiteId,
+      [for (final entry in entries) entry.id],
+    );
     if (resolved == _filmSiteId) return;
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -437,235 +721,6 @@ class _HomePageState extends ConsumerState<HomePage> {
       _filmCategories = usable.isEmpty ? null : usable;
       _filmCategoryId = usable.isEmpty ? 'all' : (firstReal ?? usable.first).id;
     });
-  }
-
-  /// 阅读三区的选站恢复：读落盘选择，逐区对本区候选名单验账——
-  /// 存过的站不在名单里（被删 / 被关）就清键回合并态，不留野 id。
-  /// 登记表读不到也不让首页崩：失败就当没选过。
-  Future<void> _loadReadingZoneSelections() async {
-    try {
-      await SourceRegistry.instance.load();
-    } catch (_) {}
-    if (!mounted) return;
-    final resolved = <ReadingZone, String?>{};
-    for (final zone in ReadingZone.values) {
-      final saved = await savedReadingZoneSiteId(zone);
-      final value = resolveReadingZoneSiteId(
-        saved,
-        SourceRegistry.instance.custom,
-        zone,
-      );
-      if (value != saved) await saveReadingZoneSiteId(zone, value);
-      resolved[zone] = value;
-    }
-    if (!mounted) return;
-    setState(() {
-      _readingSiteIds.addAll(resolved);
-      for (final zone in ReadingZone.values) {
-        _readingCategoryIds[zone] = 'all';
-        _readingCategories[zone] = null;
-        _readingCategoriesSiteId[zone] = '';
-      }
-    });
-    for (final zone in ReadingZone.values) {
-      final siteId = resolved[zone];
-      if (siteId != null) _refreshReadingCategories(zone, siteId);
-    }
-  }
-
-  /// 当前阅读区选站的显示名：登记行读登记名，核心站读站表名。
-  String? _readingSiteName(ReadingZone zone) {
-    final id = _readingSiteIds[zone];
-    if (id == null) return null;
-    return SourceRegistry.instance.customById(id)?.name ??
-        coreReadingSiteNames[id] ??
-        id;
-  }
-
-  /// 阅读区切站弹窗右上角导入钮：与影视 / 短剧同路（导入分流
-  /// 框），导完重开本区弹窗、落到新站所在区并滚动定位。
-  Future<void> _importSitesThenReopenReadingList(ReadingZone zone) async {
-    final result = await runSiteImportFlow(context);
-    if (!mounted) return;
-    await _openReadingSiteList(zone, landOnSiteIds: result.importedSiteIds);
-  }
-
-  /// 阅读区站点切换：点头像弹与影视区同款的居中网格弹窗，
-  /// 第一项「多源合并（默认）」，点一项即切换并持久化（一区
-  /// 一把键）。候选走分区单点组表（见 reading_zone_sites.dart），
-  /// 与阅读 / 收听页内换源名单同一份账。
-  /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）。
-  Future<void> _openReadingSiteList(
-    ReadingZone zone, {
-    List<String> landOnSiteIds = const [],
-  }) async {
-    // 同影视弹窗：先内置站装载＋对账，再算本区站表。
-    await BuiltinStations.instance.syncBuiltinStations();
-    await SourceRegistry.instance.load();
-    if (!mounted) return;
-    final entries = readingZoneSiteEntries(
-      zone,
-      SourceRegistry.instance.custom,
-    );
-    final currentId = _readingSiteIds[zone];
-    final selectedId = currentId ?? readingZoneMergedSiteId;
-    if (!hasSwitchableSiteGridEntry(entries, selectedId)) {
-      // 本区除当前态外没有别的站可切就不弹列表（2026-12-01
-      // 定版）；当前选站若已不在名单里，顺手回落合并态。
-      await _fallBackReadingSiteIfHidden(zone);
-      return;
-    }
-    SiteGridEntry? landing;
-    for (final id in landOnSiteIds) {
-      landing = entries.where((entry) => entry.id == id).firstOrNull;
-      if (landing != null) break;
-    }
-    final picked = await showSiteGridDialog(
-      context: context,
-      sites: entries,
-      selectedId: selectedId,
-      initialZone:
-          landing?.zone ??
-          entries.where((entry) => entry.id == selectedId).firstOrNull?.zone ??
-          SiteGridZone.builtin,
-      focusSiteId: landing?.id,
-      onImport: () => _importSitesThenReopenReadingList(zone),
-    );
-    if (!mounted) return;
-    if (picked == null) {
-      // 弹窗外点关：选站没变；万一站在这期间在别处被删 / 被关，
-      // 照旧验账回落，别留野 id。
-      await _fallBackReadingSiteIfHidden(zone);
-      return;
-    }
-    await _applyReadingSiteSelection(
-      zone,
-      picked == readingZoneMergedSiteId ? null : picked,
-    );
-  }
-
-  /// 落一笔阅读区选站（选「多源合并」＝传 null）：持久化＋
-  /// 分类状态回到该站起点，与影视站的落账口径一致。
-  Future<void> _applyReadingSiteSelection(
-    ReadingZone zone,
-    String? siteId,
-  ) async {
-    await saveReadingZoneSiteId(zone, siteId);
-    if (!mounted) return;
-    setState(() {
-      _readingSiteIds[zone] = siteId;
-      _readingCategoryIds[zone] = 'all';
-      _readingCategories[zone] = null;
-      _readingCategoriesSiteId[zone] = '';
-    });
-    if (siteId != null) _refreshReadingCategories(zone, siteId);
-  }
-
-  /// 当前阅读区选站不在候选名单里（在别处被删 / 被关）就回落
-  /// 合并态，别留野 id。
-  Future<void> _fallBackReadingSiteIfHidden(ReadingZone zone) async {
-    final currentId = _readingSiteIds[zone];
-    if (currentId == null) return;
-    final resolved = resolveReadingZoneSiteId(
-      currentId,
-      SourceRegistry.instance.custom,
-      zone,
-    );
-    if (resolved == currentId) return;
-    await _applyReadingSiteSelection(zone, resolved);
-  }
-
-  /// 阅读区单源站的真实分类：客户端分类优先（核心站走阅读
-  /// 工厂、登记站走登记表解析），取不到时分类条不出现、网格
-  /// 以 'all' 取目录。初始分类取第一个真实分类（非 'all'），
-  /// 与影视站同口径（核心站登记里只有「全部」兜底时
-  /// catalog('all') 对多数站是空的）。换站后旧站结果不落地。
-  Future<void> _refreshReadingCategories(
-    ReadingZone zone,
-    String siteId,
-  ) async {
-    if (_readingCategoriesSiteId[zone] == siteId &&
-        _readingCategories[zone] != null) {
-      return;
-    }
-    _readingCategoriesSiteId[zone] = siteId;
-    List<DramaSiteCategory>? categories;
-    try {
-      final client =
-          readingSiteContentClient(siteId) ??
-          await SourceRegistry.instance.clientFor(siteId);
-      if (client != null) {
-        final fetched = await client.categories();
-        if (fetched.isNotEmpty) categories = fetched;
-      }
-    } catch (_) {}
-    if (!mounted || _readingSiteIds[zone] != siteId) return;
-    final usable = (categories ?? const <DramaSiteCategory>[])
-        .where((c) => c.id.isNotEmpty)
-        .toList();
-    final firstReal = usable.where((c) => c.id != 'all').firstOrNull;
-    setState(() {
-      _readingCategories[zone] = usable.isEmpty ? null : usable;
-      _readingCategoryIds[zone] = usable.isEmpty
-          ? 'all'
-          : (firstReal ?? usable.first).id;
-    });
-  }
-
-  /// 阅读区单源站的分类条：与影视条同款（分类条下方、内容
-  /// 上方），点一项原地过滤网格。分类还在取时先占 36 高防
-  /// 版式跳动；取不到分类就不出现（网格照旧以 'all' 出目录）。
-  Widget _readingSiteCategoryStrip(ReadingZone zone) {
-    final siteId = _readingSiteIds[zone];
-    if (siteId == null) return const SliverToBoxAdapter();
-    if (_readingCategoriesSiteId[zone] != siteId) {
-      _refreshReadingCategories(zone, siteId);
-    }
-    final categories = _readingCategories[zone];
-    if (categories == null) {
-      return const SliverToBoxAdapter(child: SizedBox(height: 36));
-    }
-    if (categories.isEmpty) return const SliverToBoxAdapter();
-    final currentId = _readingCategoryIds[zone];
-    return SliverToBoxAdapter(
-      child: SizedBox(
-        height: 36,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          children: [
-            for (final category in categories)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  onTap: () =>
-                      setState(() => _readingCategoryIds[zone] = category.id),
-                  child: Container(
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      gradient: category.id == currentId
-                          ? moyiSelectedGradient
-                          : null,
-                      color: category.id == currentId ? null : moyiDarkCardFill,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      category.displayName,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: category.id == currentId
-                            ? Colors.white
-                            : moyiBodyOnDark,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
   }
 
   /// 进过一次内容之后就是「切分类」，不再是冷启动：前者不能铺整页骨架。
@@ -876,41 +931,18 @@ class _HomePageState extends ConsumerState<HomePage> {
     return owner == state.tabIndex ? cells : const [];
   }
 
-  /// 顶栏分类显隐（2026-11-30 18:42 分区显隐机制）：本地分类表
-  /// （推荐/小说/短剧/影视/漫剧/漫画/听书/网盘）按登记表快照过滤
-  /// ——影视/短剧/漫画/听书无 enabled 对应站行时不出现，其余恒显。
-  /// 判定见 [homeZoneTabVisible]：只读登记/安装状态，不读修为，
-  /// 不是门禁。过滤只摘显示，下标口径仍走全表（tabIndex 不重
-  /// 排）：全表下标 → 是否可见，供分类条与横滑切换共用。
-  bool _tabIndexVisible(int tabIndex) {
-    if (tabIndex < 0 || tabIndex >= homeCategories.length) return false;
-    return homeZoneTabVisible(
-      SourceRegistry.instance.custom,
-      homeCategories[tabIndex].label,
-    );
-  }
+  /// 顶栏分类：固定用本地七分类（推荐/小说/短剧/影视/漫剧/漫画/听书）。
+  ///
+  /// 2026-10-24 用户决定回退服务端 11 项方案——服务端表没有「短剧/漫剧」，
+  /// 跨媒介入口只能本地给；点击身份由 `homeProvider` 的 `usesLocalTabs`
+  /// 本地表驱动，与这里的下标一一对应。
+  List<HomeCategory> _categoriesOf(HomeState state) => homeCategories;
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(homeProvider);
     final palette = HomePalette.of(context);
-    // 分区显隐（18:42 机制）：分类条只画可见下标（全表口径不重排）；
-    // 正停在被摘分区上时回落第一个可见分类（推荐恒显、恒有落点），
-    // post-frame 里复判一次再切，防构建期登记表还没加载完误切。
-    final visibleIndices = {
-      for (var i = 0; i < homeCategories.length; i++)
-        if (_tabIndexVisible(i)) i,
-    };
-    if (!visibleIndices.contains(state.tabIndex)) {
-      final fallback = visibleIndices.isEmpty
-          ? 0
-          : (visibleIndices.toList()..sort()).first;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_tabIndexVisible(ref.read(homeProvider).tabIndex)) {
-          _homeTabs.select(fallback);
-        }
-      });
-    }
+    final categories = _categoriesOf(state);
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     // 全页强制深紫蓝渐变底（魔蚁主题）：内层组件靠深色主题取浅色字（与
     // 影视详情魔蚁区同款做法），墨水屏不强制、保持黑白。
@@ -965,20 +997,13 @@ class _HomePageState extends ConsumerState<HomePage> {
                       );
                       return TabSwipeArea(
                         index: state.tabIndex,
-                        count: homeCategories.length,
-                        // 横滑只落可见分类：目标被摘时不认账，内容
-                        // 按 TabSwipeArea 既有契约滑回原位。
-                        onSelect: (target) {
-                          if (_tabIndexVisible(target)) {
-                            _homeTabs.select(target);
-                          }
-                        },
+                        count: categories.length,
+                        onSelect: _homeTabs.select,
                         // 拖动时把邻页真正画出来：缓存过的分类直接复用上次的
                         // sliver 树，没进过的铺骨架。没有它，移开的那一侧只能
                         // 露页面底色——深色主题下就是一块黑面板。
-                        previewBuilder: (target) => _tabIndexVisible(target)
-                            ? _buildTabPreview(target, textScale: textScale)
-                            : const SizedBox.shrink(),
+                        previewBuilder: (target) =>
+                            _buildTabPreview(target, textScale: textScale),
                         // 顶栏靠反向位移钉住，重绘边界会把它的右半截裁掉。
                         isolateChild: false,
                         child: CustomScrollView(
@@ -999,8 +1024,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                               delegate: HomeTabBarDelegate(
                                 selectedIndex: state.tabIndex,
                                 onSelect: _homeTabs.select,
-                                categories: homeCategories,
-                                visibleIndices: visibleIndices,
+                                categories: categories,
                                 extent: HomeTabBarDelegate.extentFor(textScale),
                                 dark: true,
                                 eink: palette.eink,
@@ -1018,44 +1042,45 @@ class _HomePageState extends ConsumerState<HomePage> {
                             if (state.tabIndex >= 0 &&
                                 state.tabIndex < homeCategories.length &&
                                 homeCategories[state.tabIndex].label == '小说')
-                              _readingSiteIds[ReadingZone.novel] != null
-                                  ? _readingSiteCategoryStrip(ReadingZone.novel)
+                              // 单源态画当前源的分类条，合并态画合并
+                              // 分类条（点一项进混排目录页）。
+                              _novelSiteId != null
+                                  ? _readingSiteCategoryStrip(
+                                      ReadingZone.novel,
+                                    )
                                   : _novelCategoryStrip(),
-                            // 阅读区单源态的分类条：漫画 / 听书合并态
-                            // 没有分类条，选了站才挂该站自己的分类条
-                            // （原地过滤，与影视条同款）。
-                            if (state.tabIndex >= 0 &&
-                                state.tabIndex < homeCategories.length &&
-                                homeCategories[state.tabIndex].label == '漫画' &&
-                                _readingSiteIds[ReadingZone.comic] != null)
-                              _readingSiteCategoryStrip(ReadingZone.comic),
                             if (state.tabIndex >= 0 &&
                                 state.tabIndex < homeCategories.length &&
                                 homeCategories[state.tabIndex].label == '听书' &&
-                                _readingSiteIds[ReadingZone.audio] != null)
+                                _audioSiteId != null)
                               _readingSiteCategoryStrip(ReadingZone.audio),
+                            if (state.tabIndex >= 0 &&
+                                state.tabIndex < homeCategories.length &&
+                                homeCategories[state.tabIndex].label == '漫画' &&
+                                _comicSiteId != null)
+                              _readingSiteCategoryStrip(ReadingZone.comic),
                             // 第 20 轮改版：原来三 tab 顶部那张「成人小说 / 漫画 /
                             // 听书」大卡片已删，改成排行榜式卡片轨道（封面 +
                             // TOP 角标 + 标题 + 热度行，点卡直达、右端「更多」
-                            // 进聚合页）。聚合页本身保留。
-                            // 成人轨道是合并态内容：单源态（选了站）
-                            // 不出现，页签只出所选站自己的目录。
+                            // 进聚合页）。聚合页本身保留。成人轨道是多源
+                            // 合并态的内容，小说 / 听书 / 漫画切到单源态时
+                            // 不出现（单源态只画该源自己的目录）。
                             if (state.tabIndex >= 0 &&
                                 state.tabIndex < homeCategories.length &&
                                 homeCategories[state.tabIndex].label == '小说' &&
-                                _readingSiteIds[ReadingZone.novel] == null)
+                                _novelSiteId == null)
                               const AdultCardRailSliver(),
                             if (state.tabIndex >= 0 &&
                                 state.tabIndex < homeCategories.length &&
                                 homeCategories[state.tabIndex].label == '漫画' &&
-                                _readingSiteIds[ReadingZone.comic] == null)
+                                _comicSiteId == null)
                               const AdultCardRailSliver(
                                 type: ContentType.comic,
                               ),
                             if (state.tabIndex >= 0 &&
                                 state.tabIndex < homeCategories.length &&
                                 homeCategories[state.tabIndex].label == '听书' &&
-                                _readingSiteIds[ReadingZone.audio] == null)
+                                _audioSiteId == null)
                               const AdultCardRailSliver(
                                 type: ContentType.audio,
                               ),
@@ -1070,7 +1095,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                               ),
                             // 全局「影视」区（用户 2026-11-05 令）：只在推荐页
                             // 顶部出现，核心里所有站点的视频、小说、漫画、听书
-                            // 都在这里；全部站点默认显示（2026-11-30 门禁取消）。
+                            // 都在这里；成人站按修仙境界解锁，未解锁的不显示。
                             // 放在内容区之外（不进 _contentSlivers 的缓存），
                             // 跟品牌行、分类条一样属于页面级区块。
                             if (state.tabIndex == 0)
@@ -1092,15 +1117,17 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 品牌行。横滑切分类时它不跟着走：它属于「页面」，不属于「内容」。
   /// 短剧分类下品牌行副标题是短剧站点名，影视分类下是影视站点名
-  /// （走影视区站表，点头像切本区站）；小说 / 听书 / 漫画分类下
-  /// 副标题是本区选站名（合并态仍是分类名），点头像切本区站表
-  /// （2026-12-02 补齐，见 [homeAvatarHasSiteSwitch]）；其余分类
-  /// 头像不挂点按。
+  /// （走影视区站表，点头像切影视站）；小说 / 听书 / 漫画分类下是
+  /// 本区当前源名（单源态显示源名、合并态显示分类名，点头像切
+  /// 本区源）。头像点按按源分区定版分流（决策在
+  /// services/zone_source_gate.dart）：影视切影视站、短剧/推荐/
+  /// 漫剧切短剧站、小说切小说源、听书切听书源、漫画切漫画源，
+  /// 网盘头像不可点、不弹列表（旧实现除影视外一律弹短剧站表，
+  /// 在小说/听书分类下点头像弹出短剧源，是混列根源，已摘除）。
   SliverToBoxAdapter _heroSliver(int tabIndex) {
     final label = tabIndex >= 0 && tabIndex < homeCategories.length
         ? homeCategories[tabIndex].label
         : null;
-    final readingZone = readingZoneForHomeLabel(label);
     return SliverToBoxAdapter(
       child: SwipeStationary(
         child: HomeHero(
@@ -1112,16 +1139,24 @@ class _HomePageState extends ConsumerState<HomePage> {
               ? dramaSiteById(_dramaSiteId).name
               : label == '影视'
               ? _filmSiteName
-              : readingZone != null
-              ? _readingSiteName(readingZone) ?? label
+              : label == '小说'
+              ? (_readingSiteNameOf(ReadingZone.novel) ?? label)
+              : label == '听书'
+              ? (_readingSiteNameOf(ReadingZone.audio) ?? label)
+              : label == '漫画'
+              ? (_readingSiteNameOf(ReadingZone.comic) ?? label)
               : label,
-          onSiteTap: !homeAvatarHasSiteSwitch(label)
-              ? null
-              : label == '影视'
-              ? _openFilmSiteList
-              : label == '短剧'
-              ? _openSiteList
-              : () => _openReadingSiteList(readingZone!),
+          onSiteTap: switch (homeAvatarSiteActionForTabLabel(label)) {
+            HomeAvatarSiteAction.film => _openFilmSiteList,
+            HomeAvatarSiteAction.drama => _openSiteList,
+            HomeAvatarSiteAction.novel =>
+              () => _openReadingSiteList(ReadingZone.novel),
+            HomeAvatarSiteAction.audio =>
+              () => _openReadingSiteList(ReadingZone.audio),
+            HomeAvatarSiteAction.comic =>
+              () => _openReadingSiteList(ReadingZone.comic),
+            HomeAvatarSiteAction.none => null,
+          },
         ),
       ),
     );
@@ -1133,9 +1168,16 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 长按删/藏（导入站真删、内置站隐藏），删/藏了当前站就回落到首站。
   /// [landOnSiteIds] 是刚导入的新站 id（导入流重开时传）：表里
   /// 第一个命中的新站决定打开的区与滚动定位；平时不传。
-  Future<void> _openSiteList({List<String> landOnSiteIds = const []}) async {
-    // 同影视弹窗：先内置站装载＋对账，再算短剧站表。
-    await BuiltinStations.instance.syncBuiltinStations();
+  Future<void> _openSiteList({
+    List<String> landOnSiteIds = const [],
+  }) async {
+    // 同影视弹窗：先装载就绪＋对账，再算短剧站表。
+    // 装载最多等 3 秒（2026-11-30 站点打不开）：包内站点库要解析
+    // 45MB 转储再落 588 份代码，真机首启几十秒；干等会让「站源」
+    // 弹窗看着像点不开。超时先拿名单（roster 直读兜底）出弹窗，
+    // 装载在后台继续，点站时由登记表那侧再等一程。
+    await _awaitSiteLibraryReady();
+    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final sites = _shortDramaPickerSites();
@@ -1161,16 +1203,16 @@ class _HomePageState extends ConsumerState<HomePage> {
           group: SiteGridGroup.shortDrama,
         ),
     ];
-    if (!hasSwitchableSiteGridEntry(entries, _dramaSiteId)) {
-      // 没有别的短剧站可切就不弹列表（2026-12-01 定版）；当前站
-      // 若已被删/藏，照旧回落到首站，别留野 id。
-      await _fallBackDramaSiteIfHidden();
-      return;
-    }
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
       landing = entries.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
+    }
+    // 源分区定版（2026-12-01）：可切换的短剧站为 0、或只有当前
+    // 在用这一个时不弹列表——只做一次当前站回落校正就返回。
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
+      await _fallBackDramaSiteIfHidden();
+      return;
     }
     final picked = await showSiteGridDialog(
       context: context,
@@ -1187,6 +1229,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     if (!mounted) return;
     if (picked == null) {
+      // 弹窗里删/藏了当前站：当前站不在可见表里就回落到首站，别留野 id。
       await _fallBackDramaSiteIfHidden();
       return;
     }
@@ -1201,24 +1244,23 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
   }
 
-  /// 弹窗里删/藏了当前短剧站（或没弹弹窗时当前站已不在表里）：
-  /// 当前站不在可见表里就回落到首站，别留野 id。
+  /// 当前短剧站已不在可见表里（弹窗里删/藏、或没弹列表前表已变）
+  /// 时回落到可见表首站并持久化；还在表里就不动。
   Future<void> _fallBackDramaSiteIfHidden() async {
     final fresh = _shortDramaPickerSites();
-    final resolved = resolveCurrentSiteId(_dramaSiteId, [
-      for (final site in fresh) site.id,
-    ]);
-    if (resolved != null && resolved != _dramaSiteId) {
-      await DramaSitePreferences.save(resolved);
-      if (mounted) {
-        setState(() {
-          _dramaSiteId = resolved;
-          _dramaCategoryId = dramaSiteById(resolved).categories.first.id;
-          _engineCategories = null;
-          _engineCategoriesSiteId = '';
-        });
-      }
-    }
+    final resolved = resolveCurrentSiteId(
+      _dramaSiteId,
+      [for (final site in fresh) site.id],
+    );
+    if (resolved == null || resolved == _dramaSiteId) return;
+    await DramaSitePreferences.save(resolved);
+    if (!mounted) return;
+    setState(() {
+      _dramaSiteId = resolved;
+      _dramaCategoryId = dramaSiteById(resolved).categories.first.id;
+      _engineCategories = null;
+      _engineCategoriesSiteId = '';
+    });
   }
 
   /// 短剧区切换弹窗的站表（与 [_openSiteList] 同一份过滤）：只列短剧站，
@@ -1394,6 +1436,81 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
+  /// 单源态的分类条：小说 / 听书 / 漫画分类切到单源态时出现，画
+  /// 当前源自己的分类（与影视站分类条同款式、同交互：点一项原地
+  /// 过滤，不跳页）；取不到分类时先占 36 高防版式跳动。
+  Widget _readingSiteCategoryStrip(ReadingZone zone) {
+    final siteId = _readingSiteIdOf(zone);
+    if (siteId == null) return const SliverToBoxAdapter();
+    final categoriesSiteId = switch (zone) {
+      ReadingZone.novel => _novelSiteCategoriesSiteId,
+      ReadingZone.audio => _audioSiteCategoriesSiteId,
+      ReadingZone.comic => _comicSiteCategoriesSiteId,
+    };
+    if (categoriesSiteId != siteId) {
+      _refreshReadingSiteCategories(zone, siteId);
+    }
+    final categories = switch (zone) {
+      ReadingZone.novel => _novelSiteCategories,
+      ReadingZone.audio => _audioSiteCategories,
+      ReadingZone.comic => _comicSiteCategories,
+    };
+    if (categories == null) {
+      return const SliverToBoxAdapter(child: SizedBox(height: 36));
+    }
+    if (categories.isEmpty) return const SliverToBoxAdapter();
+    final selectedId = _readingSiteCategoryIdOf(zone);
+    return SliverToBoxAdapter(
+      child: SizedBox(
+        height: 36,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          children: [
+            for (final category in categories)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: GestureDetector(
+                  onTap: () => setState(() {
+                    switch (zone) {
+                      case ReadingZone.novel:
+                        _novelSiteCategoryId = category.id;
+                      case ReadingZone.audio:
+                        _audioSiteCategoryId = category.id;
+                      case ReadingZone.comic:
+                        _comicSiteCategoryId = category.id;
+                    }
+                  }),
+                  child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      gradient: category.id == selectedId
+                          ? moyiSelectedGradient
+                          : null,
+                      color: category.id == selectedId
+                          ? null
+                          : moyiDarkCardFill,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      category.displayName,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: category.id == selectedId
+                            ? Colors.white
+                            : moyiBodyOnDark,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 记下当前分类这一帧的内容 slivers，供横滑时预渲染邻页。
   void _rememberPreviewBody(
     int tabIndex,
@@ -1449,20 +1566,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   List<Widget> _contentSlivers(HomeState state, double gridWidth) {
-    // 短篇档（番茄 UGC 短故事，2026-12-03 接入）：不画书城流，内容区
-    // 直接渲染短故事流（与网盘档同一挂法：SliverFillRemaining 给它
-    // 剩余视口高度，组件自带滚动与下拉刷新；数据走 ugcStoriesProvider，
-    // homeProvider 对这一格只置空闲态，见 isUgcTab）。
-    if (state.tabIndex >= 0 &&
-        state.tabIndex < homeCategories.length &&
-        homeCategories[state.tabIndex].label == ugcHomeCategoryLabel) {
-      return const [
-        SliverFillRemaining(
-          hasScrollBody: true,
-          child: UgcStoryFeed(active: true),
-        ),
-      ];
-    }
     // 网盘档：不画书城流与其余分类的内容，内容区直接渲染网盘
     // 多媒体主体（海报墙浏览已登录网盘，对齐主聊魔蚁多媒体网盘；
     // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从主体里的
@@ -1472,7 +1575,58 @@ class _HomePageState extends ConsumerState<HomePage> {
         state.tabIndex < homeCategories.length &&
         homeCategories[state.tabIndex].label == panHomeCategoryLabel) {
       return const [
-        SliverFillRemaining(hasScrollBody: true, child: CloudMultimediaBody()),
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: CloudMultimediaBody(),
+        ),
+      ];
+    }
+    // 小说 / 听书 / 漫画单源态：本区选了具体源时不画书城流，改画
+    // 该源自己的目录网格（分类条在上方按源切换），与影视页画当前
+    // 影视站目录同一路；合并态（没选源）照旧走下面的书城流。
+    if (state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == '小说' &&
+        _novelSiteId != null) {
+      return [
+        ReadingSiteGrid(
+          key: ValueKey('novel-site-$_novelSiteId-$_novelSiteCategoryId'),
+          siteId: _novelSiteId!,
+          zone: ReadingZone.novel,
+          categoryId: _novelSiteCategoryId,
+          gridWidth: gridWidth,
+        ),
+        _bottomSpacer(context),
+      ];
+    }
+    if (state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == '听书' &&
+        _audioSiteId != null) {
+      return [
+        ReadingSiteGrid(
+          key: ValueKey('audio-site-$_audioSiteId-$_audioSiteCategoryId'),
+          siteId: _audioSiteId!,
+          zone: ReadingZone.audio,
+          categoryId: _audioSiteCategoryId,
+          gridWidth: gridWidth,
+        ),
+        _bottomSpacer(context),
+      ];
+    }
+    if (state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == '漫画' &&
+        _comicSiteId != null) {
+      return [
+        ReadingSiteGrid(
+          key: ValueKey('comic-site-$_comicSiteId-$_comicSiteCategoryId'),
+          siteId: _comicSiteId!,
+          zone: ReadingZone.comic,
+          categoryId: _comicSiteCategoryId,
+          gridWidth: gridWidth,
+        ),
+        _bottomSpacer(context),
       ];
     }
     // 选了有取数客户端的外站时，短剧页不再画原站首页流，改画该站列表；
@@ -1522,35 +1676,6 @@ class _HomePageState extends ConsumerState<HomePage> {
           siteId: filmSiteId,
           categoryId: _filmCategoryId,
           gridWidth: gridWidth,
-        ),
-        _bottomSpacer(context),
-      ];
-    }
-    // 阅读三区单源态：选了站的页签不画官方合并流，改画该站的
-    // 目录网格（与影视 / 短剧同一路网格；核心站走阅读工厂
-    // 客户端、点卡透传 readingCore，登记站走登记表解析）。
-    // 合并态（没选站）照旧走下面的官方流。
-    final readingZone =
-        state.tabIndex >= 0 && state.tabIndex < homeCategories.length
-        ? readingZoneForHomeLabel(homeCategories[state.tabIndex].label)
-        : null;
-    final readingSiteId = readingZone == null
-        ? null
-        : _readingSiteIds[readingZone];
-    if (readingZone != null && readingSiteId != null) {
-      final isCore = coreReadingSiteIds.contains(readingSiteId);
-      return [
-        DramaSiteGrid(
-          key: ValueKey(
-            'reading-site-${readingZone.name}-$readingSiteId-'
-            '${_readingCategoryIds[readingZone]}',
-          ),
-          siteId: readingSiteId,
-          categoryId: _readingCategoryIds[readingZone]!,
-          gridWidth: gridWidth,
-          client: isCore ? readingSiteContentClient(readingSiteId) : null,
-          readingCore: isCore,
-          cardKind: readingZone.cardKind,
         ),
         _bottomSpacer(context),
       ];

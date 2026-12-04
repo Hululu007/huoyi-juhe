@@ -12,7 +12,8 @@ import 'playback_fallback.dart';
 enum PlaybackIssue {
   network('网络连接异常', '请检查 Wi-Fi 或移动网络，连接正常后重试。'),
   timeout('加载超时', '网络或视频响应较慢，请稍后重试。'),
-  unavailable('视频暂时无法播放', '播放地址可能已失效，或这一集暂时没有可播的源；可以重试获取新地址，或切换其他剧集。'),
+  unavailable('视频暂时无法播放', '播放地址可能已失效，可以重试获取新地址，或切换其他剧集。'),
+  missing('本集暂无播放源', '这一集暂时没有可播的地址，可以切换其他剧集，或稍后再试。'),
   service('播放服务暂时不可用', '请稍后重试，或先观看其他剧集。'),
   decoding('视频解析失败', '视频格式可能不受支持，可以重试或切换其他剧集。'),
   stalledFirstFrame('本集加载超时无画面', '可以重试，或切换清晰度后再试。'),
@@ -46,6 +47,10 @@ enum PlaybackIssue {
       };
     }
     if (error is ApiException) {
+      // 后端文案先于状态码：本地后端把「本集缺源」与「整链失效」都装在
+      // 500 里返回，只能靠文案分（见 rust video.rs 的 NotFound 出口）。
+      if (error.message.contains('本集暂无可播放的源')) return missing;
+      if (error.message.contains('该视频暂不支持播放')) return decoding;
       if (error.statusCode case final int status) {
         return _fromHttpStatus(status);
       }

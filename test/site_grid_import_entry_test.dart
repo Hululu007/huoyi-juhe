@@ -93,9 +93,7 @@ void main() {
     await tester.tap(find.text('打开切站'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('site-grid-dialog')), findsOneWidget);
-    // 2026-11-30 改版：内置区空态文案改为「内置区还没有站」
-    //（旧 builtinEmptyHint 链已摘除）。
-    expect(find.text('内置区还没有站'), findsOneWidget);
+    expect(find.text('没有匹配的站点'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('site-grid-import')));
     await tester.pumpAndSettle();
     expect(importCalls, 1);

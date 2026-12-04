@@ -6,11 +6,13 @@
 //! cheniyo、cjg、h528、hwg4、jywx2、lbwen、ssxxs、ylxs、yinse），
 //! 漫画 11（55comics、csmanhua、dongmanla、ho5ho、kmh001、kuaikan、
 //! kxmanhua、mhbl、modu18、nnhanman、tencent），听书 13（tingyou、
-//! hsvoice31、hysxs、ximalaya、hongguo、shuyinfm、bilibili、yuntu、
-//! bookan、lrts、tingshuwang、asmrmoon、asmrhoney）。听书后 7 站为
-//! 2026-12-02 按镜像总规自火蚁听书区补入：5 站照火蚁 py 蜘蛛
-//! （bilibili/yuntu/bookan/asmrmoon/asmrhoney）、2 站照火蚁 Dart
-//! 原生实现（lrts/tingshuwang）移植。
+//! hsvoice31、hysxs、ximalaya、hongguo、shuyinfm、tingshuwang、
+//! lrts、bilibili、yuntu、bookan、asmrmoon、asmrhoney）。
+//!
+//! 听书后 7 站为 2026-12-02 自火蚁TV 补齐（用户令「火蚁的听书
+//! 全部移植过来」）：源头分别是火蚁 assets/audio_spiders 的 py
+//! 蜘蛛（bilibili、yuntu、bookan、asmrmoon、asmrhoney）与火蚁
+//! Dart 原生源（tingshuwang、lrts），逐站对译、逻辑不改写。
 //!
 //! 路由（全部走 query，与书旗、影视区一致）：
 //! - `/api/v1/reading/categories?site_id=...`
@@ -140,11 +142,11 @@ fn handle_categories<'a>(_ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
             "hysxs" => hysxs::categories().await,
             "ximalaya" => ximalaya::categories().await,
             "hongguo" => hongguo::categories().await,
+            "tingshuwang" => tingshuwang::categories().await,
+            "lrts" => lrts::categories().await,
             "bilibili" => bilibili::categories().await,
             "yuntu" => yuntu::categories().await,
             "bookan" => bookan::categories().await,
-            "lrts" => lrts::categories().await,
-            "tingshuwang" => tingshuwang::categories().await,
             "asmrmoon" => asmrmoon::categories().await,
             "asmrhoney" => asmrhoney::categories().await,
             other => Err(ApiError::BadRequest(format!(
@@ -191,11 +193,11 @@ fn handle_catalog<'a>(_ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiRes
             "hysxs" => hysxs::catalog(&category_id, page).await,
             "ximalaya" => ximalaya::catalog(&category_id, page).await,
             "hongguo" => hongguo::catalog(&category_id, page).await,
+            "tingshuwang" => tingshuwang::catalog(&category_id, page).await,
+            "lrts" => lrts::catalog(&category_id, page).await,
             "bilibili" => bilibili::catalog(&category_id, page).await,
             "yuntu" => yuntu::catalog(&category_id, page).await,
             "bookan" => bookan::catalog(&category_id, page).await,
-            "lrts" => lrts::catalog(&category_id, page).await,
-            "tingshuwang" => tingshuwang::catalog(&category_id, page).await,
             "asmrmoon" => asmrmoon::catalog(&category_id, page).await,
             "asmrhoney" => asmrhoney::catalog(&category_id, page).await,
             other => Err(ApiError::BadRequest(format!(
@@ -244,11 +246,11 @@ fn handle_detail<'a>(_ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResu
             "hysxs" => hysxs::detail(&id).await,
             "ximalaya" => ximalaya::detail(&id).await,
             "hongguo" => hongguo::detail(&id).await,
+            "tingshuwang" => tingshuwang::detail(&id).await,
+            "lrts" => lrts::detail(&id).await,
             "bilibili" => bilibili::detail(&id).await,
             "yuntu" => yuntu::detail(&id).await,
             "bookan" => bookan::detail(&id).await,
-            "lrts" => lrts::detail(&id).await,
-            "tingshuwang" => tingshuwang::detail(&id).await,
             "asmrmoon" => asmrmoon::detail(&id).await,
             "asmrhoney" => asmrhoney::detail(&id).await,
             other => Err(ApiError::BadRequest(format!(
@@ -297,11 +299,11 @@ fn handle_search<'a>(_ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResu
             "hysxs" => hysxs::search(&query).await,
             "ximalaya" => ximalaya::search(&query).await,
             "hongguo" => hongguo::search(&query).await,
+            "tingshuwang" => tingshuwang::search(&query).await,
+            "lrts" => lrts::search(&query).await,
             "bilibili" => bilibili::search(&query).await,
             "yuntu" => yuntu::search(&query).await,
             "bookan" => bookan::search(&query).await,
-            "lrts" => lrts::search(&query).await,
-            "tingshuwang" => tingshuwang::search(&query).await,
             "asmrmoon" => asmrmoon::search(&query).await,
             "asmrhoney" => asmrhoney::search(&query).await,
             other => Err(ApiError::BadRequest(format!(
@@ -361,11 +363,11 @@ fn handle_play<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<
             "hysxs" => hysxs::play(&video_id).await,
             "ximalaya" => ximalaya::play(&video_id).await,
             "hongguo" => hongguo::play(&video_id).await,
+            "tingshuwang" => tingshuwang::play(&video_id).await,
+            "lrts" => lrts::play(&video_id).await,
             "bilibili" => bilibili::play(&video_id).await,
             "yuntu" => yuntu::play(&video_id).await,
             "bookan" => bookan::play(&video_id).await,
-            "lrts" => lrts::play(&video_id).await,
-            "tingshuwang" => tingshuwang::play(&video_id).await,
             "asmrmoon" => asmrmoon::play(&video_id).await,
             "asmrhoney" => asmrhoney::play(&video_id).await,
             other => Err(ApiError::BadRequest(format!(

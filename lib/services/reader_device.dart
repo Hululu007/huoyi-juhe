@@ -1,4 +1,5 @@
 import 'platform_channel.dart';
+import 'screen_awake.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -53,6 +54,9 @@ class ReaderDevice {
   static int _nextSession = 0;
   final String _session =
       '${DateTime.now().microsecondsSinceEpoch}-${_nextSession++}';
+
+  /// 本阅读会话在常亮账本上的持有者名。
+  final String _awakeOwner = ScreenAwake.owner('reader');
   bool _closed = false;
 
   Stream<ReaderDeviceStatus> get changes => _eventStream
@@ -100,15 +104,11 @@ class ReaderDevice {
   /// Keeps the screen on while the reader is open (阅读时保持常亮). Window
   /// flag scoped to the activity, so it clears itself when the reader closes
   /// even if the Dart side never calls this again.
-  Future<void> keepScreenOn(bool on) async {
-    try {
-      await _channel.invokeMethod<void>('keepScreenOn', {'on': on});
-    } on MissingPluginException {
-      // No Android bridge (desktop): nothing to hold awake.
-    } on PlatformException {
-      // Activity detachment clears the flag with the window.
-    }
-  }
+  ///
+  /// 走 [ScreenAwake] 的统一账本而不是直接掰窗口旗标：播放页和阅读页开的
+  /// 是同一条 `FLAG_KEEP_SCREEN_ON`，各关各的会把对方的常亮顺手清掉。
+  Future<void> keepScreenOn(bool on) =>
+      ScreenAwake.set(_awakeOwner, on && !_closed);
 
   Future<void> suspend() => _finish('suspend');
 

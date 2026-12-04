@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/live_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
+import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_settings.dart';
 import 'package:fqapp/services/live_sleep_timer.dart';
@@ -42,6 +43,8 @@ void main() {
     LiveSettingsStore.instance.resetForTest();
     LiveSleepTimer.instance.cancel();
     liveLocalFilePickerForTest = null;
+    await CultivationService.instance.resetForTest();
+    await CultivationService.instance.ensureInitialized();
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
       if (method == 'create') {
@@ -79,6 +82,7 @@ void main() {
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
+    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -100,6 +104,10 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    CultivationService.instance.snapshotNotifier.value =
+        const CultivationSnapshot(
+          seconds: {CultivationCategory.novel: 6000.0},
+        );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
   }
@@ -328,10 +336,6 @@ void main() {
       );
       await pumpUnlocked(tester);
       await tester.tap(find.byTooltip('切换直播源'));
-      // 开弹窗前要等装载就绪口（真实异步），先走真异步区让它落定。
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
       await tester.pumpAndSettle();
       final row = find.byKey(ValueKey('site-picker-row-${sub.sourceId}'));
       await scrollPickerIntoView(tester, row);
@@ -357,10 +361,6 @@ void main() {
       expect(await pumpUntil(tester, find.text('导入频道甲')), isTrue);
       final sub = LiveSubscriptionStore.instance.items.single;
       await tester.tap(find.byTooltip('切换直播源'));
-      // 开弹窗前要等装载就绪口（真实异步），先走真异步区让它落定。
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
       await tester.pumpAndSettle();
       final row = find.byKey(ValueKey('site-picker-row-${sub.sourceId}'));
       await scrollPickerIntoView(tester, row);

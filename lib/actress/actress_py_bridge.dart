@@ -293,6 +293,77 @@ class MissavPySource extends ActressOnlineSource {
   }) async => OnlineDetailInfo(title: card.title, poster: card.cover);
 }
 
+/// MJV 域名表（2026-11-30 演员库站点更新批，照火蚁
+/// chaoliu 蜘蛛的 DOMAINS 序）：mjv015 主、011/008/006/
+/// 005 免翻墙序兜底。此前 Dart 层把 [ChaoliuPySource.site]
+/// 钉死 mjv011 单域名、没有轮换表（跨站探活文件旧注释
+/// 亦然）——本批起域名口径以本表为准。
+const kMjvDomains = <String>[
+  'https://mjv015.com',
+  'https://mjv011.com',
+  'https://mjv008.com',
+  'https://mjv006.com',
+  'https://mjv005.com',
+];
+
+/// MJV 域名轮换（Dart 层）：记住最近一次取数成功的域名
+/// （活动域名，初始为表首 mjv015），取数从活动域名起按
+/// 表序逐个试——请求抛错（网络错/非 200，取数函数口径
+/// 见 [ActressOnlineFetch]）或回空都算这个域名失败、换
+/// 下一个；任一成功即把活动域名记成它并回正文；全灭抛
+/// [AppFailure] 中文原因。与火蚁 chaoliu 蜘蛛的 _ACTIVE
+/// 记忆同口径。
+///
+/// 本仓潮流的浏览/取流本体走 py 蜘蛛桥（蜘蛛内部的域名
+/// 轮换在蜘蛛侧），Dart 层 [ChaoliuPySource.site] 此前
+/// 只作 Referer 基址与标识、无拼址消费点；轮换落在这里
+/// 是给 Dart 层一切按 MJV 域名取数的路（现行 site/Referer
+/// 与后续 Dart 直连路）共用同一份域名表与活动记忆。
+class MjvDomainRotation {
+  MjvDomainRotation._();
+
+  static String _active = kMjvDomains.first;
+
+  /// 当前活动域名（最近一次成功取数的域名）。
+  static String get active => _active;
+
+  /// 本轮尝试序：活动域名在前，其余按表序。
+  static List<String> get order => [
+    _active,
+    for (final domain in kMjvDomains)
+      if (domain != _active) domain,
+  ];
+
+  /// 测试复位（活动域名回表首）。
+  static void resetForTest() => _active = kMjvDomains.first;
+
+  /// 按站内路径轮换取数：[path] 以 '/' 开头，逐个域名拼
+  /// 址试取；成功回正文并更新活动域名，全灭抛错。
+  static Future<String> fetchPath(
+    ActressOnlineFetch fetch,
+    String path, {
+    Map<String, String> headers = const {},
+  }) async {
+    AppFailure? lastFailure;
+    for (final domain in order) {
+      try {
+        final text = await fetch('$domain$path', headers);
+        if (text.trim().isEmpty) {
+          lastFailure = AppFailure('MJV 这个域名没有返回内容');
+          continue;
+        }
+        _active = domain;
+        return text;
+      } on AppFailure catch (error) {
+        lastFailure = error;
+      } catch (_) {
+        lastFailure = AppFailure('MJV 这个域名暂时连不上');
+      }
+    }
+    throw lastFailure ?? AppFailure('MJV 几个域名都连不上，请稍后重试');
+  }
+}
+
 /// 潮流页签源（py 桥）：chaoliu.py 的浏览面就是 MJV 本体
 /// 分类/搜索（索引 buckets 只出番号直查、不出浏览卡），
 /// 页签 = MJV 视频分类子集。MJV 本体不单设页签（与潮流
@@ -308,8 +379,10 @@ class ChaoliuPySource extends ActressOnlineSource {
   @override
   String get label => '潮流';
 
+  /// 站点根 = MJV 轮换活动域名（初始 mjv015，见
+  /// [MjvDomainRotation]；此前钉死 mjv011 单域名）。
   @override
-  String get site => 'https://mjv011.com';
+  String get site => MjvDomainRotation.active;
 
   @override
   List<OnlineTabOption> get primaryTabs => const [

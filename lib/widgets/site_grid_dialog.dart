@@ -2,14 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/cultivation.dart';
 import '../services/idj_plugin_store.dart';
-import '../services/adult_site_ids.dart';
 import '../services/site_health.dart';
 import '../services/site_thumb_cache.dart';
 import '../services/source_registry.dart';
 import 'plugin_zone_view.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_thumb_image.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
+import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 /// 站点在哪个区：builtin 内置区 / import 导入区 / plugin 插件区。
 ///
@@ -35,11 +37,12 @@ extension SiteGridZoneLabel on SiteGridZone {
 /// film 起的五组是内置站自动分类（2026-11-28 用户令「639 站点
 /// 列表分类」）：影视区的内置区按内容形态分类——非成人视频归
 /// 「影视」，成人影视按来源形态二级拆 Python / Jar / 书源 / 其他
-/// （分类规则由调用方组表时算好，
-/// 弹窗内不猜）。novel 起的六组是阅读三区（小说 / 漫画 / 听书）
-/// 首页选站弹窗的分组（2026-12-02 补齐）：每区普通 / 成人两组，
-/// 成人判定由组表方算好（见 reading_zone_sites.dart）。
-/// 新组只在调用方给了条目时才出现，不影响老调用点。
+/// （分类规则在 services/site_category.dart，调用方组表时算好，
+/// 弹窗内不猜）。novel / adultNovel / audio / adultAudio 四组是
+/// 小说 / 听书区切换面用的阅读分组（2026-12-02 补，与 site_category
+/// 的小说 / 成人小说 / 听书 / 成人听书四类同名同义，组表在
+/// services/reading_zone_sites.dart）。新组只在调用方给了条目时
+/// 才出现，不影响老调用点。
 enum SiteGridGroup {
   shortDrama,
   video,
@@ -51,10 +54,10 @@ enum SiteGridGroup {
   adultFilmOther,
   novel,
   adultNovel,
-  comic,
-  adultComic,
   audio,
   adultAudio,
+  comic,
+  adultComic,
 }
 
 extension SiteGridGroupLabel on SiteGridGroup {
@@ -69,20 +72,21 @@ extension SiteGridGroupLabel on SiteGridGroup {
     SiteGridGroup.adultFilmOther => '成人影视 · 其他',
     SiteGridGroup.novel => '小说',
     SiteGridGroup.adultNovel => '成人小说',
-    SiteGridGroup.comic => '漫画',
-    SiteGridGroup.adultComic => '成人漫画',
     SiteGridGroup.audio => '听书',
     SiteGridGroup.adultAudio => '成人听书',
+    SiteGridGroup.comic => '漫画',
+    SiteGridGroup.adultComic => '成人漫画',
   };
 }
 
 /// 切换站点弹窗的一行：站 id、显示名、所在区、区内分组。
-typedef SiteGridEntry = ({
-  String id,
-  String name,
-  SiteGridZone zone,
-  SiteGridGroup group,
-});
+typedef SiteGridEntry =
+    ({
+      String id,
+      String name,
+      SiteGridZone zone,
+      SiteGridGroup group,
+    });
 
 /// 当前站回落（纯函数，可单测）：当前站还在可见表里就留着；不在了
 /// （弹窗里删/藏了当前站）就回落到可见表首站；表空了回 null，调用方
@@ -91,17 +95,6 @@ String? resolveCurrentSiteId(String? currentId, List<String> visibleIds) {
   if (currentId != null && visibleIds.contains(currentId)) return currentId;
   return visibleIds.isEmpty ? null : visibleIds.first;
 }
-
-/// 切站弹窗该不该弹（纯函数，可单测）：2026-12-01 用户定版
-/// 「没有源的区，点头像切换源不弹列表」。本区站表里除当前站外
-/// 还有别的站，才算「有可切换的源」；站表为空、或只有当前站
-/// 一个时不弹（点按无反应），不弹空列表、不弹占位页。
-/// 三处切站入口（首页影视/短剧头像、影视页药丸）共用这一口径，
-/// 判定收在组表一处，UI 层不散改。
-bool hasSwitchableSiteGridEntry(
-  List<SiteGridEntry> entries,
-  String? currentId,
-) => entries.any((entry) => entry.id != currentId);
 
 /// 长按删/藏的执行入口（三个调用点共用）：导入站走修仙版自己的
 /// [SourceRegistry.removeCustom] 真删除（删登记；Python 导入站同时
@@ -163,6 +156,13 @@ Future<String?> showSiteGridDialog({
   /// 导入一个视频站就会出现在这里，两个调用点不再覆盖短提示。
   String emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
 
+  /// 内置区为空且非搜索态时显示的整句（调用方在站点库装载
+  /// 失败时传中文原因，见 SiteLibraryService.
+  /// bundledLoadFailureHintZh）：失败直接上屏，用户截图即可
+  /// 定案，不再只剩「没有匹配的站点」一句空话。不传则用
+  /// 默认空态文案（行为不变）。
+  String? builtinEmptyHint,
+
   /// 站点透视（魔蚁同步批 C1）的注入缝：不传用真实单例
   /// （SiteThumbCache.instance + 首页取封面）；测试 / 预览传假的。
   SiteThumbCache? thumbCache,
@@ -190,6 +190,7 @@ Future<String?> showSiteGridDialog({
         onImport: onImport,
         focusSiteId: focusSiteId,
         emptyImportHint: emptyImportHint,
+        builtinEmptyHint: builtinEmptyHint,
         maxHeight: screenHeight * 0.6,
         thumbCache: thumbCache,
         thumbFetcher: thumbFetcher,
@@ -211,6 +212,7 @@ class SiteGridDialog extends StatefulWidget {
     this.onImport,
     this.focusSiteId,
     this.emptyImportHint = '导入区还没有站，去「站源管理」导入一个',
+    this.builtinEmptyHint,
     this.maxHeight = 500,
     this.thumbCache,
     this.thumbFetcher,
@@ -231,6 +233,9 @@ class SiteGridDialog extends StatefulWidget {
   final String? focusSiteId;
   final String emptyImportHint;
 
+  /// 内置区为空且非搜索态时显示的整句（见 [showSiteGridDialog]
+  /// 同名参数）；null 时用默认空态文案。
+  final String? builtinEmptyHint;
   final double maxHeight;
 
   /// 站点透视注入缝（见 [showSiteGridDialog] 同名参数）。
@@ -344,7 +349,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           if (entry.zone == SiteGridZone.plugin) entry.id: entry.group,
       };
       final fresh = [
-        for (final entry in pluginZoneEntriesFromInstalled(installed))
+        for (final entry in pluginZoneEntriesFromInstalled(
+          installed,
+          currentCultivationXp(),
+        ))
           (
             id: entry.id,
             name: entry.name,
@@ -373,7 +381,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final isImport = entry.zone == SiteGridZone.import;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (confirmContext) => AlertDialog(
+      builder: (confirmContext) => XpAlertDialog(
         key: const ValueKey('site-grid-delete-confirm'),
         backgroundColor: moyiSheetFill,
         title: Text(
@@ -401,7 +409,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             onPressed: () => Navigator.pop(confirmContext, true),
             child: Text(
               isImport ? '删除' : '隐藏',
-              style: TextStyle(color: isImport ? Colors.redAccent : moyiCyan),
+              style: TextStyle(
+                color: isImport ? Colors.redAccent : moyiCyan,
+              ),
             ),
           ),
         ],
@@ -428,7 +438,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final zoneEntries = _zoneEntries(_zoneIndex);
     final filtered = searching
         ? zoneEntries
-              .where((entry) => entry.name.toLowerCase().contains(_query))
+              .where(
+                (entry) => entry.name.toLowerCase().contains(_query),
+              )
               .toList()
         : zoneEntries;
     // 区内分组：短剧 → 视频 → 午夜固定顺序；搜索时不显示组标题。
@@ -438,10 +450,12 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         visibleGroups.add(group);
       }
     }
-    return Dialog(
+    return XpDialogShell(
       key: const ValueKey('site-grid-dialog'),
-      backgroundColor: moyiSheetFill,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      title: '站点库',
+      maxWidth: 560,
+      maxHeight: widget.maxHeight,
+      contentColor: moyiSheetFill,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: widget.maxHeight),
         child: Padding(
@@ -492,11 +506,17 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 decoration: InputDecoration(
                   hintText: '搜索站点名称',
                   hintStyle: const TextStyle(color: moyiMutedOnDark),
-                  prefixIcon: const Icon(Icons.search, color: moyiMutedOnDark),
+                  prefixIcon: const Icon(
+                    Icons.search,
+                    color: moyiMutedOnDark,
+                  ),
                   suffixIcon: _query.isEmpty
                       ? null
                       : IconButton(
-                          icon: const Icon(Icons.clear, color: moyiMutedOnDark),
+                          icon: const Icon(
+                            Icons.clear,
+                            color: moyiMutedOnDark,
+                          ),
                           onPressed: () {
                             _searchController.clear();
                             setState(() => _query = '');
@@ -543,10 +563,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                     // builder）。前翻（_flipDirection=1）新区从右侧滑入，
                     // 后翻从左侧滑入；时长 280ms 不变。不要 3D 旋转。
                     transitionBuilder: (child, animation) => SlideTransition(
-                      position: Tween<Offset>(
-                        begin: Offset(_flipDirection.toDouble(), 0),
-                        end: Offset.zero,
-                      ).animate(animation),
+                      position:
+                          Tween<Offset>(
+                            begin: Offset(_flipDirection.toDouble(), 0),
+                            end: Offset.zero,
+                          ).animate(animation),
                       child: child,
                     ),
                     child: KeyedSubtree(
@@ -634,8 +655,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           ? '没有匹配的站点'
           : _zones[_zoneIndex] == SiteGridZone.import
           ? widget.emptyImportHint
-          : _zones[_zoneIndex] == SiteGridZone.builtin
-          ? '内置区还没有站'
+          : _zones[_zoneIndex] == SiteGridZone.builtin &&
+                widget.builtinEmptyHint != null
+          ? widget.builtinEmptyHint!
           : '没有匹配的站点';
       return Center(
         child: Padding(
@@ -745,7 +767,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 mainAxisExtent: extent,
               ),
               itemCount: entries.length,
-              itemBuilder: (ctx, index) => _tile(entries[index], selectedColor),
+              itemBuilder: (ctx, index) =>
+                  _tile(entries[index], selectedColor),
             );
           },
         ),
@@ -756,7 +779,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 站卡（站点透视 C1 + 健康点 A3）：上 16:9 封面区（站内随机
   /// 视频封面，可见才懒加载；取不到回落首字块、卡片不塌），下站名。
   /// 健康点只在该站已有学习记录时画（没学过的站不铺灰点）。
-  /// 全量站点都入表（2026-11-30 门禁取消），封面照常懒加载。
+  /// 成人站的境界门禁在调用方组表时已过滤（未解锁根本不入表），
+  /// 这里不取、不露未解锁站的封面。
   Widget _tile(SiteGridEntry entry, Color selectedColor) {
     final selected = entry.id == widget.selectedId;
     final firstChar = entry.name.isEmpty ? '?' : entry.name.characters.first;

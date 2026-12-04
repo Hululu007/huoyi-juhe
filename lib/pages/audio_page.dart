@@ -56,6 +56,7 @@ import '../widgets/home/home_sheet.dart';
 import 'detail_page.dart';
 import 'reader_page.dart';
 import 'system_tts_settings_page.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 part 'audio_listening_layout.dart';
 part '../services/audio_playback_guard.dart';
@@ -131,11 +132,6 @@ class AudioPage extends StatefulWidget {
   /// 内存实现后，离线命中判断不依赖真实 Hive 箱。
   final AudioDownloadStore? downloadStore;
 
-  /// 引擎听书换源：顶栏出现换源按钮，点后回调当前节目下标（与站源链
-  /// ListenModePage 的 onSwitchSource 同款；详情页传入时走详情页同一
-  /// 换源面，不传时不显示按钮）。
-  final void Function(int index)? onSwitchSource;
-
   const AudioPage({
     super.key,
     required this.bookId,
@@ -161,7 +157,6 @@ class AudioPage extends StatefulWidget {
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
-    this.onSwitchSource,
   });
 
   @override
@@ -768,10 +763,6 @@ class _AudioPageState extends State<AudioPage> {
         AudioTopBar(
           onCollapse: () => Navigator.maybePop(context),
           onMore: _showMore,
-          // 桌面版式同款换源入口：回调由 AudioPage 参数传入，见 _listeningScaffold。
-          onSwitchSource: widget.onSwitchSource == null
-              ? null
-              : () => widget.onSwitchSource!(c._index),
         ),
         Expanded(
           child: Row(
@@ -1461,21 +1452,10 @@ class _AudioPageState extends State<AudioPage> {
                         color: palette.line.withValues(alpha: 0.5),
                       ),
                       // 官方 du/dq：跳过片头/片尾按书保存，默认关闭。
-                      // 与语速/定时/音色同一口径：先关面板再开选择面——
-                      // 在面板里叠开第二层 sheet 会被错位布局到屏幕外，
-                      // 选项点不到（「无法设置」的断点）。
                       AudioSkipPointsRows(
                         points: c.skipPoints,
                         onChanged: (points) =>
                             unawaited(c.setSkipPoints(points)),
-                        onPickIntro: () {
-                          Navigator.pop(context);
-                          unawaited(_pickSkipSeconds(intro: true));
-                        },
-                        onPickOutro: () {
-                          Navigator.pop(context);
-                          unawaited(_pickSkipSeconds(intro: false));
-                        },
                       ),
                       Divider(
                         height: 1,
@@ -1662,27 +1642,6 @@ class _AudioPageState extends State<AudioPage> {
           },
         ),
       ],
-    );
-  }
-
-  /// 跳过片头/片尾的秒数选择：从「播放设置」面板点行时，面板已先
-  /// 关闭，这里用页面 context 开选择面（理由见面板里的注释），
-  /// 选完直接写回控制器（按书持久化）。
-  Future<void> _pickSkipSeconds({required bool intro}) async {
-    final current = intro
-        ? c.skipPoints.introSeconds
-        : c.skipPoints.outroSeconds;
-    final picked = await AudioSkipPointsRows.pickSeconds(
-      context,
-      title: intro ? '跳过片头' : '跳过片尾',
-      current: current,
-    );
-    if (picked == null || !mounted) return;
-    await c.setSkipPoints(
-      AudioSkipPoints(
-        introSeconds: intro ? picked : c.skipPoints.introSeconds,
-        outroSeconds: intro ? c.skipPoints.outroSeconds : picked,
-      ),
     );
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/backend_service.dart';
+import '../services/fixad_m3u8.dart';
 import '../services/lan_share_preferences.dart';
 import '../services/local_media_proxy.dart';
 import '../services/local_proxy_preferences.dart';
@@ -55,6 +57,10 @@ class _ApiServicePageState extends State<ApiServicePage> {
   bool _mirrorEnabled = true;
   bool _dohEnabled = true;
 
+  /// 智能去广告（FIXAD）开关的页面态：与播放器菜单写同一个 Pref
+  /// （m3u8FixAd，默认关），进页加载落盘值。
+  bool _fixAdEnabled = false;
+
   /// Device-pool size reported by `/health`; null until the first answer.
   int? _devices;
 
@@ -73,6 +79,19 @@ class _ApiServicePageState extends State<ApiServicePage> {
     _refresh();
     _loadProxyState();
     _loadNetResilienceState();
+    _loadFixAdState();
+  }
+
+  Future<void> _loadFixAdState() async {
+    await FixAdPreference.load();
+    if (!mounted) return;
+    setState(() => _fixAdEnabled = FixAdPreference.enabledListenable.value);
+  }
+
+  Future<void> _toggleFixAd(bool value) async {
+    await FixAdPreference.setEnabled(value);
+    if (!mounted) return;
+    setState(() => _fixAdEnabled = value);
   }
 
   Future<void> _loadNetResilienceState() async {
@@ -623,6 +642,27 @@ class _ApiServicePageState extends State<ApiServicePage> {
                           ),
                       ],
                     ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                // 智能去广告（FIXAD）：清洗走本机代理的 /fixad 路由，
+                // 故代理关时置灰（DS 侧同口径：QJS 不可用置灰）。
+                Opacity(
+                  opacity: _proxyEnabled ? 1 : 0.45,
+                  child: _netSwitchRow(
+                    theme: theme,
+                    icon: Icons.auto_fix_high_outlined,
+                    label: '智能去广告',
+                    value: _fixAdEnabled,
+                    onChanged: _proxyEnabled
+                        ? (value) => unawaited(_toggleFixAd(value))
+                        : (_) {},
+                  ),
+                ),
+                Text(
+                  '经本地代理清洗 m3u8 点播清单，整段删贴片/插片广告，需本地代理开启；清洗失败自动回原清单播放。开启后弹幕时间轴可能错位。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: moyiMutedOnDark,
                   ),
                 ),
                 const SizedBox(height: 4),

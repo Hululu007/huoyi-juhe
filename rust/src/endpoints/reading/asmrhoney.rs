@@ -1,38 +1,50 @@
-//! 🔞ASMRHoney（asmrhoney.com，成人 ASMR 音频/视频站，HTML 抓取型）。
+//! ASMRHoney（asmrhoney.com，成人听书/ASMR 站）。
 //!
-//! 照搬 py 原文（火蚁 audio_spiders/asmrhoney.py，火蚁侧全链验过）：
-//! 站名 py getName 为 "ASMRHoney"，本站为成人站、按成人站口径带
-//! 🔞。固定 6 分类（音频/ASMR视频/Sensual ASMR/Ear Licking ASMR/
-//! Adult ASMR/创作者）；分类页与创作者页都是整页 HTML 正则抓卡片
-//! （无分页，pagecount 恒 1）；卡片分专辑 album:slug 与短片
-//! clip:slug 两型，封面跳过创作者头像/封面图、缺图时按 CDN 规则拼
-//! cover.jpg；「创作者」分类下钻：卡片 id 为 creator:slug（folder），
-//! catalog 收到 creator: 前缀时抓该创作者页的卡片。详情：专辑解析
-//! 页内 ld+json 的 CollectionPage（mainEntity 曲目 contentUrl），
-//! 无曲目时正则兜底抓 cdn mp3 去重排序、曲名取路径倒数第二段；短片
-//! 解析 VideoObject 的 contentUrl，无则正则兜底抓 cdn mp4（排除
-//! 480p）取第一条，分集只有「正片」一条，条目含 MP4 视频短片、取流
-//! 与音频同路回直链＋头。搜索无独立接口：抓音频与 ASMR视频两分类
-//! 页、按标题/备注/id 子串过滤（大小写不敏感）。取流即分集 id 本身
-//! （直链），parse=0 加 UA + Referer。
+//! 源文件：火蚁TV `assets/audio_spiders/asmrhoney.py`（Spider 类
+//! ASMRHoney），本模块逐项对译其分类、目录、详情、搜索、取流逻辑：
+//! - 分类＝py CATS 六对原样（audio 音频 / asmr ASMR视频 /
+//!   sensual-asmr / ear-licking-asmr / adult-asmr / creators 创作者）。
+//! - 目录＝分区页 HTML 正则抓卡（py `_cards`）：`<a href="/audio/album/…">`
+//!   与 `<a href="/clip/…">` 块，id 为 `album:<slug>` / `clip:<slug>`；
+//!   `creators` 分类抓创作者卡（id `creator:<slug>`）。py 各分类
+//!   pagecount 恒 1，核心译成 has_more=false、忽略 page。
+//! - 详情＝专辑页/单片页的 ld+json（CollectionPage / VideoObject），
+//!   无结构化音轨时兜底正则抓 cdn 直链（mp3 去重排序 / mp4 排除 480p）。
+//! - 搜索＝py 无独立接口：依次取 audio、asmr 两分区卡片，按
+//!   标题+备注+id 拼串小写含 key 过滤；单分区取失败跳过不中断。
+//! - 取流＝py playerContent 原样：id 即直链 URL，parse=0 带 UA 与
+//!   Referer 回源站根。
 //!
-//! 与原版差异：①py _get 带实例级页面缓存与 3 次重试，核心不缓存、
-//! 只发一次请求；②py 短片取不到播放地址时仍产出一条空地址分集，
-//! 核心改为直接报错（不产出空分集）；③py _cards 里对 tracks 数的
-//! 正则只算不用（备注实际只用创作者名），未移植该死代码；④py 的
-//! _iso_dur 全文未被调用，未移植；⑤py homeVideoContent（首页取
-//! ASMR视频前 24 卡）核心无对应入口，未移植。
+//! 与 py 的偏差登记：
+//! 1. 缓存：py `_get` 带 Spider 实例内缓存（同 URL 只取一次），核心
+//!    无状态，不做缓存，每次请求现取。
+//! 2. 创作者 detail 契约适配：py 里创作者是文件夹（vod_tag=folder），
+//!    下钻走 categoryContent(`creator:<slug>`)；核心阅读 UI 没有文件
+//!    夹下钻（点卡只进 detail），故 detail(`creator:<slug>`) 按「该创
+//!    作者全部作品的音轨聚合」实现：抓创作者页卡片，对每张卡（上限
+//!    12 张）按 album/clip 逻辑取其音轨，集标题冠以作品名
+//!    「<作品名> - <轨名>」以免同名轨相撞，累计上限 200 轨，单卡取
+//!    轨失败跳过不中断。catalog(`creator:<slug>`) 仍照 py 走下钻
+//!    列表，与 detail 聚合是两条路、并不冲突。
+//! 3. py `_iso_dur` 在原文里只有定义、从未被调用（时长未进任何输
+//!    出），本模块照录为纯函数备用，不改变任何输出。
+
+use std::collections::HashSet;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
 
-use crate::endpoints::drama::{category_json, client, episode_json, item_json};
+use crate::endpoints::drama::{
+    arr_of, category_json, client, episode_json, get, item_json, text_of,
+};
 use crate::error::{ApiError, ApiResult};
 
-const HOST: &str = "https://asmrhoney.com";
+const BASE: &str = "https://asmrhoney.com";
+const CDN: &str = "https://cdn.asmrhoney.com";
 const UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
+/// py CATS 六对原样。
 const CATS: [(&str, &str); 6] = [
     ("audio", "音频"),
     ("asmr", "ASMR视频"),
@@ -42,6 +54,9 @@ const CATS: [(&str, &str); 6] = [
     ("creators", "创作者"),
 ];
 
+static TAG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
+static WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
+/// py `_cards` 主正则：专辑/单片链接块。
 static CARD_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?s)<a[^>]+href="(/(?:audio/album|clip)/[^"/]+/)"[^>]*>(.*?)</a>"#).unwrap()
 });
@@ -50,55 +65,110 @@ static IMG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"<img[^>]+src="([^"]+)""#
 static CREATOR_NAME_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"class="creator-name"[^>]*>([^<]+)<"#).unwrap());
 static P_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<p>([^<]+)</p>").unwrap());
+/// py `_creator_items` 主正则：创作者链接块。
 static CREATOR_CARD_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?s)<a[^>]+href="/creator/([^"/]+)/[^"]*"[^>]*>(.*?)</a>"#).unwrap()
 });
 static H23_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)<h[23][^>]*>(.*?)</h[23]>").unwrap());
+static H1_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)<h1[^>]*>(.*?)</h1>").unwrap());
 static LDJSON_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?s)<script type="application/ld\+json">(.*?)</script>"#).unwrap());
 static MP3_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"https://cdn\.asmrhoney\.com/audio/[^"]+\.mp3"#).unwrap());
 static MP4_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"https://cdn\.asmrhoney\.com/clips/[^"]+\.mp4"#).unwrap());
-static TAG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
-static WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
+static ISO_DUR_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?").unwrap());
 
-/// py _clean：去标签为单空格、解四个实体、折叠空白。
+/// py `_clean`：去标签（换空格）→ 实体解码（&amp; &#39; &quot;
+/// &lt; &gt;，顺序照 py）→ 空白折叠去首尾。
 fn clean(text: &str) -> String {
     let no_tag = TAG_RE.replace_all(text, " ");
-    let unescaped = no_tag
+    let decoded = no_tag
         .replace("&amp;", "&")
         .replace("&#39;", "'")
         .replace("&quot;", "\"")
         .replace("&lt;", "<")
         .replace("&gt;", ">");
-    WS_RE.replace_all(&unescaped, " ").trim().to_string()
+    WS_RE.replace_all(&decoded, " ").trim().to_string()
 }
 
-async fn get_text(url: &str) -> ApiResult<String> {
-    let resp = client()?
-        .get(url)
-        .header("User-Agent", UA)
-        .header("Accept", "*/*")
-        .header("Connection", "close")
-        .send()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let status = resp.status().as_u16();
-    if status != 200 {
-        return Err(ApiError::Internal(format!("ASMRHoney请求 HTTP {status}")));
+/// py `_iso_dur`：ISO8601 时长转 `H:MM:SS` / `M:SS`（py 原文未调用，
+/// 照录备用）；不匹配回空串。
+fn iso_dur(iso: &str) -> String {
+    let Some(cap) = ISO_DUR_RE.captures(iso) else {
+        return String::new();
+    };
+    let part = |i: usize| -> i64 {
+        cap.get(i)
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let (h, mi, s) = (part(1), part(2), part(3));
+    if h > 0 {
+        format!("{h}:{mi:02}:{s:02}")
+    } else {
+        format!("{mi}:{s:02}")
     }
-    resp.text()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
-/// py _cards：专辑/短片卡片（kind:slug 去重）。
-fn cards(html: &str) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+/// py `_get`：GET 整页文本，UA + Accept:*/*，失败重试 3 次、短退避
+/// （py 为 1<<attempt 秒：1、2、4）。py 的实例内缓存不做（见文件头
+/// 偏差登记 1）。非 200 在 py 里走 HTTPError 异常同样重试，照此。
+async fn get_text(url: &str) -> ApiResult<String> {
+    let mut last_err: Option<ApiError> = None;
+    for attempt in 0..3u32 {
+        let tried = async {
+            let resp = client()?
+                .get(url)
+                .header("User-Agent", UA)
+                .header("Accept", "*/*")
+                .header("Connection", "close")
+                .send()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let status = resp.status().as_u16();
+            if status != 200 {
+                return Err(ApiError::Internal(format!("ASMRHoney请求 HTTP {status}")));
+            }
+            resp.text()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))
+        }
+        .await;
+        match tried {
+            Ok(data) => return Ok(data),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_secs(1u64 << attempt)).await;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| ApiError::Internal("ASMRHoney请求失败".into())))
+}
+
+/// 一张作品卡的原始字段（py `_cards` / `_creator_items` 的 dict）。
+struct Card {
+    id: String,
+    title: String,
+    cover: String,
+    remark: String,
+}
+
+impl Card {
+    fn to_item(&self) -> Value {
+        item_json(&self.id, &self.title, &self.cover, &self.remark)
+    }
+}
+
+/// py `_cards`：分区页 HTML 抓专辑/单片卡，同 kind+slug 去重保序。
+fn parse_cards(html: &str) -> Vec<Card> {
+    let mut items = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for cap in CARD_RE.captures_iter(html) {
-        let path = cap[1].to_string();
+        let path = &cap[1];
         let block = &cap[2];
         let slug = path
             .trim_end_matches('/')
@@ -115,79 +185,206 @@ fn cards(html: &str) -> Vec<Value> {
         if !seen.insert(key.clone()) {
             continue;
         }
-        let title = H3_RE
-            .captures(block)
-            .map(|c| clean(&c[1]))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| slug.clone());
+        let title = match H3_RE.captures(block) {
+            Some(m) => clean(&m[1]),
+            None => slug.clone(),
+        };
+        // 封面：块内首个 img，跳过创作者头像/封面图；缺省按 kind 拼 cdn。
         let mut pic = String::new();
         for img in IMG_RE.captures_iter(block) {
-            let src = img[1].to_string();
+            let src = &img[1];
             if src.contains("creator-avatars") || src.contains("creator-covers") {
                 continue;
             }
-            pic = src;
+            pic = src.to_string();
             break;
         }
         if pic.is_empty() {
             pic = if kind == "album" {
-                format!("https://cdn.asmrhoney.com/audio-albums/{slug}/cover.jpg")
+                format!("{CDN}/audio-albums/{slug}/cover.jpg")
             } else {
-                format!("https://cdn.asmrhoney.com/clips/{slug}/cover.jpg")
+                format!("{CDN}/clips/{slug}/cover.jpg")
             };
         }
-        let creator = CREATOR_NAME_RE
-            .captures(block)
-            .map(|c| clean(&c[1]))
-            .or_else(|| P_RE.captures(block).map(|c| clean(&c[1])))
-            .unwrap_or_default();
-        out.push(item_json(&key, &title, &pic, &creator));
+        // 备注：creator-name 元素文本，缺省块内首个 <p> 文本（py 备注
+        // 只取创作者名，其正则命中的轨数串 dm 在原文里算了但没用）。
+        let creator = match CREATOR_NAME_RE.captures(block) {
+            Some(m) => clean(&m[1]),
+            None => match P_RE.captures(block) {
+                Some(m) => clean(&m[1]),
+                None => String::new(),
+            },
+        };
+        items.push(Card {
+            id: key,
+            title,
+            cover: pic,
+            remark: creator,
+        });
     }
-    out
+    items
 }
 
-async fn section_items(tid: &str) -> ApiResult<Vec<Value>> {
-    let html = get_text(&format!("{HOST}/{tid}/")).await?;
-    Ok(cards(&html))
-}
-
-/// py _creator_items。
-fn creator_items(html: &str) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+/// py `_creator_items`：/creators/ 页抓创作者卡，id `creator:<slug>`，
+/// 名字取块内 h2/h3、封面取首个 img（不跳过任何图），备注空。
+fn parse_creator_cards(html: &str) -> Vec<Card> {
+    let mut items = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for cap in CREATOR_CARD_RE.captures_iter(html) {
         let slug = cap[1].to_string();
         if !seen.insert(slug.clone()) {
             continue;
         }
         let block = &cap[2];
-        let name = H23_RE
-            .captures(block)
-            .map(|c| clean(&c[1]))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| slug.clone());
+        let name = match H23_RE.captures(block) {
+            Some(m) => clean(&m[1]),
+            None => slug.clone(),
+        };
         let pic = IMG_RE
             .captures(block)
-            .map(|c| c[1].to_string())
+            .map(|m| m[1].to_string())
             .unwrap_or_default();
-        out.push(item_json(&format!("creator:{slug}"), &name, &pic, ""));
+        items.push(Card {
+            id: format!("creator:{slug}"),
+            title: name,
+            cover: pic,
+            remark: String::new(),
+        });
+    }
+    items
+}
+
+/// py `_ld_json`：抽全部 ld+json script 块并逐块解析，坏块跳过。
+fn ld_json(html: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for cap in LDJSON_RE.captures_iter(html) {
+        if let Ok(v) = serde_json::from_str::<Value>(&cap[1]) {
+            out.push(v);
+        }
     }
     out
 }
 
-/// py _ld_json。
-fn ld_json(html: &str) -> Vec<Value> {
-    LDJSON_RE
-        .captures_iter(html)
-        .filter_map(|c| serde_json::from_str::<Value>(&c[1]).ok())
-        .collect()
+/// 专辑页解析结果（py detailContent 的 album 分支）。
+struct AlbumPage {
+    title: String,
+    cover: String,
+    synopsis: String,
+    /// (集名, 直链)，集名里的 '#'、'$' 已照 py 换 '_'。
+    tracks: Vec<(String, String)>,
 }
 
-fn text_field(v: &Value, key: &str) -> String {
-    match v.get(key) {
-        Some(Value::String(s)) => s.clone(),
-        _ => String::new(),
+fn parse_album_page(html: &str, slug: &str) -> AlbumPage {
+    let mut title = slug.to_string();
+    let mut pic = String::new();
+    let mut desc = String::new();
+    let mut tracks: Vec<(String, String)> = Vec::new();
+    for doc in ld_json(html) {
+        if text_of(&doc, &["@type"]) != "CollectionPage" {
+            continue;
+        }
+        let name = text_of(&doc, &["name"]);
+        if !name.is_empty() {
+            title = name;
+        }
+        pic = text_of(&doc, &["image"]);
+        desc = text_of(&doc, &["description"]);
+        let elements = get(&doc, "mainEntity")
+            .and_then(|m| get(m, "itemListElement"))
+            .and_then(arr_of);
+        if let Some(elements) = elements {
+            for el in elements {
+                let Some(item) = get(el, "item") else {
+                    continue;
+                };
+                let nm = text_of(item, &["name"]).replace('#', "_").replace('$', "_");
+                let cu = text_of(item, &["contentUrl"]);
+                if !cu.is_empty() {
+                    tracks.push((nm, cu));
+                }
+            }
+        }
     }
+    if tracks.is_empty() {
+        // 兜底：页面里 cdn mp3 直链去重排序，集名取路径倒数第二段。
+        let mut urls: Vec<String> = MP3_RE
+            .find_iter(html)
+            .map(|m| m.as_str().to_string())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        urls.sort();
+        for cu in urls {
+            let parts: Vec<&str> = cu.split('/').collect();
+            let nm = if parts.len() >= 2 {
+                parts[parts.len() - 2].to_string()
+            } else {
+                String::new()
+            };
+            tracks.push((nm, cu));
+        }
+    }
+    AlbumPage {
+        title: clean(&title),
+        cover: if pic.is_empty() {
+            format!("{CDN}/audio-albums/{slug}/cover.jpg")
+        } else {
+            pic
+        },
+        synopsis: clean(&desc),
+        tracks,
+    }
+}
+
+/// 单片页解析结果（py detailContent 的 clip 分支）。
+struct ClipPage {
+    title: String,
+    cover: String,
+    /// 播放直链，缺源为空串。
+    play: String,
+}
+
+fn parse_clip_page(html: &str, slug: &str) -> ClipPage {
+    let mut title = slug.to_string();
+    let mut pic = String::new();
+    let mut play = String::new();
+    for doc in ld_json(html) {
+        if text_of(&doc, &["@type"]) != "VideoObject" {
+            continue;
+        }
+        let name = text_of(&doc, &["name"]);
+        if !name.is_empty() {
+            title = name;
+        }
+        play = text_of(&doc, &["contentUrl"]);
+        pic = text_of(&doc, &["thumbnailUrl", "image"]);
+    }
+    if play.is_empty() {
+        // 兜底：cdn mp4 去重排序、排除含 480p 的，取第一个。
+        let mut urls: Vec<String> = MP4_RE
+            .find_iter(html)
+            .map(|m| m.as_str().to_string())
+            .filter(|u| !u.contains("480p"))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        urls.sort();
+        play = urls.into_iter().next().unwrap_or_default();
+    }
+    ClipPage {
+        title: clean(&title),
+        cover: if pic.is_empty() {
+            format!("{CDN}/clips/{slug}/cover.jpg")
+        } else {
+            pic
+        },
+        play,
+    }
+}
+
+async fn section_cards(tid: &str) -> ApiResult<Vec<Card>> {
+    let html = get_text(&format!("{BASE}/{tid}/")).await?;
+    Ok(parse_cards(&html))
 }
 
 pub(crate) async fn categories() -> ApiResult<Value> {
@@ -197,192 +394,166 @@ pub(crate) async fn categories() -> ApiResult<Value> {
 }
 
 pub(crate) async fn catalog(category_id: &str, _page: i64) -> ApiResult<Value> {
-    let items = if let Some(slug) = category_id.strip_prefix("creator:") {
-        let html = get_text(&format!("{HOST}/creator/{slug}/")).await?;
-        cards(&html)
-    } else if category_id == "creators" {
-        let html = get_text(&format!("{HOST}/creators/")).await?;
-        creator_items(&html)
+    // py 各分类 pagecount 恒 1：单页，has_more=false，page 不用。
+    let tid = if category_id.is_empty() {
+        "audio"
     } else {
-        section_items(category_id).await?
+        category_id
     };
+    let cards = if tid == "creators" {
+        let html = get_text(&format!("{BASE}/creators/")).await?;
+        parse_creator_cards(&html)
+    } else if let Some(slug) = tid.strip_prefix("creator:") {
+        let html = get_text(&format!("{BASE}/creator/{slug}/")).await?;
+        parse_cards(&html)
+    } else {
+        section_cards(tid).await?
+    };
+    let items: Vec<Value> = cards.iter().map(|c| c.to_item()).collect();
     Ok(json!({"items": items, "has_more": false}))
 }
 
-pub(crate) async fn detail(series_id: &str) -> ApiResult<Value> {
-    let (kind, slug) = match series_id.split_once(':') {
+pub(crate) async fn detail(id: &str) -> ApiResult<Value> {
+    let (kind, slug) = match id.split_once(':') {
         Some((k, s)) => (k, s),
-        None => ("", series_id),
+        None => ("", id),
     };
-    if kind == "album" {
-        let html = get_text(&format!("{HOST}/audio/album/{slug}/")).await?;
-        let mut title = slug.to_string();
-        let mut pic = String::new();
-        let mut desc = String::new();
-        let mut tracks: Vec<(String, String)> = Vec::new();
-        for doc in ld_json(&html) {
-            if text_field(&doc, "@type") != "CollectionPage" {
-                continue;
-            }
-            let name = text_field(&doc, "name");
-            if !name.is_empty() {
-                title = name;
-            }
-            pic = text_field(&doc, "image");
-            desc = text_field(&doc, "description");
-            if let Some(elements) = doc
-                .get("mainEntity")
-                .and_then(|m| m.get("itemListElement"))
-                .and_then(|v| v.as_array())
-            {
-                for el in elements {
-                    let item = el.get("item").cloned().unwrap_or(Value::Null);
-                    let nm = text_field(&item, "name")
-                        .replace('#', "_")
-                        .replace('$', "_");
-                    let cu = text_field(&item, "contentUrl");
-                    if !cu.is_empty() {
-                        tracks.push((nm, cu));
+    match kind {
+        "album" => {
+            let html = get_text(&format!("{BASE}/audio/album/{slug}/")).await?;
+            let page = parse_album_page(&html, slug);
+            let count = page.tracks.len();
+            let episodes: Vec<Value> = page
+                .tracks
+                .iter()
+                .map(|(name, url)| episode_json(url, name, id))
+                .collect();
+            let remarks = if count > 0 {
+                format!("{count}轨")
+            } else {
+                String::new()
+            };
+            Ok(json!({
+                "id": id,
+                "title": page.title,
+                "cover": page.cover,
+                "synopsis": page.synopsis,
+                "extra": {"remarks": remarks},
+                "episodes": episodes,
+            }))
+        }
+        "creator" => {
+            // 契约适配（见文件头偏差登记 2）：聚合该创作者全部作品音轨。
+            let html = get_text(&format!("{BASE}/creator/{slug}/")).await?;
+            let cards = parse_cards(&html);
+            let title = match H1_RE.captures(&html) {
+                Some(m) => {
+                    let t = clean(&m[1]);
+                    if t.is_empty() {
+                        slug.to_string()
+                    } else {
+                        t
                     }
                 }
-            }
-        }
-        if tracks.is_empty() {
-            let mut urls: Vec<String> = MP3_RE
-                .find_iter(&html)
-                .map(|m| m.as_str().to_string())
-                .collect::<std::collections::HashSet<_>>()
-                .into_iter()
-                .collect();
-            urls.sort();
-            for cu in urls {
-                let parts: Vec<&str> = cu.rsplitn(3, '/').collect();
-                let nm = if parts.len() >= 2 {
-                    parts[1].to_string()
-                } else {
-                    String::new()
+                None => slug.to_string(),
+            };
+            let mut episodes: Vec<Value> = Vec::new();
+            for card in cards.iter().take(12) {
+                if episodes.len() >= 200 {
+                    break;
+                }
+                let Some((ckind, cslug)) = card.id.split_once(':') else {
+                    continue;
                 };
-                tracks.push((nm, cu));
+                // 单卡取轨失败跳过不中断。
+                let tracks: Vec<(String, String)> = match ckind {
+                    "album" => match get_text(&format!("{BASE}/audio/album/{cslug}/")).await {
+                        Ok(h) => parse_album_page(&h, cslug).tracks,
+                        Err(_) => continue,
+                    },
+                    "clip" => match get_text(&format!("{BASE}/clip/{cslug}/")).await {
+                        Ok(h) => {
+                            let cp = parse_clip_page(&h, cslug);
+                            if cp.play.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![("正片".to_string(), cp.play)]
+                            }
+                        }
+                        Err(_) => continue,
+                    },
+                    _ => continue,
+                };
+                for (name, url) in tracks {
+                    if episodes.len() >= 200 {
+                        break;
+                    }
+                    let ep_title = format!("{} - {}", card.title, name);
+                    episodes.push(episode_json(&url, &ep_title, id));
+                }
             }
+            let count = episodes.len();
+            let remarks = if count > 0 {
+                format!("{count}轨")
+            } else {
+                String::new()
+            };
+            Ok(json!({
+                "id": id,
+                "title": title,
+                "cover": "",
+                "synopsis": "",
+                "extra": {"remarks": remarks},
+                "episodes": episodes,
+            }))
         }
-        let cover = if pic.is_empty() {
-            format!("https://cdn.asmrhoney.com/audio-albums/{slug}/cover.jpg")
-        } else {
-            pic
-        };
-        let remarks = if tracks.is_empty() {
-            String::new()
-        } else {
-            format!("{}轨", tracks.len())
-        };
-        let episodes: Vec<Value> = tracks
-            .iter()
-            .map(|(nm, cu)| episode_json(cu, nm, series_id))
-            .collect();
-        return Ok(json!({
-            "id": series_id,
-            "title": clean(&title),
-            "cover": cover,
-            "synopsis": clean(&desc),
-            "extra": {"remarks": remarks},
-            "episodes": episodes,
-        }));
-    }
-    // py 原文：非 album 一律走短片分支（/clip/{slug}/）。
-    let html = get_text(&format!("{HOST}/clip/{slug}/")).await?;
-    let mut title = slug.to_string();
-    let mut pic = String::new();
-    let mut play = String::new();
-    for doc in ld_json(&html) {
-        if text_field(&doc, "@type") != "VideoObject" {
-            continue;
-        }
-        let name = text_field(&doc, "name");
-        if !name.is_empty() {
-            title = name;
-        }
-        play = text_field(&doc, "contentUrl");
-        pic = text_field(&doc, "thumbnailUrl");
-        if pic.is_empty() {
-            pic = text_field(&doc, "image");
+        _ => {
+            // py detailContent：非 album 一律走 clip 分支（含 clip 与
+            // 无前缀 id），照此。
+            let html = get_text(&format!("{BASE}/clip/{slug}/")).await?;
+            let page = parse_clip_page(&html, slug);
+            let episodes = if page.play.is_empty() {
+                Vec::new()
+            } else {
+                vec![episode_json(&page.play, "正片", id)]
+            };
+            Ok(json!({
+                "id": id,
+                "title": page.title,
+                "cover": page.cover,
+                "synopsis": "",
+                "extra": {"remarks": ""},
+                "episodes": episodes,
+            }))
         }
     }
-    if play.is_empty() {
-        let mut urls: Vec<String> = MP4_RE
-            .find_iter(&html)
-            .map(|m| m.as_str().to_string())
-            .filter(|u| !u.contains("480p"))
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        urls.sort();
-        play = urls.into_iter().next().unwrap_or_default();
-    }
-    if play.is_empty() {
-        return Err(ApiError::Internal("ASMRHoney未取到播放地址".into()));
-    }
-    let cover = if pic.is_empty() {
-        format!("https://cdn.asmrhoney.com/clips/{slug}/cover.jpg")
-    } else {
-        pic
-    };
-    Ok(json!({
-        "id": series_id,
-        "title": clean(&title),
-        "cover": cover,
-        "synopsis": "",
-        "extra": {},
-        "episodes": [episode_json(&play, "正片", series_id)],
-    }))
 }
 
 pub(crate) async fn search(query: &str) -> ApiResult<Value> {
+    // py searchContent：空 key 回空表；否则依次取 audio、asmr 两分区，
+    // 标题+备注+id 拼串小写含 key 才收，单分区失败跳过。
     let kw = query.trim().to_lowercase();
-    let mut out = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     if !kw.is_empty() {
         for tid in ["audio", "asmr"] {
-            if let Ok(items) = section_items(tid).await {
-                for it in items {
-                    let title = it
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let remark = it
-                        .get("remark")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let id = it
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let hay = format!("{title} {remark} {id}").to_lowercase();
+            if let Ok(cards) = section_cards(tid).await {
+                for card in cards {
+                    let hay = format!("{} {} {}", card.title, card.remark, card.id).to_lowercase();
                     if hay.contains(&kw) {
-                        out.push(it);
+                        items.push(card.to_item());
                     }
                 }
             }
         }
     }
-    Ok(json!({"items": out}))
+    Ok(json!({"items": items}))
 }
 
 pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
-    // py playerContent：id 即直链（分集 id 已是 contentUrl），原样回。
-    let mut url = video_id.trim().to_string();
-    if !url.contains("://") {
-        if let Some((_, after)) = url.rsplit_once('$') {
-            url = after.trim().to_string();
-        }
-    }
-    if url.is_empty() {
-        return Err(ApiError::BadRequest("ASMRHoney该集没有播放地址".into()));
-    }
+    // py playerContent：id 即直链 URL，原样回，parse=0 带 UA + Referer。
     Ok(json!({
-        "url": url,
-        "header": {"User-Agent": UA, "Referer": format!("{HOST}/")},
+        "url": video_id,
+        "header": {"User-Agent": UA, "Referer": format!("{BASE}/")},
     }))
 }
 
@@ -391,46 +562,141 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clean_strips_tags_and_entities() {
-        assert_eq!(clean("<b>A</b>  &amp; B&#39;s"), "A & B's");
-        assert_eq!(clean("  x\n y\t"), "x y");
+    fn categories_six_pairs() {
+        assert_eq!(CATS.len(), 6);
+        assert_eq!(CATS[0], ("audio", "音频"));
+        assert_eq!(CATS[1], ("asmr", "ASMR视频"));
+        assert_eq!(CATS[5], ("creators", "创作者"));
+    }
+
+    #[test]
+    fn clean_strips_tags_decodes_entities() {
+        assert_eq!(clean("<b>樱桃</b> &amp; 蜂蜜"), "樱桃 & 蜂蜜");
+        assert_eq!(clean("a&#39;b &quot;c&quot; &lt;d&gt;"), "a'b \"c\" <d>");
+        assert_eq!(clean("  多  余\n空白  "), "多 余 空白");
         assert_eq!(clean(""), "");
     }
 
     #[test]
-    fn cards_parse_album_and_clip() {
-        let html = r#"<a href="/audio/album/abc/"><h3>标题一</h3><img src="https://cdn.asmrhoney.com/x.jpg"><span class="creator-name">作者甲</span></a>
-<a href="/clip/def/"><h3>片二</h3><img src="https://cdn.asmrhoney.com/creator-avatars/a.jpg"><img src="https://cdn.asmrhoney.com/c.jpg"></a>
-<a href="/audio/album/abc/"><h3>重复</h3></a>"#;
-        let items = cards(html);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], "album:abc");
-        assert_eq!(items[0]["title"], "标题一");
-        assert_eq!(items[0]["remark"], "作者甲");
-        assert_eq!(items[1]["id"], "clip:def");
-        assert_eq!(items[1]["cover"], "https://cdn.asmrhoney.com/c.jpg");
+    fn iso_dur_formats() {
+        assert_eq!(iso_dur("PT1H2M3S"), "1:02:03");
+        assert_eq!(iso_dur("PT5M30S"), "5:30");
+        assert_eq!(iso_dur("PT45S"), "0:45");
+        assert_eq!(iso_dur(""), "");
+        assert_eq!(iso_dur("abc"), "");
     }
 
+    /// 卡片样本：专辑卡（首图是创作者头像须跳过、备注取 creator-name）
+    /// 与单片卡（无 h3 退 slug、无 creator-name 退首个 <p>、封面拼 cdn），
+    /// 外加一张与专辑同 slug 的重复卡验去重。
+    const CARDS_HTML: &str = r#"<div class="grid">
+<a href="/audio/album/sakura-honey/" class="card"><img src="https://cdn.asmrhoney.com/creator-avatars/sakura.jpg"><img src="https://cdn.asmrhoney.com/audio-albums/sakura-honey/thumb.jpg"><h3>樱桃蜂蜜 &amp; 夜话</h3><span class="creator-name">Sakura</span><p>12 tracks</p></a>
+<a href="/clip/morning-ear/" class="card"><h3></h3><p>Mio</p></a>
+<a href="/audio/album/sakura-honey/" class="card"><h3>重复卡</h3></a>
+</div>"#;
+
     #[test]
-    fn cards_cover_fallback() {
-        let html = r#"<a href="/clip/zzz/"><p>某人</p></a>"#;
-        let items = cards(html);
-        assert_eq!(items.len(), 1);
+    fn parse_cards_fields_and_dedup() {
+        let cards = parse_cards(CARDS_HTML);
+        assert_eq!(cards.len(), 2);
+        let a = &cards[0];
+        assert_eq!(a.id, "album:sakura-honey");
+        assert_eq!(a.title, "樱桃蜂蜜 & 夜话");
+        // 首图是 creator-avatars 须跳过，取第二张。
         assert_eq!(
-            items[0]["cover"],
-            "https://cdn.asmrhoney.com/clips/zzz/cover.jpg"
+            a.cover,
+            "https://cdn.asmrhoney.com/audio-albums/sakura-honey/thumb.jpg"
         );
-        assert_eq!(items[0]["remark"], "某人");
-        assert_eq!(items[0]["title"], "zzz");
+        assert_eq!(a.remark, "Sakura");
+        let c = &cards[1];
+        assert_eq!(c.id, "clip:morning-ear");
+        // h3 为空标签时 clean 后为空——py 是 title_m 命中即用其文本，
+        // 空 h3 得空标题；此处样本改验无 h3 的情形见下一测试。
+        assert_eq!(c.remark, "Mio");
+        // 无 img 时按 kind 拼 cdn 封面。
+        assert_eq!(
+            c.cover,
+            "https://cdn.asmrhoney.com/clips/morning-ear/cover.jpg"
+        );
     }
 
     #[test]
-    fn creator_items_parse() {
-        let html =
-            r#"<a href="/creator/foo/works/"><h2>作者甲</h2><img src="https://x/a.jpg"></a>"#;
-        let items = creator_items(html);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["id"], "creator:foo");
-        assert_eq!(items[0]["title"], "作者甲");
+    fn parse_cards_title_falls_back_to_slug_without_h3() {
+        let html = r#"<a href="/clip/no-title-clip/"><p>Ann</p></a>"#;
+        let cards = parse_cards(html);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "no-title-clip");
+        assert_eq!(cards[0].remark, "Ann");
+    }
+
+    #[test]
+    fn parse_creator_cards_fields() {
+        let html = r#"<a href="/creator/sakura/" class="c"><img src="https://cdn.asmrhoney.com/creator-avatars/sakura.jpg"><h2>Sakura 老师</h2></a>
+<a href="/creator/mio/works"><h3>Mio</h3></a>
+<a href="/creator/sakura/"><h2>重复</h2></a>"#;
+        let cards = parse_creator_cards(html);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].id, "creator:sakura");
+        assert_eq!(cards[0].title, "Sakura 老师");
+        assert_eq!(
+            cards[0].cover,
+            "https://cdn.asmrhoney.com/creator-avatars/sakura.jpg"
+        );
+        assert_eq!(cards[0].remark, "");
+        assert_eq!(cards[1].id, "creator:mio");
+        assert_eq!(cards[1].title, "Mio");
+        assert_eq!(cards[1].cover, "");
+    }
+
+    #[test]
+    fn parse_album_page_from_ld_json() {
+        let html = r#"<script type="application/ld+json">{"@type":"CollectionPage","name":"夜话专辑","image":"https://cdn.asmrhoney.com/audio-albums/night/cover.jpg","description":"助眠 <b>夜话</b>","mainEntity":{"itemListElement":[{"item":{"name":"第#1$轨","contentUrl":"https://cdn.asmrhoney.com/audio/night/01.mp3"}},{"item":{"name":"第二轨","contentUrl":"https://cdn.asmrhoney.com/audio/night/02.mp3"}},{"item":{"name":"无链轨"}}]}}</script>"#;
+        let page = parse_album_page(html, "night");
+        assert_eq!(page.title, "夜话专辑");
+        assert_eq!(
+            page.cover,
+            "https://cdn.asmrhoney.com/audio-albums/night/cover.jpg"
+        );
+        assert_eq!(page.synopsis, "助眠 夜话");
+        assert_eq!(page.tracks.len(), 2);
+        // 集名 '#'、'$' 照 py 换 '_'。
+        assert_eq!(page.tracks[0].0, "第_1_轨");
+        assert_eq!(
+            page.tracks[0].1,
+            "https://cdn.asmrhoney.com/audio/night/01.mp3"
+        );
+    }
+
+    #[test]
+    fn parse_album_page_mp3_fallback_sorted_dedup() {
+        let html = r#"<div><a href="https://cdn.asmrhoney.com/audio/rose/part2/02.mp3">2</a><a href="https://cdn.asmrhoney.com/audio/rose/part1/01.mp3">1</a><a href="https://cdn.asmrhoney.com/audio/rose/part1/01.mp3">dup</a></div>"#;
+        let page = parse_album_page(html, "rose");
+        assert_eq!(page.title, "rose");
+        assert_eq!(
+            page.cover,
+            "https://cdn.asmrhoney.com/audio-albums/rose/cover.jpg"
+        );
+        assert_eq!(page.tracks.len(), 2);
+        // 集名取路径倒数第二段。
+        assert_eq!(page.tracks[0].0, "part1");
+        assert_eq!(page.tracks[1].0, "part2");
+    }
+
+    #[test]
+    fn parse_clip_page_ld_and_mp4_fallback() {
+        let html = r#"<script type="application/ld+json">{"@type":"VideoObject","name":"晨间耳语","contentUrl":"https://cdn.asmrhoney.com/clips/morning/full.mp4","thumbnailUrl":"https://cdn.asmrhoney.com/clips/morning/t.jpg"}</script>"#;
+        let page = parse_clip_page(html, "morning");
+        assert_eq!(page.title, "晨间耳语");
+        assert_eq!(
+            page.play,
+            "https://cdn.asmrhoney.com/clips/morning/full.mp4"
+        );
+        assert_eq!(page.cover, "https://cdn.asmrhoney.com/clips/morning/t.jpg");
+
+        // 无 ld+json：mp4 兜底排除 480p、去重排序取第一个。
+        let html2 = r#"<video src="https://cdn.asmrhoney.com/clips/x/720p.mp4"></video><video src="https://cdn.asmrhoney.com/clips/x/480p.mp4"></video><video src="https://cdn.asmrhoney.com/clips/x/720p.mp4"></video>"#;
+        let page2 = parse_clip_page(html2, "x");
+        assert_eq!(page2.play, "https://cdn.asmrhoney.com/clips/x/720p.mp4");
+        assert_eq!(page2.cover, "https://cdn.asmrhoney.com/clips/x/cover.jpg");
     }
 }

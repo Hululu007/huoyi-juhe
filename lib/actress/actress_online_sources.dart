@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'actress_adapter_http.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_av18_source.dart';
-import 'actress_mjv_source.dart';
 import 'actress_models.dart'
     show
         actressCanonicalCode,
@@ -587,8 +586,8 @@ const kActressOnlineSources = <ActressOnlineSource>[
 ];
 
 /// 线路/竞速全集（2026-11-26 六源扩线）：可浏览两源 +
-/// AV01 + Jable（新写 Dart）；另外三个 py 复用源
-/// （AVDB/JavMenu/MemoJav）不在这张表里，走
+/// AV01 + Jable（新写 Dart）；另外四个 py 复用源
+/// （AVDB/JavMenu/MemoJav/MissAV）不在这张表里，走
 /// actress_py_lines.dart 的 py 链线路表。
 const kActressLineSources = <ActressOnlineSource>[
   Av123ActressSource(),
@@ -596,14 +595,8 @@ const kActressLineSources = <ActressOnlineSource>[
   Av01ActressSource(),
   JableActressSource(),
   // 凡人独有源 18AV（与 MJV 同系统）保留并入线路全集
-  // （整搬对账 #9）。
+  // （整搬对账 #9）；MJV 走 py 线路，不在此表。
   Av18ActressSource(),
-  // MJV（2026-11-30 按本站引擎新写的 Dart 源，
-  // actress_mjv_source.dart）：在线路区顶替 MissAV 的
-  // py 线路槽位（行序见 actress_online_lines.dart 的
-  // kActressLineDisplayOrder），只竞速不浏览，与 18AV
-  // 同层。
-  MjvActressSource(),
 ];
 
 /// 按 id 取在线源；取不到回 null（'' 是女优库本体，不是在线源）。
@@ -676,7 +669,7 @@ String actressOnlineCardCode(
   if (source.id == '123av' || source.id == 'av123') {
     return av123CodeOf(card.pageUrl);
   }
-  if (source.id == 'av18' || source.id == 'mjv') {
+  if (source.id == 'av18') {
     final slug = card.pageUrl.split('/').last.replaceAll('.html', '');
     if (slug.isNotEmpty) return slug.toUpperCase();
     return '';
@@ -724,9 +717,6 @@ bool actressOnlineCardMatches({
   }
   if (source.id == 'av18') {
     return av18CardMatches(card, code);
-  }
-  if (source.id == 'mjv') {
-    return mjvCardMatches(card, code);
   }
   if (source.id == 'av01') {
     // AV01：slug 命中番号（相等或带 '-' 后缀，Av01Parser

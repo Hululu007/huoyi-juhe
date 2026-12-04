@@ -176,6 +176,13 @@ class WhosLocalLibrary {
   /// 打不开，只能在这一层验加载状态机）。
   Future<bool> Function()? loadOverrideForTest;
 
+  /// 测试注入点：把内置 who's 索引直接挂上走 asset 模式
+  /// （与 [loadOverrideForTest] 同性质，只供测试，免得真读
+  /// 随包资产）。
+  void useAssetIndexForTest(WhosJsonIndex index) {
+    _assetIndex = index;
+  }
+
   bool get isLoaded =>
       _works.isNotEmpty || _dbService != null || _assetIndex != null;
 
@@ -378,6 +385,7 @@ class WhosLocalLibrary {
     required String category,
     required String query,
     required String videoCategory,
+    List<String> videoCategories = const [],
     List<String> brands = const [],
     required int page,
     required int pageSize,
@@ -392,6 +400,17 @@ class WhosLocalLibrary {
       for (final key in brands)
         if (key.trim().isNotEmpty) key.trim().toLowerCase(),
     };
+    // 主分类组诚实闸（与 pageAsync 函数头口径一致）：资产目录
+    // 的作品主分类只有一个「日本AV」，映射给的主分类名里有
+    // 别的值且没给厂牌键时，内存筛兑现不了——回空，不拿总
+    // 流冒充该分类；给的全是「日本AV」时过滤天然成立、照常走。
+    if (brandKeys.isEmpty &&
+        videoCategories.any((name) {
+          final clean = name.trim();
+          return clean.isNotEmpty && clean != '日本AV';
+        })) {
+      return const [];
+    }
     if (brandKeys.isNotEmpty) {
       // MissAV 框架映射的资产模式口径：资产索引没有主分类
       // 数据，只按厂牌键在全量视频里筛（与 JSON 模式同口径）。
@@ -464,34 +483,17 @@ class WhosLocalLibrary {
     return index.videoTotal(query: query);
   }
 
-  /// 非数据库模式（JSON 内存 / 资产索引）的主分类诚实闸：
-  /// 这两种模式的条目都没有主分类数据，调用方给了主分类
-  /// 过滤（[videoCategory] 或 [videoCategories] 任一非空）
-  /// 却没给厂牌键时，内存里无从按主分类筛——必须回空，
-  /// 绝不拿未过滤总流冒充该分类（2026-12-02 修复，与火蚁
-  /// 侧 JSON 兜底同型病：此前主分类组被整组静默丢掉、只给
-  /// 主分类的分类全回总流，点哪个分类都是同一批）。给了
-  /// 厂牌键时维持既有近似口径：只按厂牌在内存里筛。资产
-  /// 模式的目录只有一个主分类「日本AV」（整个目录都是），
-  /// 只给「日本AV」时不算过滤、照常出总流。
-  bool _mainsUnfilterable({
-    required String videoCategory,
-    required List<String> videoCategories,
-    required List<String> brands,
-    required bool assetMode,
-  }) {
-    if (brands.any((key) => key.trim().isNotEmpty)) return false;
-    final mains = <String>{
-      if (videoCategory.trim().isNotEmpty) videoCategory.trim(),
-      for (final name in videoCategories)
-        if (name.trim().isNotEmpty) name.trim(),
-    };
-    if (mains.isEmpty) return false;
-    if (assetMode && mains.length == 1 && mains.first == '日本AV') {
-      return false;
-    }
-    return true;
-  }
+  /// 调用方有没有给主分类过滤（单值或组，任一非空即算给了）。
+  static bool _hasMainFilter(
+    String videoCategory,
+    List<String> videoCategories,
+  ) =>
+      videoCategory.trim().isNotEmpty ||
+      videoCategories.any((name) => name.trim().isNotEmpty);
+
+  /// 调用方有没有给厂牌键（任一非空即算给了）。
+  static bool _hasBrandKeys(List<String> brands) =>
+      brands.any((key) => key.trim().isNotEmpty);
 
   /// 取一页（异步版）：数据库模式按页查库，JSON 模式走内存同步取。
   /// 同步版 page() 只服务 JSON 模式（测试与旧调用方），数据库模式
@@ -499,9 +501,13 @@ class WhosLocalLibrary {
   /// [videoCategories]/[brands] 是 MissAV 框架映射口径
   /// （2026-11-29 自火蚁合并批搬入）：一组库主分类名 + 一
   /// 组厂牌键，命中任一即归属（数据库模式走影视库的同名
-  /// 参数；JSON/资产模式没有主分类数据，只能按厂牌在内存
-  /// 里筛，主分类组经 [_mainsUnfilterable] 诚实闸处理：
-  /// 只给主分类、没给厂牌时回空，不拿总流冒充）。
+  /// 参数）。JSON/资产模式没有逐条的主分类数据：给了厂牌键
+  /// 时按厂牌在内存里筛（主分类组以厂牌近似，与 JSON 模式
+  /// 既有口径一致）；只给主分类、没给厂牌时内存筛兑现不了
+  /// 主分类条件——如实回空，绝不拿未过滤总流冒充该分类
+  /// （2026-12-02 修复：此前两条兜底路都把主分类组静默丢
+  /// 掉，只给主分类的分类整页端出总流，与数据库模式对同一
+  /// 分类的结果完全对不上）。
   Future<List<WhosLocalWork>> pageAsync({
     String category = '',
     String query = '',
@@ -513,23 +519,21 @@ class WhosLocalLibrary {
   }) async {
     final db = _dbService;
     if (db == null) {
-      if (_mainsUnfilterable(
-        videoCategory: videoCategory,
-        videoCategories: videoCategories,
-        brands: brands,
-        assetMode: _assetIndex != null,
-      )) {
-        return const [];
-      }
       if (_assetIndex != null) {
         return _assetPage(
           category: category,
           query: query,
           videoCategory: videoCategory,
+          videoCategories: videoCategories,
           brands: brands,
           page: page,
           pageSize: pageSize,
         );
+      }
+      // JSON 模式诚实闸：只给主分类、没给厂牌 → 回空（见函数头）。
+      if (_hasMainFilter(videoCategory, videoCategories) &&
+          !_hasBrandKeys(brands)) {
+        return const [];
       }
       // pageAsync 的 page 参数会遮住同名方法 page()，必须显式用 this.page。
       return this.page(
@@ -570,14 +574,6 @@ class WhosLocalLibrary {
   }) async {
     final db = _dbService;
     if (db == null) {
-      if (_mainsUnfilterable(
-        videoCategory: videoCategory,
-        videoCategories: videoCategories,
-        brands: brands,
-        assetMode: _assetIndex != null,
-      )) {
-        return 0;
-      }
       if (_assetIndex != null) {
         if (videoCategory.isNotEmpty && videoCategory != '日本AV') return 0;
         if (brands.isNotEmpty) {
@@ -585,12 +581,28 @@ class WhosLocalLibrary {
             category: category,
             query: query,
             videoCategory: videoCategory,
+            videoCategories: videoCategories,
             brands: brands,
             page: 1,
             pageSize: 1 << 30,
           ).length;
         }
+        // 与 pageAsync 同口径的诚实闸：只给主分类（且不是资产
+        // 目录唯一的「日本AV」）、没给厂牌时回 0，不拿总数
+        // 冒充该分类的条数。
+        if (videoCategories.any((name) {
+          final clean = name.trim();
+          return clean.isNotEmpty && clean != '日本AV';
+        })) {
+          return 0;
+        }
         return _assetCount(category: category, query: query);
+      }
+      // JSON 模式诚实闸（与 pageAsync 同口径）：只给主分类、
+      // 没给厂牌 → 0。
+      if (_hasMainFilter(videoCategory, videoCategories) &&
+          !_hasBrandKeys(brands)) {
+        return 0;
       }
       return countFor(category: category, query: query, brands: brands);
     }

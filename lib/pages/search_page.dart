@@ -11,13 +11,12 @@ import '../actress/actress_library_db.dart';
 import '../actress/actress_list_page.dart';
 import '../actress/actress_nvku_page.dart';
 import '../actress/actress_work_detail_page.dart';
-import '../cloud_drive/pan_global_search.dart';
-import '../cloud_drive/pan_media_wall.dart';
 import '../models/media_item.dart';
 import '../models/media_id.dart';
 import '../models/search_discovery.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
+import '../services/cultivation.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_site_search.dart';
@@ -36,6 +35,7 @@ import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_scope_bar.dart';
 import 'detail_page.dart';
 import 'search_shuqi.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 typedef SearchPageLoader =
     Future<List<SearchTab>> Function(
@@ -83,8 +83,8 @@ class SearchPage extends StatefulWidget {
   /// 不走生产（见 _actressLoader）。
   final ActressGlobalSearchLoader? actressSearchLoader;
 
-  /// 演员库段开关覆盖：留空默认出段（2026-11-30 门禁取消）；
-  /// 测试注入。
+  /// 演员库段门禁覆盖：留空按修仙门禁（修为到元婴
+  /// xp≥3000 才出段，与演员库页签同一道锁）；测试注入。
   final bool? actressSearchEnabled;
 
   /// 演员库段的跳转页构造（测试注入）：点演员卡进演员页、
@@ -98,15 +98,6 @@ class SearchPage extends StatefulWidget {
   actressMoreActressesBuilder;
   final Widget Function(BuildContext context, String query)?
   actressMoreWorksBuilder;
-
-  /// 全局搜索的网盘段取数（综合页签，2026-12-01 媒体墙
-  /// 改版）：留空走生产取数（刮削记录）；注入其它 loader
-  /// 时按离线约定不走生产（见 _panLoader）。
-  final PanGlobalSearchLoader? panSearchLoader;
-
-  /// 网盘段点卡动作（测试注入）：留空走生产直达链
-  /// （种条目＋既有详情/播放链）。
-  final PanGlobalSearchOpener? panEntryOpener;
 
   /// 打开即把焦点落在输入框并弹键盘（电视遥控搜索进页即落在输入框的
   /// 手机等价做法）。缺省 false：只在红果发现页的搜索入口传 true，
@@ -128,8 +119,6 @@ class SearchPage extends StatefulWidget {
     this.actressWorkPageBuilder,
     this.actressMoreActressesBuilder,
     this.actressMoreWorksBuilder,
-    this.panSearchLoader,
-    this.panEntryOpener,
     this.initialCategory = SearchCategory.general,
     this.initialSiteIds,
     this.autofocus = false,
@@ -169,12 +158,6 @@ class _SearchPageState extends State<SearchPage> {
   ActressGlobalSearchResult? _actressResult;
   bool _actressLoading = false;
   String _actressQuery = '';
-
-  /// 全局搜索的网盘段（只在综合页签）：与演员库段一样按
-  /// 词缓存，换词清掉；没刮削记录/取数失败时段不出。
-  List<PanMediaWallEntry>? _panResult;
-  bool _panLoading = false;
-  String _panQuery = '';
   String _query = '';
   String? _idQuery;
   int _tabIndex = 0;
@@ -551,7 +534,7 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _confirmClearHistory() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         backgroundColor: moyiSheetFill,
         title: const Text('清空搜索历史', style: TextStyle(color: Colors.white)),
         content: const Text('确定清空全部搜索记录吗？', style: TextStyle(color: moyiBodyOnDark)),
@@ -782,9 +765,11 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  /// 演员库段开关（2026-11-30 取消门禁后默认常开；widget 注入
-  /// 仅供测试关段）。
-  bool get _actressSearchEnabled => widget.actressSearchEnabled ?? true;
+  /// 演员库段门禁：与演员库页签同一道锁（元婴 xp≥3000）。
+  /// 没到境界整段不存在——不查库、不出段，不许借搜索绕门禁。
+  bool get _actressSearchEnabled =>
+      widget.actressSearchEnabled ??
+      CultivationService.instance.snapshot.unlockedVideo;
 
   /// 演员库段取数：注入优先；没注入但页面带了别的 loader
   /// （离线/测试形态）时不走生产，与联想词/热搜同一约定。
@@ -848,69 +833,6 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  /// 网盘段取数：注入优先；没注入但页面带了别的 loader
-  /// （离线/测试形态）时不走生产，与演员库段同一约定。
-  PanGlobalSearchLoader? get _panLoader {
-    if (widget.panSearchLoader != null) return widget.panSearchLoader;
-    if (widget.searchLoader != null ||
-        widget.idSearchLoader != null ||
-        widget.shuqiSearchLoader != null) {
-      return null;
-    }
-    return loadPanGlobalSearch;
-  }
-
-  /// 网盘段对当前结果态是否可见（加载中也算：不出段的话
-  /// 番茄空态会抢先收尾）。只在综合页签、非书旗、非 ID
-  /// 直查时存在。
-  bool get _showPan =>
-      _onGeneralTab &&
-      (_panLoading || (_panResult != null && _panResult!.isNotEmpty));
-
-  /// 综合页签下的网盘段搜索：只搜刮削记录（标题＋番号
-  /// 归一），与全局站源搜索并行跑，按词缓存；取数失败按
-  /// 空处理、段静默不出。超时与全局段同口径。
-  Future<void> _ensurePanSearch() async {
-    if (_shuqiSource || _query.isEmpty || _idQuery != null) return;
-    if (!_onGeneralTab) return;
-    final loader = _panLoader;
-    if (loader == null) return;
-    if (_panQuery == _query && (_panResult != null || _panLoading)) {
-      return;
-    }
-    final generation = _requestGeneration;
-    final query = _query;
-    setState(() {
-      _panLoading = true;
-      _panQuery = query;
-      _panResult = null;
-    });
-    List<PanMediaWallEntry>? result;
-    try {
-      result = await _withCancellableSearchTimeout<List<PanMediaWallEntry>?>(
-        loader(query),
-        null,
-      );
-    } catch (_) {
-      result = null;
-    }
-    if (!mounted) return;
-    setState(() {
-      _panLoading = false;
-      if (generation == _requestGeneration) _panResult = result;
-    });
-  }
-
-  /// 网盘段点卡：注入优先，缺省走生产直达链。
-  void _openPanFromSearch(BuildContext context, PanMediaWallEntry entry) {
-    final opener = widget.panEntryOpener;
-    if (opener != null) {
-      opener(context, entry);
-      return;
-    }
-    unawaited(openPanGlobalSearchEntry(context, entry));
-  }
-
   Future<void> _loadSiteSearch() async {
     if (_query.isEmpty || _siteLoading || _siteQuery == _query) return;
     final generation = _requestGeneration;
@@ -955,8 +877,6 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(_ensureGlobalSearch());
     // 演员库段同路并行（只在综合页签、门禁内细判）。
     unawaited(_ensureActressSearch());
-    // 网盘段同路并行（只在综合页签、只搜刮削记录）。
-    unawaited(_ensurePanSearch());
     final feed = _feeds[index];
     if (_query.isEmpty || feed.loading || (feed.initialized && !feed.hasMore)) {
       return;
@@ -1179,21 +1099,13 @@ class _SearchPageState extends State<SearchPage> {
     // 演员库段同理（综合页签）：段在就不让番茄空态抢先收尾。
     final showGlobal =
         _globalResultsForTab.isNotEmpty || _globalLoadingForTab;
-    if (!feed.initialized &&
-        feed.loading &&
-        !showGlobal &&
-        !_showActress &&
-        !_showPan) {
+    if (!feed.initialized && feed.loading && !showGlobal && !_showActress) {
       return _resultsShell(
         context,
         const Center(child: CircularProgressIndicator()),
       );
     }
-    if (!feed.initialized &&
-        feed.error != null &&
-        !showGlobal &&
-        !_showActress &&
-        !_showPan) {
+    if (!feed.initialized && feed.error != null && !showGlobal && !_showActress) {
       return _resultsShell(
         context,
         Center(
@@ -1214,7 +1126,7 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     final items = feed.items.where(_matchesScore).toList(growable: false);
-    if (items.isEmpty && !showGlobal && !_showActress && !_showPan) {
+    if (items.isEmpty && !showGlobal && !_showActress) {
       return _resultsShell(
         context,
         Center(
@@ -1412,7 +1324,6 @@ class _SearchPageState extends State<SearchPage> {
                     ),
             ),
             ..._actressSectionSlivers(context, width),
-            ..._panSectionSlivers(context),
             ..._globalSectionSlivers(context, width),
             if (_idQuery == null)
               SliverToBoxAdapter(child: _paginationFooter(context, feed)),
@@ -1436,19 +1347,6 @@ class _SearchPageState extends State<SearchPage> {
       onWork: _openActressWorkFromSearch,
       onMoreActresses: _openActressMoreFromSearch,
       onMoreWorks: _openActressWorksMoreFromSearch,
-    );
-  }
-
-  /// 综合页签下的网盘段：番茄网格与演员库段之下、全部站
-  /// 点区之上。组件与版式在 pan_global_search.dart；这里
-  /// 只管页签守卫与点卡落点。
-  List<Widget> _panSectionSlivers(BuildContext context) {
-    if (!_onGeneralTab) return const [];
-    return panSearchSectionSlivers(
-      context: context,
-      loading: _panLoading,
-      result: _panResult,
-      onTap: _openPanFromSearch,
     );
   }
 

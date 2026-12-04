@@ -282,7 +282,11 @@ const javdbOnlineProviders = <CrossSiteProvider>[
 /// 双生站（与 MJV 同系统、同一内容库）作同库替补排在 MJV 之后；
 /// 其余站再后。id 口径与站源表一致：jar 站为 `jar:zakatv:<key>`，
 /// MissAV 三站已挪到 `jar:missav30:<key>`（2026-11-19）。
-/// MJV 在树里只有一个域名 https://mjv011.com，没有多域名表。
+/// MJV 域名口径（2026-11-30 演员库站点更新批更正）：Dart
+/// 层域名表在 actress_py_bridge.dart 的 kMjvDomains
+/// （mjv015 主 + 011/008/006/005 轮换，照火蚁 chaoliu 蜘
+/// 蛛 DOMAINS 序）；本表的 'v_mjv011' 是站源 id（Go 槽的
+/// 既有站名），不是域名表、不随域名轮换改名。
 /// 演员库点卡探查与番号补封面都按此序先查兜底站。
 const actressFallbackSiteIds = <String>[
   'jar:zakatv:ZakaMjv011',

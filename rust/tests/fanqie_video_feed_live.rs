@@ -297,7 +297,10 @@ async fn live_fanqie_detail_play_danmaku() {
             let s = serde_json::to_string(&v).unwrap_or_default();
             std::fs::write("/tmp/fanqie_directory_live.json", &s).ok();
             println!("[directory] ok in {:?}: len={}", t.elapsed(), s.len());
-            println!("[directory] head: {}", &s[..s.len().min(400)]);
+            println!(
+                "[directory] head: {}",
+                s.chars().take(200).collect::<String>()
+            );
         }
         Err(e) => println!("[directory] ERR in {:?}: {}", t.elapsed(), e.message()),
     }

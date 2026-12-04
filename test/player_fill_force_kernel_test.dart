@@ -98,13 +98,13 @@ class _ForceGateway implements CloudCatalogGateway {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('完整显示默认（PlayerPanelPreferences.loadFillScreen）', () {
-    test('未存过值 → 默认完整显示 false（竖屏/横屏同口径）', () async {
+  group('铺满默认（PlayerPanelPreferences.loadFillScreen）', () {
+    test('未存过值 → 默认铺满 true（竖屏/横屏同口径）', () async {
       SharedPreferences.setMockInitialValues({});
-      expect(await PlayerPanelPreferences.loadFillScreen(), isFalse);
+      expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
       expect(
         await PlayerPanelPreferences.loadFillScreen(portrait: false),
-        isFalse,
+        isTrue,
       );
     });
 

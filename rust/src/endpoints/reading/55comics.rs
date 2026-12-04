@@ -303,7 +303,13 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
         if imgs.is_empty() {
             return Err(ApiError::Internal("55comics未返回图片".into()));
         }
-        return Ok(json!({"url": format!("pics://{}", imgs.join("&&"))}));
+        // 图床 img.manhua18h.com 有防盗链：裸请求必 403（实测）。把
+        // Referer/UA 随结果带回，Dart 侧 PicsViewerPage 会经本地代理带
+        // 头取图；不带就整话空白。
+        return Ok(json!({
+            "url": format!("pics://{}", imgs.join("&&")),
+            "header": {"User-Agent": UA, "Referer": format!("{BASE_URL}/")},
+        }));
     }
     Ok(json!({"url": url}))
 }

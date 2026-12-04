@@ -5,21 +5,26 @@ import 'package:flutter/material.dart';
 
 import '../cloud_drive/cloud_drive_client.dart';
 import '../cloud_drive/cloud_drive_factory.dart';
+import '../models/chapter_media.dart';
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
-import '../pages/listen_mode_page.dart';
-import '../pages/pics_viewer_page.dart';
+import '../pages/engine_audio_page.dart';
+import '../pages/engine_reading_detail_page.dart';
+import '../pages/comic_reader_page.dart';
 import '../pages/kernel_player_page.dart';
 import '../pages/reader_page.dart';
 import '../pages/search_page.dart';
 import '../pages/series_detail_page.dart';
 import '../pages/site_browse_page.dart';
+import '../widgets/adult_entry_gate.dart';
+import 'cultivation.dart';
 import 'drama_playback.dart';
 import 'drama_site_content.dart';
 import 'drama_site_search.dart';
 import 'drama_sites.dart';
 import 'engine_reading_store.dart';
+import 'game_service.dart';
 import 'library_store.dart';
 import 'midnight_gate.dart';
 import 'player_kernel.dart';
@@ -27,10 +32,11 @@ import 'player_preferences.dart';
 import 'reader_history.dart';
 import 'episode_source_cache.dart';
 import 'local_media_proxy.dart';
+import 'media_history_store.dart';
 import 'nonvideo_play.dart';
 import 'shelf_store.dart';
-import 'site_health_tracking_client.dart';
 import 'source_registry.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 外站剧集的详情与播放入口：只用原始站点的详情页与播放页。
 /// 详情页拿目录与标题封面，播放页拿选集与取流；评论与底部信息
@@ -130,6 +136,52 @@ Future<DramaPlaySource> mapSitePlaySource(
   DramaSiteContentClient client,
   DramaPlaySource source,
 ) => _proxyIfNeeded(client, source);
+
+/// 内置源品类：`novel` / `comic` / `audio`，非阅读站回 null。
+///
+/// 自建源按 contentType 判；核心阅读站按 coreReadingKinds 判。影视站、
+/// 网盘站、短剧站都回 null，走原来的视频详情与播放器。
+String? engineReadingKindOf(String siteId) {
+  final entry = SourceRegistry.instance.customById(siteId);
+  if (entry != null) {
+    return switch (entry.contentType) {
+      ContentType.novel => 'novel',
+      ContentType.comic => 'comic',
+      ContentType.audio => 'audio',
+      _ => null,
+    };
+  }
+  return switch (coreReadingKinds[normalizeReadingSiteId(siteId)]) {
+    'novel' => 'novel',
+    'comic' => 'comic',
+    'audio' => 'audio',
+    _ => null,
+  };
+}
+
+/// 内置听书源的一集 → 可播地址：走站自己的 playSource，再过头信息代理
+/// （直链需要 Referer/UA 的站靠这层），取流结果仍由 DramaPlaySourceCache
+/// 统一缓存 10 分钟。
+Future<DramaPlaySource> engineAudioSourceOf(
+  DramaSiteContentClient client,
+  String siteId,
+  String seriesId,
+  Chapter chapter,
+) async {
+  final raw = await DramaPlaySourceCache.instance.resolve(
+    siteId: siteId,
+    seriesId: seriesId,
+    videoId: chapter.itemId,
+    loader: () => client.playSource(
+      DramaSiteEpisode(
+        videoId: chapter.itemId,
+        title: chapter.title,
+        seriesId: seriesId,
+      ),
+    ),
+  );
+  return _proxyIfNeeded(client, raw);
+}
 
 Future<DramaPlaySource> _proxyIfNeeded(
   DramaSiteContentClient client,
@@ -237,65 +289,16 @@ List<SourceEntry> engineSwitchCandidates(
   ];
 }
 
-/// 核心阅读站的换源候选行（纯函数）：核心阅读站不在登记表里，
-/// 只有 id——按 [coreReadingKinds] 的类型与 [coreReadingSiteNames]
-/// 的显示名合成一行登记行同形的条目，让换源组表能把内置源与
-/// 导入源一视同仁。`readingCore` 标记供取客户端时走阅读工厂
-/// （与全局搜索站表 globalSearchTargets 的同款口径）。
-SourceEntry coreReadingSwitchEntry(String siteId) {
-  final kind = coreReadingKinds[siteId] ?? 'novel';
-  return SourceEntry(
-    id: siteId,
-    name: coreReadingSiteNames[siteId] ?? siteId,
-    kind: SourceKind.builtinDrama,
-    extra: {'contentType': kind, 'readingCore': true},
-  );
-}
-
-/// 分区换源候选单点（2026-12-02 用户定版「各区域的源都可以
-/// 切换、各有各的源都在各自区域」）：一个区的可切换名单 =
-/// 登记表候选（[engineSwitchCandidates]，按 contentType 过滤）
-/// ＋核心阅读站里类型属于本区的站（按 [coreReadingKinds] 过
-/// 滤，含各区内置成人源）。归属只读类型字段，两路同口径；
-/// 列表显示与切换候选共用本函数，不许再各写一套。
-/// 成人源不在这里过滤：与登记行一样，名字带 🔞 的行在
-/// [showEngineSourceSwitch] 里统一走 MidnightGate 既有规则
-/// （门开照列、门关不列，不绕锁也不在这里硬藏）。
-/// 同 id 时登记行优先（核心站 id 与登记行撞名时登记行是
-/// 用户可见的那一行，如红果听书与红果短剧分属两路、类型
-/// 不同、不会同时进同一区名单，此处只防同区撞 id）。
-List<SourceEntry> zoneSwitchCandidates(
-  List<SourceEntry> entries, {
-  Set<ContentType>? types,
-}) {
-  final out = engineSwitchCandidates(entries, types: types);
-  final seen = {for (final entry in out) entry.id};
-  for (final siteId in coreReadingSiteIds) {
-    if (seen.contains(siteId)) continue;
-    final type = ContentTypeLabel.fromKey(
-      coreReadingKinds[siteId] ?? 'novel',
-    );
-    if (types != null && !types.contains(type)) continue;
-    out.add(coreReadingSwitchEntry(siteId));
-  }
-  return out;
-}
-
 class _SwitchHit {
   const _SwitchHit({
     required this.siteId,
     required this.siteName,
     required this.item,
-    this.readingCore = false,
   });
 
   final String siteId;
   final String siteName;
   final DramaSiteItem item;
-
-  /// 命中站是核心阅读站：取客户端走阅读工厂（hongguo 这类
-  /// 与视频站撞 id 的站，登记表解析会抢先拿到视频客户端）。
-  final bool readingCore;
 }
 
 Future<void> showEngineSourceSwitch(
@@ -308,20 +311,14 @@ Future<void> showEngineSourceSwitch(
   await MidnightGate.ensureLoaded();
   if (!context.mounted) return;
   final gateOpen = MidnightGate.activated.value;
-  // 候选走分区单点 zoneSwitchCandidates：登记行＋本区核心
-  // 阅读站（含内置成人源）一并进名单；成人过滤仍是下面这条
-  // 既有规则（按名走 MidnightGate），两路同口径。
   final candidates =
-      zoneSwitchCandidates(SourceRegistry.instance.custom, types: types)
+      engineSwitchCandidates(SourceRegistry.instance.custom, types: types)
           .where((entry) => entry.id != currentSiteId)
           .where((entry) => gateOpen || !MidnightGate.isAdultName(entry.name))
           .toList();
-  // 本区没有其他可换的源就不弹（2026-12-01 用户定版）：不弹
-  // 只剩「没有其他可换源的导入站」占位字的空弹窗，点按无反应。
-  if (candidates.isEmpty) return;
   final hits = await showDialog<List<_SwitchHit>>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => XpAlertDialog(
       title: const Text('换源'),
       content: SizedBox(
         width: double.maxFinite,
@@ -344,57 +341,57 @@ Future<void> showEngineSourceSwitch(
             ),
             const Divider(height: 1),
             Flexible(
-              child: FutureBuilder<List<_SwitchHit>>(
-                future: Future.wait(
-                  candidates.map((entry) async {
-                    try {
-                      // 核心阅读站走阅读工厂（与 openDramaSiteItem
-                      // 的 readingCore 同款：撞 id 时登记表解析会
-                      // 抢先拿到视频客户端）；其余走登记表解析。
-                      final client = entry.extra['readingCore'] == true
-                          ? readingSiteContentClient(entry.id)
-                          : await SourceRegistry.instance.clientFor(entry.id);
-                      if (client == null) return null;
-                      final results = await client
-                          .search(title)
-                          .timeout(const Duration(seconds: 15));
-                      if (results.isEmpty) return null;
-                      return _SwitchHit(
-                        siteId: entry.id,
-                        siteName: entry.name,
-                        item: results.first,
-                        readingCore: entry.extra['readingCore'] == true,
-                      );
-                    } catch (_) {
-                      return null;
-                    }
-                  }),
-                ).then((rows) => rows.whereType<_SwitchHit>().toList()),
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) {
-                    return const SizedBox(
-                      height: 120,
-                      child: Center(child: CircularProgressIndicator()),
-                    );
-                  }
-                  final rows = snapshot.data!;
-                  if (rows.isEmpty) {
-                    return const Text('其他站没有搜到同名内容');
-                  }
-                  return ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: rows.length,
-                    itemBuilder: (_, i) {
-                      final hit = rows[i];
-                      return ListTile(
-                        title: Text(hit.item.title),
-                        subtitle: Text(hit.siteName),
-                        onTap: () => Navigator.pop(dialogContext, [hit]),
-                      );
-                    },
-                  );
-                },
-              ),
+              child: candidates.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.only(top: 16),
+                      child: Text('没有其他可换源的导入站'),
+                    )
+                  : FutureBuilder<List<_SwitchHit>>(
+                      future: Future.wait(
+                        candidates.map((entry) async {
+                          try {
+                            final client = await SourceRegistry.instance
+                                .clientFor(entry.id);
+                            if (client == null) return null;
+                            final results = await client
+                                .search(title)
+                                .timeout(const Duration(seconds: 15));
+                            if (results.isEmpty) return null;
+                            return _SwitchHit(
+                              siteId: entry.id,
+                              siteName: entry.name,
+                              item: results.first,
+                            );
+                          } catch (_) {
+                            return null;
+                          }
+                        }),
+                      ).then((rows) => rows.whereType<_SwitchHit>().toList()),
+                      builder: (context, snapshot) {
+                        if (!snapshot.hasData) {
+                          return const SizedBox(
+                            height: 120,
+                            child: Center(child: CircularProgressIndicator()),
+                          );
+                        }
+                        final rows = snapshot.data!;
+                        if (rows.isEmpty) {
+                          return const Text('其他站没有搜到同名内容');
+                        }
+                        return ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: rows.length,
+                          itemBuilder: (_, i) {
+                            final hit = rows[i];
+                            return ListTile(
+                              title: Text(hit.item.title),
+                              subtitle: Text(hit.siteName),
+                              onTap: () => Navigator.pop(dialogContext, [hit]),
+                            );
+                          },
+                        );
+                      },
+                    ),
             ),
           ],
         ),
@@ -411,10 +408,92 @@ Future<void> showEngineSourceSwitch(
     title: picked.item.title,
     cover: picked.item.cover,
     startIndex: currentIndex,
-    readingCore: picked.readingCore,
   );
 }
 
+/// 站内条目（书架 / 历史里存下来的）解析结果：站 id + 书目 id。
+class EngineItemRef {
+  const EngineItemRef({required this.siteId, required this.seriesId});
+
+  final String siteId;
+  final String seriesId;
+
+  /// 品类：听书站出音频，漫画站出图，小说站出文字。缺省按站点登记表判，
+  /// 判不出来就当小说（阅读器本身对纯文本能兜）。
+  String get bookId => 'engine:$siteId:$seriesId';
+}
+
+/// 把书架 / 历史里的站内条目解析成「站 id + 书目 id」。
+///
+/// 老版本存下来的条目字段不全，几种坏形态都要兜住：
+/// - `source` 是 `engine:<站>`、`id` 是 `engine:<站>:<书>`（正常形态）；
+/// - `seriesId` 丢了，只能从 `id` 里拆；
+/// - `source` 整个丢了，只剩 `id` 里带 `engine:`；
+/// - `source` 被写成 `engine:<站>:<书>`（站里带冒号的老写法）。
+///
+/// 返回 null 表示这条不是站内条目，或者拆不出书目——交给原来的番茄详情页
+/// 逻辑处理，不在这里乱开。
+EngineItemRef? engineItemRef(MediaItem item) {
+  var source = item.source.trim();
+  final id = item.id.trim();
+  if (!source.startsWith('engine:')) {
+    if (!id.startsWith('engine:')) return null;
+    source = id;
+  }
+  final rest = source.substring('engine:'.length);
+  if (rest.isEmpty) return null;
+  final parts = rest.split(':');
+  final siteId = parts.first.trim();
+  if (siteId.isEmpty) return null;
+  var seriesId = (item.seriesId ?? '').trim();
+  if (seriesId.isEmpty && parts.length > 1) {
+    seriesId = parts.sublist(1).join(':').trim();
+  }
+  if (seriesId.isEmpty) {
+    final prefix = 'engine:$siteId:';
+    if (id.startsWith(prefix) && id.length > prefix.length) {
+      seriesId = id.substring(prefix.length).trim();
+    }
+  }
+  // 拆出来的还是带前缀的整串，说明这门就没书目，别拿它去请求上游。
+  if (seriesId.isEmpty || seriesId.startsWith('engine:')) return null;
+  return EngineItemRef(siteId: siteId, seriesId: seriesId);
+}
+
+/// 书架 / 历史点站内条目：带着上次看到第几集（章）直接进对应品类的播放页
+/// （听书→番茄听书播放器、漫画→看图、小说→阅读器）。
+///
+/// 以前这里没兜住 `seriesId` 丢字段的老条目，会把 `engine:站:书` 整串当
+/// 书目 id 送去上游，结果要么报「目录加载失败」，要么掉进番茄详情页报
+/// 「小说不存在」。
+Future<void> openEngineShelfItem(
+  BuildContext context,
+  MediaItem item, {
+  EngineItemRef? ref,
+}) async {
+  final resolved = ref ?? engineItemRef(item);
+  if (resolved == null) return;
+  final startIndex = await EngineReadingStore.instance.lastIndex(
+    resolved.siteId,
+    resolved.seriesId,
+  );
+  if (!context.mounted) return;
+  await openDramaSitePlayback(
+    context,
+    siteId: resolved.siteId,
+    seriesId: resolved.seriesId,
+    title: item.title,
+    cover: item.cover,
+    startIndex: startIndex,
+  );
+}
+
+/// 打开阅读/播放页的统一入口。
+///
+/// 书架、收听历史里存下来的站 id 可能是旧拼写（见
+/// [normalizeReadingSiteId]），进这里先归一一次；归一后的 id 查不到
+/// 任何站点时，说明这条记录来自早于核心站表的老版本，无法再对上游取
+/// 目录——直接明说，不落到番茄详情页报一句「目录加载失败」。
 Future<void> openDramaSitePlayback(
   BuildContext context, {
   required String siteId,
@@ -424,19 +503,64 @@ Future<void> openDramaSitePlayback(
   List<Chapter>? episodes,
   int startIndex = 0,
   SeriesDetail? initialDetail,
+}) {
+  // 自建源按登记表里的 id 原样用（用户自己起的 id 可能跟内置站只差
+  // 一个字母，不能被归一改写成内置站）；只有登记表里已经没有的 id 才
+  // 按核心站表归一。
+  final resolvedSiteId = SourceRegistry.instance.customById(siteId) != null
+      ? siteId
+      : normalizeReadingSiteId(siteId);
+  return _openDramaSitePlayback(
+    context,
+    siteId: resolvedSiteId,
+    seriesId: seriesId,
+    title: title,
+    cover: cover,
+    episodes: episodes,
+    startIndex: startIndex,
+    initialDetail: initialDetail,
+  );
+}
 
-  /// 核心阅读站：客户端走阅读工厂，不走登记表解析（与
-  /// [openDramaSiteItem] 的同名参数同款，hongguo 这类撞 id
-  /// 的站登记表解析会抢先拿到视频客户端）。换源命中核心
-  /// 阅读站时由 showEngineSourceSwitch 传入。
-  bool readingCore = false,
+Future<void> _openDramaSitePlayback(
+  BuildContext context, {
+  required String siteId,
+  required String seriesId,
+  required String title,
+  required String cover,
+  List<Chapter>? episodes,
+  int startIndex = 0,
+  SeriesDetail? initialDetail,
 }) async {
-  // （2026-11-30 游戏整套删除：原影视区看片扣 20 元宝的收费点
-  // 随游戏一并摘除，开播不再扣费、不再拦截。）
-  final client = readingCore
-      ? (readingSiteContentClient(siteId) ??
-            await SourceRegistry.instance.clientFor(siteId))
-      : await SourceRegistry.instance.clientFor(siteId);
+  // 影视区看片扣费：只对影视区成人站收（短剧站一律不扣，判据与影视区共用
+  // 同一份短剧判据）。扣费点在进详情页，每部 20 元宝、不分档；
+  // 这里是补扣口：详情页扣过的片子再点播不重复扣（同一把已扣判断），
+  // 绕过详情页直接开播的（比如跨站搜到同名内容直接切过来），在开播
+  // 时补扣同一笔 20 元宝。余额不足播不了，提示差多少、去哪赚元宝。
+  final playSiteEntry = SourceRegistry.instance.customById(siteId);
+  final playSiteName = playSiteEntry?.name.isNotEmpty == true
+      ? playSiteEntry!.name
+      : (allDramaSites.any((site) => site.id == siteId)
+            ? dramaSiteById(siteId).name
+            : siteId);
+  final isFilmSite = !isShortDramaSite(
+    adultSiteIdForUnifiedId(siteId),
+    playSiteName,
+  );
+  if (isFilmSite) {
+    final playOutcome = await GameService.instance.tryChargeAdultFilm(
+      siteId,
+      seriesId: seriesId,
+      label: title,
+      source: 'play',
+    );
+    if (!context.mounted) return;
+    if (playOutcome.status == AdultEntryStatus.insufficient) {
+      await showAdultFilmBlockedDialog(context, playOutcome);
+      return;
+    }
+  }
+  final client = await SourceRegistry.instance.clientFor(siteId);
   if (!context.mounted) return;
   if (client == null) {
     ScaffoldMessenger.of(
@@ -449,12 +573,6 @@ Future<void> openDramaSitePlayback(
   // 未登记的站按当前内容定（视频 video、音频 audio）。
   String shelfKind(String fallback) =>
       entry == null ? fallback : engineShelfKindFor(entry.contentType);
-  // 声明类型感知分流（2026-12-03）：阅读站（核心站与登记的第三
-  // 方源同口径）的取流形态由站类型定，不只看地址后缀——听书站
-  // 回 m3u8/无扩展名直链、小说站回 http 正文、漫画站回图片列时，
-  // 只看地址会被判成 video 送进视频播放器，原生阅读/播放面进
-  // 不去。判定单点见 readingKindForSite。
-  final declaredKind = readingKindForSite(siteId, entry, client: client);
   DramaSiteDetail? cachedDetail;
   Future<DramaSiteDetail> loadSiteDetail() async {
     cachedDetail ??= await client.detail(seriesId);
@@ -560,9 +678,43 @@ Future<void> openDramaSitePlayback(
     );
   }
 
+  // F3 兜底分流接线（回贴游戏版 12.7 ce5ce89）：形态判成 video 时
+  // 按登记类型改判（纯函数 adaptPlayKindForEntry 在
+  // nonvideo_play.dart）。只在出口做——DramaPlaySourceCache 里仍存
+  // 原始地址，逐章重走同口径；核心站/未登记站 entry 为空、
+  // registeredType 为 null，行为与改前一致。新底适配一处：重组
+  // DramaPlaySource 时多带 subs（外挂字幕，新底新增字段，不丢）。
+  final registeredType = registeredPlayTypeFor(entry?.contentType);
+  Future<({PlayUrlKind kind, DramaPlaySource source})> resolveAdapted(
+    Chapter chapter,
+  ) async {
+    final source = await resolveSource(chapter);
+    final adapted = adaptPlayKindForEntry(
+      source.url,
+      registeredType: registeredType,
+      chapterTitle: chapter.title,
+    );
+    if (adapted.url == source.url) return (kind: adapted.kind, source: source);
+    return (
+      kind: adapted.kind,
+      source: DramaPlaySource(
+        url: adapted.url,
+        keyHex: source.keyHex,
+        headers: source.headers,
+        variants: source.variants,
+        forceMpv: source.forceMpv,
+        originalUrl: source.originalUrl,
+        subs: source.subs,
+      ),
+    );
+  }
+
   DramaPlaySource first;
+  PlayUrlKind firstKind;
   try {
-    first = await resolveSource(chapters[safeIndex]);
+    final resolvedFirst = await resolveAdapted(chapters[safeIndex]);
+    first = resolvedFirst.source;
+    firstKind = resolvedFirst.kind;
   } catch (error) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -574,7 +726,13 @@ Future<void> openDramaSitePlayback(
     return;
   }
   if (!context.mounted) return;
-  switch (classifyPlayForDeclaredKind(first.url, declaredKind)) {
+  // 听书站的「集」就是音频流：站方给的常是 m3u8 或没有扩展名的直链，
+  // 按扩展名判会被误判成视频送进视频内核（黑屏）。品类是听书的站直接
+  // 定性成音频，其余走 F3 适配后的形态（firstKind：形态判成 video
+  // 时按登记类型改判，见上方 resolveAdapted）。
+  switch (engineReadingKindOf(siteId) == 'audio'
+      ? PlayUrlKind.audio
+      : firstKind) {
     case PlayUrlKind.novel:
       final engineBookId = 'engine:$siteId:$seriesId';
       var readerStart = safeIndex;
@@ -603,11 +761,9 @@ Future<void> openDramaSitePlayback(
             chapters: chapters,
             startIndex: readerStart,
             localOnly: true,
-            // 正文取数：novel:// 契约形态直解（既有主路）；声明小说
-            // 站回 http 正文页/纯文本时由 novelChapterText 取回归一，
-            // 不再因地址形态不对被甩去视频播放器。
-            chapterLoader: (chapter) async =>
-                novelChapterText((await resolveSource(chapter)).url),
+            chapterLoader: (chapter) async => parseNovelPayload(
+              (await resolveAdapted(chapter)).source.url,
+            ).content,
             shelfItem: MediaItem(
               id: engineBookId,
               title: title,
@@ -644,27 +800,29 @@ Future<void> openDramaSitePlayback(
         if (historyIndex >= 0) saveIndex(historyIndex);
       } catch (_) {}
     case PlayUrlKind.pics:
+      // F2（治 C1，回贴游戏版 12.7 e1d1c52）：第三方漫画改开番茄原生
+      // ComicReaderPage，不再用简易 PicsViewerPage——条漫/翻页双模式、
+      // 目录侧栏、章内位置记忆（manga 作用域历史）就此对第三方内容
+      // 生效。数据只走其既有 chapterLoader 注入点：pics 图址逐张组
+      // ComicImage，站方请求头（防盗链 Referer/UA）经 headers 字段
+      // 承接，不再像简易面那样把头丢光。shelfItem 与原
+      // addToShelf(kind: 'manga') 构造的条目逐字段一致。
+      // 补项（主聊 2026-12-03 13:50 裁决「补」，回贴 5e054d5）：
+      // ComicReaderPage 已加 onSwitchSource 注入点（与小说分支
+      // ReaderPage 同款），页内换源钮挂回——点开同一套引擎换源面
+      // （漫画取 {comic, mixed}，与详情页 manga 口径一致），选站后
+      // openDramaSitePlayback 另开一页（与小说分支同行为）；区级
+      // 当前源（comic_zone_site_id）仍由首页头像站点网格管，不另立键。
+      final comicBookId = 'engine:$siteId:$seriesId';
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
-          builder: (_) => PicsViewerPage(
-            seriesTitle: title,
-            episodes: chapters,
+          builder: (_) => ComicReaderPage(
+            bookId: comicBookId,
+            title: title,
+            cover: cover,
+            chapters: chapters,
             startIndex: safeIndex,
-            // 图片列取数：pics:// 契约形态走既有解析；声明漫画站
-            // 回 JSON 数组/&& 拼接/单图地址时由 picsUrlsForChapter
-            // 归一，归一为空（网页地址等不猜图）给诚实报错。
-            resolve: (chapter) async {
-              final urls = picsUrlsForChapter(
-                (await resolveSource(chapter)).url,
-              );
-              if (urls.isEmpty) {
-                throw StateError('该章节图片地址为空或格式不支持');
-              }
-              return urls;
-            },
-            onIndexChanged: saveIndex,
-            onAddToShelf: () => addToShelf(kind: 'manga'),
             onSwitchSource: (index) => showEngineSourceSwitch(
               context,
               title: title,
@@ -672,37 +830,54 @@ Future<void> openDramaSitePlayback(
               currentSiteId: siteId,
               types: {ContentType.comic, ContentType.mixed},
             ),
+            chapterLoader: (chapter) async {
+              final resolved = await resolveAdapted(chapter);
+              return [
+                for (final picUrl in parsePicsUrls(resolved.source.url))
+                  ComicImage(url: picUrl, headers: resolved.source.headers),
+              ];
+            },
+            shelfItem: MediaItem(
+              id: comicBookId,
+              title: title,
+              cover: cover,
+              author: '',
+              badge: siteId.startsWith('localdb:') ? '本地库' : '',
+              ep: '',
+              kind: 'manga',
+              source: 'engine:$siteId',
+              seriesId: seriesId,
+            ),
           ),
         ),
       );
+      // 与小说分支同款：退出后把原生面历史（manga 作用域）里的
+      // 章节位置回写 EngineReadingStore，书架「继续阅读」入口算
+      // startIndex 的账不断（旧简易面靠 onIndexChanged 写同一本账）。
+      try {
+        final saved = await ReaderHistory(
+          scopedHistoryStore(LibraryStore.instance, 'manga'),
+        ).load(comicBookId);
+        final chapterId = saved?['chapterId']?.toString();
+        final historyIndex = chapterId == null
+            ? -1
+            : chapters.indexWhere((c) => c.itemId == chapterId);
+        if (historyIndex >= 0) saveIndex(historyIndex);
+      } catch (_) {}
     case PlayUrlKind.audio:
-      await Navigator.push(
+      // 内置听书源走番茄听书播放器：大封面 + 智能朗读/真人讲书 + 倍速 +
+      // 定时 + 目录 + 边听边读。以前落到 ListenModePage（听视频那套），
+      // m3u8 音频还会被判成视频送进视频内核变黑屏。
+      await openEngineAudioPlayback(
         context,
-        MaterialPageRoute<void>(
-          builder: (_) => ListenModePage(
-            seriesTitle: title,
-            coverUrl: cover,
-            episodes: chapters,
-            initialIndex: safeIndex,
-            // 跳过片头/片尾按作品账：与阅读链同一身份约定。
-            skipBookId: 'engine:$siteId:$seriesId',
-            onAddToShelf: () => addToShelf(kind: shelfKind('audio')),
-            // 听书区切换入口补齐（2026-12-02 用户定版）：阅读器/
-            // 漫画查看器早有换源钮，听书播放页此前没接——同口径
-            // 补上，候选走分区单点（听书区源，含内置听书源）。
-            onSwitchSource: (index) => showEngineSourceSwitch(
-              context,
-              title: title,
-              currentIndex: index,
-              currentSiteId: siteId,
-              types: {ContentType.audio, ContentType.mixed},
-            ),
-            resolveSource: (chapter) async {
-              final source = await resolveSource(chapter);
-              return EpisodeSource(source.url, source.keyHex);
-            },
-          ),
-        ),
+        siteId: siteId,
+        seriesId: seriesId,
+        title: title,
+        cover: cover,
+        chapters: chapters,
+        resolveSource: (chapter) =>
+            engineAudioSourceOf(client, siteId, seriesId, chapter),
+        startIndex: safeIndex,
       );
     case PlayUrlKind.video:
       // 镜像批件③：首集源带 forceMpv（网盘光盘镜像/ISO/VOB）时
@@ -738,41 +913,36 @@ Future<void> openDramaSitePlayback(
               final source = await resolveSource(chapter);
               return source.toResponse();
             },
+            // 播放失败逐出解析缓存：页内 EpisodeSourceCache 失效只挡
+            // 一层，DramaPlaySourceCache 不逐出的话，重试（静默阶梯
+            // 与手动）都会命中同一条死地址秒回（取址阶段 0ms）。
+            onSourceFailed: (chapter) =>
+                DramaPlaySourceCache.instance.invalidate(
+                  siteId: siteId,
+                  seriesId: seriesId,
+                  videoId: chapter.itemId,
+                ),
           ),
         ),
       );
   }
 }
 
-/// 站的阅读类型判定（'novel'/'comic'/'audio'，非阅读站回 null）。
-/// 身份认已解析出的客户端与登记行，不认裸 id：核心阅读站的客户端
-/// （[CoreReadingContentClient]，健康打点包装层先剥掉）认核心表；
-/// 其余站有登记行时只认登记的 contentType（登记即该站的身份）。
-/// 裸 id 查核心表会把 hongguo 这类撞 id 的短剧站误判成听书站
-/// （同名核心听书站存在、但本次解析出的是视频客户端），故不查。
-/// 播放分流（声明类型感知）与详情漏斗（阅读站不走影视风味）
-/// 共用这一处判定。
-String? readingKindForSite(
-  String siteId,
-  SourceEntry? entry, {
-  DramaSiteContentClient? client,
-}) {
-  var resolved = client;
-  while (resolved is SiteHealthTrackingClient) {
-    resolved = resolved.inner;
+/// 登记内容类型 → F3 兜底分流的登记形态：只有阅读三区参与兜底，
+/// video/mixed/未登记一律 null（行为零变化）；music 与书架口径
+/// 一致按音频算（[engineShelfKindFor] 同口径）。
+RegisteredPlayType? registeredPlayTypeFor(ContentType? type) {
+  switch (type) {
+    case ContentType.novel:
+      return RegisteredPlayType.novel;
+    case ContentType.comic:
+      return RegisteredPlayType.comic;
+    case ContentType.audio:
+    case ContentType.music:
+      return RegisteredPlayType.audio;
+    default:
+      return null;
   }
-  if (resolved is CoreReadingContentClient) {
-    return coreReadingKinds[siteId];
-  }
-  if (entry != null) {
-    return switch (entry.contentType) {
-      ContentType.novel => 'novel',
-      ContentType.comic => 'comic',
-      ContentType.audio => 'audio',
-      _ => null,
-    };
-  }
-  return null;
 }
 
 String engineShelfKindFor(ContentType type) {
@@ -854,6 +1024,23 @@ Future<void> openDramaSiteItem(
   BuildContext context,
   String siteId,
   DramaSiteItem item, {
+  bool readingCore = false,
+}) {
+  final resolvedSiteId = SourceRegistry.instance.customById(siteId) != null
+      ? siteId
+      : normalizeReadingSiteId(siteId);
+  return _openDramaSiteItem(
+    context,
+    resolvedSiteId,
+    item,
+    readingCore: readingCore,
+  );
+}
+
+Future<void> _openDramaSiteItem(
+  BuildContext context,
+  String siteId,
+  DramaSiteItem item, {
 
   /// 核心阅读站的结果：客户端走阅读工厂，不走登记表解析——`hongguo`
   /// 这个 id 视频站与听书站撞名，登记表解析会抢先拿到视频客户端。
@@ -890,30 +1077,7 @@ Future<void> openDramaSiteItem(
     );
     return;
   }
-  // 引擎站目录项下钻（TVBox 的 vod_tag=folder，如 whos 演员索引
-  // 里的演员）：点开是把本项 id 当分类再走 catalog 出卡片列表
-  // （演员→她的作品卡），不是作品详情——进下钻页出网格，
-  // 网格里点普通作品再走回本函数正常详情链。
-  if (item.isFolder) {
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => SiteFolderPage(
-          siteId: siteId,
-          folderId: item.id,
-          title: item.title,
-          client: client,
-        ),
-      ),
-    );
-    return;
-  }
   final entry = SourceRegistry.instance.customById(siteId);
-  // 阅读类型判定（与播放分流共用单点）：小说/漫画/听书站（含核
-  // 心站与登记的第三方源）详情不走影视风味——见下方
-  // siteDetailLoader 处的门。music 等其余类型不算阅读站，
-  // 保持现状。
-  final siteReadingKind = readingKindForSite(siteId, entry, client: client);
   // 阅读站（小说/漫画/听书）详情 extra 是空的，相关推荐没有分类
   // 信号，兜底等于白抓两次上游；影视站保持老行为。
   final isReadingSite = entry == null
@@ -928,12 +1092,111 @@ Future<void> openDramaSiteItem(
       (entry != null &&
           entry.kind != SourceKind.customMaccms &&
           entry.kind != SourceKind.builtinDrama);
-  // （2026-11-30 游戏整套删除：原进详情页扣 20 元宝的收费点
-  // 随游戏一并摘除，详情页直接打开。）
+  // 影视区看片扣费：点一部片子进详情页扣 20 元宝（不分档），进站不扣。
+  // 只对影视区成人站收：阅读站（小说/漫画/听书）与短剧站一律不扣。
+  // 同一部片子同一次进入里重复进详情页不再重复扣，换一部再扣 20；
+  // 余额不足 20 就进不了详情页，拦住并提示差多少、去哪赚元宝。
+  if (!isReadingSite) {
+    final filmSiteName = entry?.name.isNotEmpty == true
+        ? entry!.name
+        : (allDramaSites.any((site) => site.id == siteId)
+              ? dramaSiteById(siteId).name
+              : siteId);
+    if (!isShortDramaSite(adultSiteIdForUnifiedId(siteId), filmSiteName)) {
+      final filmOutcome = await GameService.instance.tryChargeAdultFilm(
+        siteId,
+        seriesId: item.id,
+        label: item.title,
+      );
+      if (!context.mounted) return;
+      if (filmOutcome.status == AdultEntryStatus.insufficient) {
+        await showAdultFilmBlockedDialog(context, filmOutcome);
+        return;
+      }
+    }
+  }
   DramaSiteDetail? cachedDetail;
   Future<DramaSiteDetail> loadSiteDetail() async {
     cachedDetail ??= await client.detail(item.id);
     return cachedDetail!;
+  }
+
+  // 阅读站（小说 / 漫画 / 听书）走品类自己的详情页：封面 + 书名 + 简介
+  // + 目录 + 继续阅读。影视那套 SeriesDetailPage 的「共 N 集 / 追剧 /
+  // 选集宫格」对书是错版式，点下去还落到视频内核变黑屏。
+  // readingCore 是「这条结果本来就来自阅读区的发现/排行页」的明确信号：
+  // 红果这类 id 视频站与听书站撞名，登记表会先拿到视频客户端，这里按
+  // 调用方的信号认核心阅读品类。
+  final readingKind = readingCore
+      ? (coreReadingKinds[siteId] ?? engineReadingKindOf(siteId))
+      : engineReadingKindOf(siteId);
+  if (readingKind != null) {
+    final siteLabel = entry?.name.isNotEmpty == true
+        ? entry!.name
+        : (coreReadingSiteNames[siteId] ?? siteId);
+    Future<List<DramaSiteEpisode>> readEpisodes() async =>
+        (await loadSiteDetail()).episodes;
+    Future<String> readSynopsis() async => (await loadSiteDetail()).synopsis;
+    if (readingKind == 'audio') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => EngineAudioDetailPage(
+            siteId: siteId,
+            siteName: siteLabel,
+            seriesId: item.id,
+            title: item.title,
+            cover: item.cover,
+            loadEpisodes: readEpisodes,
+            loadSynopsis: readSynopsis,
+            resolveSource: (chapter) =>
+                engineAudioSourceOf(client, siteId, item.id, chapter),
+            onSwitchSource: () => showEngineSourceSwitch(
+              context,
+              title: item.title,
+              currentIndex: 0,
+              currentSiteId: siteId,
+              types: const {ContentType.audio, ContentType.mixed},
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => EngineReadingDetailPage(
+          kind: readingKind == 'comic' ? 'manga' : 'book',
+          siteId: siteId,
+          siteName: siteLabel,
+          seriesId: item.id,
+          title: item.title,
+          cover: item.cover,
+          loadEpisodes: readEpisodes,
+          loadSynopsis: readSynopsis,
+          onPlay: (chapters, index) => openDramaSitePlayback(
+            context,
+            siteId: siteId,
+            seriesId: item.id,
+            title: item.title,
+            cover: item.cover,
+            episodes: chapters,
+            startIndex: index,
+          ),
+          onSwitchSource: () => showEngineSourceSwitch(
+            context,
+            title: item.title,
+            currentIndex: 0,
+            currentSiteId: siteId,
+            types: readingKind == 'comic'
+                ? const {ContentType.comic, ContentType.mixed}
+                : const {ContentType.novel, ContentType.mixed},
+          ),
+        ),
+      ),
+    );
+    return;
   }
 
   final initialDetail = SeriesDetail(
@@ -950,6 +1213,11 @@ Future<void> openDramaSiteItem(
         kind: 'video',
         title: item.title,
         cover: item.cover,
+        // 阅读区（小说 / 漫画 / 听书）不挂影视区那套视频内联播放器：
+        // 那些站的「集」是章节，取流回来是 novel:// / pics:// / 音频直链，
+        // 视频播放器接了只会报「获取播放地址失败」。关掉后选集与播放
+        // 都走 onPlaySelection → openDramaSitePlayback 的分流。
+        inlineVideoPlayback: !isReadingSite,
         engineSiteId: isEngineSite ? siteId : '',
         shelfKind: entry == null
             ? switch (coreReadingKinds[siteId]) {
@@ -975,23 +1243,14 @@ Future<void> openDramaSiteItem(
         },
         // 影视区详情三区（简介 / 线路 / 剧照）的数据源：与目录加载器共用
         // 同一份缓存站详情，不多请求一次。
-        // 阅读站（小说/漫画/听书，核心站与第三方源同口径）不传：
-        // siteDetailLoader 非空即影视风味——顶部钉视频内联播放器、
-        // 选集走内联播，章节载荷被当视频播必然失败，原生阅读器/
-        // 漫画查看器/听书播放页从详情页进不去（2026-12-03 三区第
-        // 三方源适配定案）。不传时详情页走既有非影视风味：底栏播
-        // 放钮＋选集经 onPlaySelection 回到 openDramaSitePlayback，
-        // 按站类型进对应原生面。影视站行为逐字不变。
-        siteDetailLoader: siteReadingKind != null
-            ? null
-            : (id) async {
-                final loaded = await loadSiteDetail();
-                return FilmSiteDetail(
-                  synopsis: loaded.synopsis,
-                  extra: loaded.extra,
-                  stills: loaded.stills,
-                );
-              },
+        siteDetailLoader: (id) async {
+          final loaded = await loadSiteDetail();
+          return FilmSiteDetail(
+            synopsis: loaded.synopsis,
+            extra: loaded.extra,
+            stills: loaded.stills,
+          );
+        },
         commentLoader: (_) async => const PlayletCommentPage(),
         // 影视区非 JAV 回填：同站同名搜索（详情页提不出番号时按
         // 标题在本站搜同名条目补空缺资料）。

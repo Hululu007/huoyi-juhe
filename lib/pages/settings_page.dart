@@ -22,12 +22,11 @@ import '../widgets/settings/settings_widgets.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'api_service_page.dart';
 import 'bottom_nav_manage_page.dart';
-import 'core_library_page.dart';
-import 'module_settings_page.dart';
 import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
+import 'cultivation_titles_page.dart';
 import 'hongguo_login_page.dart';
 import 'library_backup_page.dart';
 import 'onekey_py_page.dart';
@@ -35,6 +34,8 @@ import 'settings_category_page.dart';
 import 'source_management_page.dart';
 import 'system_tts_settings_page.dart';
 import 'text_replacement_page.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
+import '../widgets/xp/xp_dialog_shell.dart';
 
 /// Settings home: a list of category entries (PiliPlus multi-level
 /// navigation). Each category opens its own CommonSetting-style page.
@@ -74,19 +75,6 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ),
-          // 应用模块（2026-12-02）：模块插件装上后才有对应入口，
-          // 入口开关也在这里（演员库模块）。
-          SettingsItem(
-            icon: LucideIcons.package,
-            title: '应用模块',
-            subtitle: '演员库模块的安装状态与底栏入口开关',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const ModuleSettingsPage(),
-              ),
-            ),
-          ),
         ],
       ),
       SettingsCategory(
@@ -113,7 +101,6 @@ class SettingsPage extends StatelessWidget {
         subtitle: '后台播放、通知栏控制与系统朗读',
         items: [
           _backgroundAudioItem(),
-          _defaultRateItem(),
           if (!isWindowsDesktop) _audioCapsuleItem(),
           if (!isWindowsDesktop) _audioRateEngineItem(),
           SettingsItem(
@@ -149,6 +136,24 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ),
+        ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.sparkles,
+        title: '修仙',
+        subtitle: '修为与境界',
+        items: [
+          SettingsItem(
+            icon: LucideIcons.trophy,
+            title: '称号排行',
+            subtitle: '按修为排的 14 档称号，前三是特效称号',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const CultivationTitlesPage(),
+              ),
+            ),
+          ),
         ],
       ),
       SettingsCategory(
@@ -255,13 +260,6 @@ class SettingsPage extends StatelessWidget {
         ],
       ),
       SettingsCategory(
-        icon: LucideIcons.layers,
-        title: '核心库',
-        subtitle: '查看、导入或恢复本机核心库',
-        pageBuilder: (_) => const CoreLibraryPage(),
-        items: const [],
-      ),
-      SettingsCategory(
         icon: LucideIcons.cpu,
         title: '服务',
         subtitle: '本地接口地址与可用端点',
@@ -326,6 +324,8 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
+  // ── 修仙 ──────────────────────────────────────────────────────────────
+
   // ── 书源 ──────────────────────────────────────────────────────────────
 
   /// 书源导入：选 JSON 文件导入，或在输入框粘贴远程书源地址 / JSON 内容。
@@ -345,7 +345,7 @@ class SettingsPage extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
+        builder: (dialogContext, setDialogState) => XpAlertDialog(
           backgroundColor: moyiSheetFill,
           title: Text(
             jsonOnly ? 'JSON 书源导入' : '书源导入',
@@ -516,9 +516,9 @@ class SettingsPage extends StatelessWidget {
   Future<void> _showThemeModeDialog(BuildContext context) async {
     final selected = await showDialog<_AppearanceChoice>(
       context: context,
-      builder: (c) => SimpleDialog(
+      builder: (c) => XpSimpleDialog(
         backgroundColor: moyiSheetFill,
-        title: const Text('主题模式', style: TextStyle(color: Colors.white)),
+        title: const Text('主题模式'),
         children: [
           RadioGroup<_AppearanceChoice>(
             groupValue: _appearance,
@@ -662,7 +662,7 @@ class SettingsPage extends StatelessWidget {
     ];
     final pick = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         backgroundColor: moyiSheetFill,
         title: const Text('背景主题', style: TextStyle(color: Colors.white)),
         content: SingleChildScrollView(
@@ -831,75 +831,6 @@ class SettingsPage extends StatelessWidget {
     },
   );
 
-  /// 听书默认倍速：下次听书起播的倍速，已存倍速或指定倍速优先。
-  /// 选档照抄听书变速引擎的弹窗写法（SimpleDialog + RadioListTile）。
-  SettingsItem _defaultRateItem() => SettingsItem(
-    icon: LucideIcons.gauge,
-    title: '默认倍速',
-    subtitle: '下次听书起播的倍速，已存倍速或指定倍速优先',
-    trailingBuilder: (context) => ValueListenableBuilder<double>(
-      valueListenable: AudioPreferences.instance.defaultRate,
-      builder: (context, value, _) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '${value}x',
-            style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
-          ),
-          const SizedBox(width: 4),
-          Icon(LucideIcons.chevron_right, size: 18, color: moyiMutedOnDark),
-        ],
-      ),
-    ),
-    onTap: (context, setState) => _showDefaultRateDialog(context, setState),
-  );
-
-  Future<void> _showDefaultRateDialog(
-    BuildContext context,
-    StateSetter refresh,
-  ) async {
-    final current = AudioPreferences.instance.defaultRate.value;
-    final selected = await showDialog<double>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        backgroundColor: moyiSheetFill,
-        title: const Text('默认倍速', style: TextStyle(color: Colors.white)),
-        children: [
-          RadioGroup<double>(
-            groupValue: current,
-            onChanged: (v) {
-              if (v != null) Navigator.pop(c, v);
-            },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final rate in AudioPreferences.playbackRates)
-                  RadioListTile<double>(
-                    value: rate,
-                    title: Text(
-                      '${rate}x',
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-    if (selected == null || !context.mounted) return;
-    try {
-      await AudioPreferences.instance.setDefaultRate(selected);
-      refresh(() {});
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('默认倍速保存失败，请重试')),
-        );
-      }
-    }
-  }
-
   /// 切后台且听书在播时在桌面显示灵动岛胶囊（封面 + 标题 + 播放/暂停
   /// + 关闭），点胶囊回听书页，回前台自动收起；悬浮窗权限拿不到时
   /// 只有通知栏控制。开启流程照抄视频悬浮窗开关：无权限先打开系统
@@ -973,9 +904,9 @@ class SettingsPage extends StatelessWidget {
     final current = AudioPreferences.instance.rateEngine.value;
     final selected = await showDialog<AudioRateEngine>(
       context: context,
-      builder: (c) => SimpleDialog(
+      builder: (c) => XpSimpleDialog(
         backgroundColor: moyiSheetFill,
-        title: const Text('听书变速引擎', style: TextStyle(color: Colors.white)),
+        title: const Text('听书变速引擎'),
         children: [
           RadioGroup<AudioRateEngine>(
             groupValue: current,

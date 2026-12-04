@@ -22,6 +22,7 @@ import 'actress_crosssite_probe.dart';
 import 'actress_adapter_store.dart';
 import 'actress_adapter_models.dart';
 import 'actress_adapter_player.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 影视库分类（2026-11-20 用户令）：内部工作库（.sql 导入落成）
 /// 的影视库分类，另加爬虫写库、域名批量替换、失效
@@ -3760,7 +3761,7 @@ class _FilmRepairDialogState extends State<_FilmRepairDialog> {
   @override
   Widget build(BuildContext context) {
     final report = _report;
-    return AlertDialog(
+    return XpAlertDialog(
       title: const Text('检测并修复失效链接'),
       content: SizedBox(
         width: double.maxFinite,
@@ -3896,7 +3897,7 @@ class _FilmAppendDialogState extends State<_FilmAppendDialog> {
   @override
   Widget build(BuildContext context) {
     final report = _report;
-    return AlertDialog(
+    return XpAlertDialog(
       title: const Text('追加进女优库'),
       content: SizedBox(
         width: double.maxFinite,

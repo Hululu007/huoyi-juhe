@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'actress_favorites.dart';
+import '../services/actress_drop_service.dart';
+import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
 import 'actress_adapter_models.dart';
@@ -13,10 +14,10 @@ import 'actress_database.dart';
 import 'actress_db_manage_page.dart';
 import 'actress_film_library.dart';
 import 'actress_list_page.dart';
+import 'actress_local_db_page.dart';
 import 'actress_magnet_enrich.dart';
-import 'actress_mjv_source.dart';
+import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
-import 'actress_online_sources.dart' show ActressOnlineClient;
 import 'actress_nvku_cache.dart';
 import 'actress_ranking_page.dart';
 import 'javdb_actress_merge.dart';
@@ -24,7 +25,6 @@ import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
 import 'mounted_library.dart';
 import 'mounted_library_detail_page.dart';
-import 'mounted_library_home_page.dart';
 import 'javdb_api.dart';
 import 'javdb_view.dart';
 import 'whos_fallback.dart';
@@ -71,12 +71,17 @@ import 'whos_local_library.dart';
 /// 在线段只作尾段补充。
 
 /// 尾段链种类（首页作品流本地主流翻完后接的合并段）：
-/// - [missavOnly]：只接 MissAV 在线同分类一段；
-/// - [missavThenJavdbLatest]：时间轴分类——MissAV 同类在
+/// - [missavOnly]：只接在线同分类一段；
+/// - [missavThenJavdbLatest]：时间轴分类——在线同类在
 ///   前、JavDB 最新作品接后；
-/// - [missavThenJavdbUncensored]：无码流出——MissAV 无码
+/// - [missavThenJavdbUncensored]：无码流出——在线无码
 ///   流出在前、JavDB 无码分类接后（上一批 JavDB 对应类
 ///   的接法保留）；
+/// 在线第一段的供数方自 2026-11-30 演员库站点更新批起
+/// 按映射分工：映射得上的分类先 MJV、取空/失败回落
+/// MissAV（见 _fetchPrimaryStagePage 与 actress_mjv_
+/// mapping.dart），映射不上的与索引类照旧 MissAV。枚举
+/// 名沿用 missav 前缀（链形不变、只换第一段供数方）。
 /// - [none]：不挂尾段（搜索态、索引型分类）。
 enum _TailKind {
   none,
@@ -103,16 +108,15 @@ class ActressNvkuPage extends StatefulWidget {
     this.localLibrary,
     this.initialQuery = '',
     this.mountedWorksLoader,
-    this.mjvTailLoader,
   });
 
   final AppRepository repository;
   final LocalStore store;
   final ActressDatabase? database;
 
-  /// 旧页首标题行开关：标题行已于 2026-12-01 按用户令整行
-  /// 删除，本参数不再生效，仅保留兼容既有调用方（无人传值、
-  /// 都走默认 true）。
+  /// 历史参数：原控制顶栏「库名标题行」显隐；标题行已按
+  /// 2026-12-01 用户令整行删除，本参数保留兼容既有调用方、
+  /// 不再生效（顶栏恒只出搜索行）。
   final bool showTitle;
 
   /// 影视库服务（标签读库用）：不传时页内自己建一个
@@ -137,15 +141,6 @@ class ActressNvkuPage extends StatefulWidget {
   final Future<List<({MountedLibraryEntry entry, MountedLibraryItem item})>>
       Function({MissavCategory? missavCategory, String query})?
   mountedWorksLoader;
-
-  /// MJV 尾段取数（测试注入口）：缺省走
-  /// [fetchMjvTailDramas]（真 MJV 源）。回 null 表示该分
-  /// 类 MJV 没映射（走 MissAV 原路）。
-  final Future<(List<Drama>, bool)?> Function({
-    required String missavTid,
-    required int page,
-  })?
-  mjvTailLoader;
 
   @override
   State<ActressNvkuPage> createState() => _ActressNvkuPageState();
@@ -184,11 +179,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   var _loading = false;
   var _loadingMore = false;
   var _offline = false;
-
-  /// 本地库读取失败原因（2026-11-30 真机三报修复批）：本地
-  /// 段取不到数时亮在作品区上方，不许静默用在线段冒充本地
-  /// 列表；本地段恢复出数后自动清掉。
-  String? _localFailureNote;
   var _generation = 0;
 
   /// 合并段（尾段链）状态（2026-11-29 合并令）：主流翻完
@@ -204,6 +194,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   var _tailStage = 0;
   var _tailPage = 1;
   var _tailDone = false;
+
+  /// 尾段第一段的 MJV 回落旗（2026-11-30 演员库站点更新
+  /// 批）：映射得上的分类第一段先问 MJV，第一页取空/失败
+  /// 就置此旗、本次浏览整段改走 MissAV（见
+  /// _fetchPrimaryStagePage）。随每次 reset 清零、不落盘
+  /// （缓存恢复后续翻时 MJV 会再试一次，无害）。
+  var _tailMjvFellBack = false;
   var _tailFetching = false;
   var _primaryDone = false;
   final _shownCodes = <String>{};
@@ -374,8 +371,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 磁力补全回来后重建列表，卡片原地带上封面/标题（见
     // _workCard 的补全覆盖层）。
     MagnetEnrichService.instance.addListener(_onMagnetEnrich);
-    ActressFavorites.instance.addListener(_onFavoritesChanged);
-    unawaited(ActressFavorites.instance.ensureLoaded());
     _filmService = widget.filmService;
     _ownsFilmService = _filmService == null;
     if (_filmService == null) {
@@ -389,7 +384,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   @override
   void dispose() {
     MagnetEnrichService.instance.removeListener(_onMagnetEnrich);
-    ActressFavorites.instance.removeListener(_onFavoritesChanged);
     _scroll.dispose();
     _search.dispose();
     final service = _filmService;
@@ -566,11 +560,12 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     );
   }
 
-  /// 打开影视库服务并记下库文件指纹：库打不开（没绑库/
-  /// 文件不存在）时不抛错、不挡后面的作品加载。（类型文件夹
-  /// 视图已随底部「分类」页签撤下，2026-11-26 用户令，本方法
-  /// 不再加载文件夹；页首库名标题已随标题行于 2026-12-01
-  /// 删除，本方法不再取库名。）
+  /// 打开影视库服务并记下库文件指纹：库打不开（没绑库/文件
+  /// 不存在）时不抛错、不挡后面的作品加载。（原先这里还顺
+  /// 带取库文件名给顶栏标题用；标题行已按 2026-12-01 用户
+  /// 令整行删除，库名不再有展示面，指纹逻辑保留。类型文件
+  /// 夹视图已随底部「分类」页签撤下，2026-11-26 用户令，
+  /// 本方法不再加载文件夹。）
   Future<void> _loadFilmLibrary() async {
     final service = _filmService;
     if (service == null) return;
@@ -600,41 +595,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   bool _mergedHasMore(bool primaryHasMore) =>
       primaryHasMore || (_mergeEligible && !_tailDone);
 
-  /// 在线尾段第一段取一页：分类在 MJV 映射表里时先问
-  /// MJV（2026-11-30 MJV 新源令：映射见 actress_mjv_
-  /// source.dart 的 kMjvCategoryByMissavTid），MJV 取数
-  /// 失败或第一页取空才回落 MissAV；没映射的分类（类型/
-  /// 发行商索引、热门、VR、FC2 等）直接走 MissAV——走
-  /// 仓库目录问 MissAV 站（内置 py 蜘蛛，分类 id 就是蜘
-  /// 蛛的 type_id），与 JavDB 段同一条取数路。
+  /// MissAV 在线取一段的一页：走仓库目录问 MissAV 站
+  /// （内置 py 蜘蛛，分类 id 就是蜘蛛的 type_id），与
+  /// JavDB 段同一条取数路。尾段链第一段的回落方（见
+  /// [_fetchPrimaryStagePage]）。
   Future<(List<Drama>, bool)> _fetchMissavStagePage(int page) async {
     final category = missavCategoryOf(_category);
     if (category == null) return (const <Drama>[], false);
-    if (mjvTargetForMissavTid(category.tid) != null) {
-      try {
-        final loader = widget.mjvTailLoader;
-        final result = loader != null
-            ? await loader(missavTid: category.tid, page: page)
-            : await fetchMjvTailDramas(
-                missavTid: category.tid,
-                page: page,
-                fetch: ActressOnlineClient().get,
-              );
-        if (result != null) {
-          final (rows, hasMore) = result;
-          if (rows.isNotEmpty || page > 1) {
-            return (
-              [for (final drama in rows) if (!_isShown(drama)) drama],
-              hasMore,
-            );
-          }
-          // MJV 第一页取空：回落 MissAV 原路（接不上时
-          // MissAV 保留，不让分类空着）。
-        }
-      } catch (_) {
-        // MJV 取数失败：回落 MissAV 原路。
-      }
-    }
     final result = await widget.repository.catalog(
       'missav',
       page: page,
@@ -647,6 +614,51 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     );
   }
 
+  /// MJV 在线取一段的一页（尾段链第一段的优先供数方，
+  /// 2026-11-30 演员库站点更新批）：问潮流蜘蛛（站点 id
+  /// 'chaoliu'）的 MJV 分类，[mjvTid] 是映射表
+  /// （actress_mjv_mapping.dart）给的分类 id。回法与
+  /// [_fetchMissavStagePage] 同形；取数失败在本层吞成取
+  /// 空（调度方据空回落 MissAV，不让 MJV 的失败把整段
+  /// 提前收尾）。
+  Future<(List<Drama>, bool)> _fetchMjvStagePage(
+    int page,
+    String mjvTid,
+  ) async {
+    try {
+      final result = await widget.repository.catalog(
+        'chaoliu',
+        page: page,
+        category: mjvTid,
+      );
+      if (result.items.isEmpty) return (const <Drama>[], false);
+      return (
+        [for (final drama in result.items) if (!_isShown(drama)) drama],
+        result.hasMore,
+      );
+    } catch (_) {
+      return (const <Drama>[], false);
+    }
+  }
+
+  /// 尾段链第一段的调度（2026-11-30 演员库站点更新批，
+  /// 照火蚁现行换法）：当前分类能映射到 MJV 且本次浏览
+  /// 还没回落时先问 MJV；MJV 第一页没出货（空或失败）置
+  /// 回落旗、整段改走 MissAV；映射不上的分类直接走
+  /// MissAV。后段（JavDB）不经这里、不受影响。
+  Future<(List<Drama>, bool)> _fetchPrimaryStagePage(int page) async {
+    final category = missavCategoryOf(_category);
+    if (category == null) return (const <Drama>[], false);
+    final mjvTid = mjvTailCategoryFor(category.tid);
+    if (mjvTid != null && !_tailMjvFellBack) {
+      if (page > 1) return _fetchMjvStagePage(page, mjvTid);
+      final (rows, hasMore) = await _fetchMjvStagePage(page, mjvTid);
+      if (rows.isNotEmpty) return (rows, hasMore);
+      _tailMjvFellBack = true;
+    }
+    return _fetchMissavStagePage(page);
+  }
+
   /// 尾段链取一段的一页（不改页面状态）：回 (作品, 本段是
   /// 否还有下一页)。取数失败按本段取空回（调度方进下一
   /// 段），不抛错。各段都按已摆番号去重。
@@ -657,12 +669,12 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     try {
       switch (_tailKind) {
         case _TailKind.missavOnly:
-          return await _fetchMissavStagePage(page);
+          return await _fetchPrimaryStagePage(page);
         case _TailKind.missavIndex:
           final (rows, hasMore) = await _fetchMissavStagePage(page);
           return ([for (final d in rows) _asIndexEntry(d)], hasMore);
         case _TailKind.missavThenJavdbLatest:
-          if (stage == 0) return await _fetchMissavStagePage(page);
+          if (stage == 0) return await _fetchPrimaryStagePage(page);
           final client = _javdbClient ??=
               widget.javdbClient ?? JavdbApiClient();
           final movies = await client.latestMovies(page: page);
@@ -673,7 +685,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             true,
           );
         case _TailKind.missavThenJavdbUncensored:
-          if (stage == 0) return await _fetchMissavStagePage(page);
+          if (stage == 0) return await _fetchPrimaryStagePage(page);
           // JavDB 对应分类（Go 核 JavDB 站的 uncensored
           // 分类，走仓库目录同一条路）：上一批给无码建的
           // JavDB 对应段保留，挂在无码流出名下。
@@ -870,6 +882,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       _tailStage = 0;
       _tailPage = 1;
       _tailDone = false;
+      _tailMjvFellBack = false;
       _primaryDone = false;
       _shownCodes.clear();
       // 进库不重载（2026-11-30 列表缓存令改版）：落盘缓
@@ -1032,16 +1045,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   Future<List<Drama>> _fetchLocalPage(int page) async {
     try {
       final library = _localLibrary;
-      if (!await library.ensureLoaded()) {
-        // 本地库没读起来（2026-11-30 真机三报修复批）：不再
-        // 静默回空让在线段冒充本地列表——把库层记下的失败原
-        // 因亮在作品区上方，用户截图即可定点。
-        final note = library.loadFailureNote;
-        if (mounted && note != null && note.isNotEmpty) {
-          setState(() => _localFailureNote = note);
-        }
-        return const [];
-      }
+      if (!await library.ensureLoaded()) return const [];
       final category = missavCategoryOf(_category);
       var localCategory = '';
       var videoCategories = const <String>[];
@@ -1066,22 +1070,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         page: page,
         pageSize: _pageSize,
       );
-      if (rows.isNotEmpty && _localFailureNote != null && mounted) {
-        setState(() => _localFailureNote = null);
-      }
       return [
         for (final work in rows) whosLocalToDrama(work, source: nvkuSourceId),
       ];
-    } catch (e) {
+    } catch (_) {
       if (mounted && !_offline) setState(() => _offline = true);
-      // 取数抛错同样亮原因（2026-11-30 真机三报修复批），不
-      // 再吞成无声空列表；界面只给中文总括，异常原文不外露。
-      if (mounted) {
-        setState(
-          () => _localFailureNote =
-              '本地库读取失败（数据库可能损坏或正被占用），下面先显示在线内容，请稍后重试或重新导入数据库',
-        );
-      }
       return const [];
     }
   }
@@ -1349,37 +1342,42 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      // 2026-11-26 照 AvPlay 截图改浅色：白底（本模块三屏统一）。
-      backgroundColor: AvStyle.bg,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            _topBar(),
-            // 入口行提升到页面级常驻（2026-11-29 用户令删底部
-            // 导航后，这里是唯一的页签切换入口）：它原来埋在
-            // 首页列表内部，切到女优/收藏页就看不见，先对齐
-            // 再删底栏。
-            // 源切换条已撤（2026-11-29 合并令）：合并视图是
-            // 唯一门面，顶部不再有按来源切换的入口。
-            if (_query.isEmpty) _entranceRow(),
-            Expanded(
-              // 进库不重载（内层）：三个页签用 IndexedStack 常驻，切走
-              // 再回来状态还在——女优列表页不再每次重跑 _bootstrap，
-              // 首页的滚动位置也保住。女优 tab 第一次点到时才建
-              // （_actressTabVisited），不提前跑它的开库流程。
-              child: IndexedStack(
-                index: _tab,
-                children: [
-                  _homeTab(),
-                  _actressTabVisited
-                      ? _actressTab()
-                      : const SizedBox.shrink(),
-                  _favoriteTab(),
-                ],
+      // 2026-12-01 用户令：背景改用 App 同款魔蚁深紫蓝渐变
+      // （MoyiPageBackground，全 App 页面背景的正路取法），
+      // 不再用 AvPlay 浅色白底；Scaffold 本体透明、渐变铺在
+      // body 外层。
+      backgroundColor: Colors.transparent,
+      body: MoyiPageBackground(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _topBar(),
+              // 入口行提升到页面级常驻（2026-11-29 用户令删底部
+              // 导航后，这里是唯一的页签切换入口）：它原来埋在
+              // 首页列表内部，切到女优/收藏页就看不见，先对齐
+              // 再删底栏。
+              // 源切换条已撤（2026-11-29 合并令）：合并视图是
+              // 唯一门面，顶部不再有按来源切换的入口。
+              if (_query.isEmpty) _entranceRow(),
+              Expanded(
+                // 进库不重载（内层）：三个页签用 IndexedStack 常驻，切走
+                // 再回来状态还在——女优列表页不再每次重跑 _bootstrap，
+                // 首页的滚动位置也保住。女优 tab 第一次点到时才建
+                // （_actressTabVisited），不提前跑它的开库流程。
+                child: IndexedStack(
+                  index: _tab,
+                  children: [
+                    _homeTab(),
+                    _actressTabVisited
+                        ? _actressTab()
+                        : const SizedBox.shrink(),
+                    _favoriteTab(),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1394,22 +1392,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     });
   }
 
-  /// 顶栏（2026-11-26 照 AvPlay 截图改浅色：白底 + 浅灰底边，
-  /// 搜索框浅灰填充；搜索框嵌在顶栏里、不另套 AppBar 以免叠
-  /// 两条栏。2026-12-01 用户令：页首标题行整行删除，顶栏只剩
-  /// 搜索行一行）。
+  /// 顶栏：只剩搜索行（+ 女优 tab 时左侧的演员库信息与搜索
+  /// 行右侧的设置齿轮）。原第一行「库文件名标题 + 在线/本地
+  /// 徽标 + 刷新钮」已按 2026-12-01 用户令整行删除——连同它
+  /// 后面的 8dp 间隔一并去掉、不留空带，搜索行直接顶到页
+  /// 首，顶栏容器只保留与同页一致的常规内边距（12/8/12/9）。
+  /// 背景透明，透出身后的 App 同款渐变底（见 build 的
+  /// MoyiPageBackground），只留一条底边线分隔。
   Widget _topBar() {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
       decoration: const BoxDecoration(
-        color: AvStyle.bg,
         border: Border(bottom: BorderSide(color: AvStyle.border)),
       ),
       child: Column(
         children: [
-          // 页首标题行（库名标题＋「在线 + 本地」徽标＋刷新钮）
-          // 已于 2026-12-01 按用户令整行删除，搜索行直接居首、
-          // 不留空带。
           Row(
             children: [
               // 女优 tab 的左上角信息（2026-11-29 版式令）：
@@ -1552,10 +1549,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 快捷入口行（2026-11-26 照 AvPlay 首页入口排的摆法）：
-  /// 白色圆角方块（浅边）里图标在上、文字在下，一排五个：
-  /// 全部 / 女优 / 排行榜 / 本地数据库 / 收藏（本地数据库是
-  /// 2026-12-03 持久化批按用户令加在排行榜旁边的，落点是已
-  /// 挂载本地 .db 的列表页）。AvPlay 那排第四个是「磁力」，
+  /// 圆角方块（魔蚁卡片装饰）里图标在上、文字在下，一排四个：
+  /// 全部 / 女优 / 排行榜 / 收藏。AvPlay 那排第四个是「磁力」，
   /// 我们没有磁力功能，不编——换成排行榜（与女优页签内工具栏
   /// 奖杯钮打开的是同一个页）；「全部」回首页最新上架。
   /// 2026-11-29 再缩小一档（用户令「框框还要缩小」）：内边
@@ -1577,18 +1572,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           borderRadius: BorderRadius.circular(14),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 6),
-            decoration: BoxDecoration(
-              color: AvStyle.bg,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AvStyle.border),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x0D000000),
-                  blurRadius: 6,
-                  offset: Offset(0, 2),
-                ),
-              ],
-            ),
+            // 2026-12-01 背景同款化：入口卡改用 App 现成的魔蚁
+            // 卡片装饰（白 alpha 填充 + 紫描边），替原浅色白卡 +
+            // 浅边 + 黑影。
+            decoration: moyiCardDecoration(radius: 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1622,7 +1609,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               }
             },
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           item(
             keyName: 'nvku-entrance-actress',
             iconSlot: _rankAvatars.isEmpty
@@ -1631,21 +1618,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             label: '女优',
             onTap: () => _selectTab(1),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           item(
             keyName: 'nvku-entrance-ranking',
             iconSlot: iconOf(Icons.emoji_events_outlined),
             label: '排行榜',
             onTap: _openRanking,
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           item(
-            keyName: 'nvku-entrance-localdb',
+            keyName: 'nvku-entrance-local-db',
             iconSlot: iconOf(Icons.storage_rounded),
             label: '本地数据库',
             onTap: _openLocalDb,
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           item(
             keyName: 'nvku-entrance-fav',
             iconSlot: iconOf(Icons.star_border_rounded),
@@ -1726,15 +1713,15 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     );
   }
 
-  /// 本地数据库页（排行榜旁边的新入口，2026-12-03 持久化
-  /// 批）：已挂载的本地 .db 都在这里，打开过的按打开档案
-  /// 直接接上、不用重新加载；添加/取消挂载在页内跳数据库
-  /// 管理页同一套。
+  /// 本地数据库（2026-12-03 用户令）：排行版旁边那颗入口——打开
+  /// 本机库页，女优主库状态 + 所有挂载的 .db 都列在里面（点开
+  /// 按分类浏览、能播）。挂载与导入仍在数据库管理页里做，本页
+  /// 只读呈现 + 直达入口。
   void _openLocalDb() {
     Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => MountedLibraryHomePage(
+        builder: (_) => ActressLocalDbPage(
           repository: widget.repository,
           store: widget.store,
         ),
@@ -1796,14 +1783,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                 : '“$_query”的搜索结果',
             _query.isEmpty ? _worksSubtitle : '',
           ),
-          if (_localFailureNote != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-              child: Text(
-                '本地库没读出来：$_localFailureNote',
-                style: const TextStyle(color: AvStyle.orange, fontSize: 12),
-              ),
-            ),
           if (_loading)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 40),
@@ -1946,39 +1925,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     if (mounted) setState(() {});
   }
 
-  /// 普通收藏变化：星标态与收藏页签跟着刷新。
-  void _onFavoritesChanged() {
-    if (mounted) setState(() {});
-  }
-
-  /// 作品卡右上角的收藏星（2026-11-30 恢复普通收藏）：点星标
-  /// 收藏/取消，收藏页签只显用户自己收藏的作品。
-  Widget _favoriteStar(Drama drama) {
-    final favored = ActressFavorites.instance.isFavorite(drama.id);
-    return Material(
-      color: Colors.black.withValues(alpha: 0.35),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: () => unawaited(ActressFavorites.instance.toggle(drama)),
-        child: Padding(
-          padding: const EdgeInsets.all(5),
-          child: Icon(
-            favored ? Icons.star_rounded : Icons.star_border_rounded,
-            size: 17,
-            color: favored ? const Color(0xFFFFC93C) : Colors.white,
-          ),
-        ),
-      ),
-    );
-  }
-
   /// 作品卡（2026-11-26 照 AvPlay 列表项摆法）：竖版封面 +
   /// 标题一行 + 番号酒红（本地库兜底来的带绿字「有资源」、
   /// 分类带字幕的带橙字「字幕」）+ 日期灰字。列表卡照截图
   /// 不放中央播放键（详情页海报播放键不动）。点卡行为不变
-  /// （走 _play）。右上角星标是普通收藏（2026-11-30 游戏删除
-  /// 后恢复）：用户收藏什么，收藏页签（见 _favoriteTab）显什么。
+  /// （走 _play）。【整搬批切片 4】原卡片右上角的星标收藏
+  /// 随凡人游戏收藏口径撤下：收藏页签只显游戏爆到的演员
+  /// （见 _favoriteTab），星标那套本地收藏不再有展示面。
   Widget _workCard(Drama drama) {
     var code = drama.tags.isNotEmpty ? drama.tags.first : '';
     var cover = drama.cover;
@@ -2010,7 +1963,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       title: title,
       code: code,
       date: drama.onlineDate,
-      topRight: _favoriteStar(drama),
       hasResource: isWhosLocalDrama(drama),
       hasSubtitle:
           drama.category.contains('字幕') ||
@@ -2023,90 +1975,168 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   Widget _actressTab() {
-    // 2026-11-26 照 AvPlay 截图改浅色：女优列表页本体走
-    // colorScheme，把浅色主题只套在这一页签子树上，本模块
-    // 三屏观感统一（它自带的深色霓虹小部件不在内嵌路径上）。
-    return Theme(
-      data: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: AvStyle.accent,
-          brightness: Brightness.light,
-        ),
-        scaffoldBackgroundColor: AvStyle.bg,
-      ),
-      child: ActressListPage(
-        key: ValueKey('nvku-actress-list-$_dbEpoch'),
-        repository: widget.repository,
-        store: widget.store,
-        database: widget.database,
-        showTitle: false,
-        // 2026-11-21 用户令：女优页签里不许再冒第二个搜索框——搜索只用
-        // 顶栏那一条，本页监听同一个输入框（搜索框置顶、不随列表滚）。
-        externalSearch: _search,
-        // 左上角信息（演员库/人数 + 地球站点筛选）报给本页
-        // 顶栏搜索行左侧摆（2026-11-29 版式令）。
-        onLeadingChanged: _onActressLeadingChanged,
-        // 设置去重（2026-11-29）：名单页把自己的设置弹窗
-        // 打开函数报上来，本页齿轮弹层里并作一行，名单页
-        // 性别行不再另摆齿轮。
-        onSettingsOpener: (opener) => _actressSettingsOpener = opener,
-      ),
+    // 2026-12-01 背景同款化：原先给这一页签子树强套浅色
+    // ThemeData（照 AvPlay 浅色观感统一）已撤——女优列表页
+    // 直接吃 App 环境主题（深色），与本页渐变底同口径；它
+    // 自带的深色霓虹小部件不在内嵌路径上。
+    return ActressListPage(
+      key: ValueKey('nvku-actress-list-$_dbEpoch'),
+      repository: widget.repository,
+      store: widget.store,
+      database: widget.database,
+      showTitle: false,
+      // 2026-11-21 用户令：女优页签里不许再冒第二个搜索框——搜索只用
+      // 顶栏那一条，本页监听同一个输入框（搜索框置顶、不随列表滚）。
+      externalSearch: _search,
+      // 左上角信息（演员库/人数 + 地球站点筛选）报给本页
+      // 顶栏搜索行左侧摆（2026-11-29 版式令）。
+      onLeadingChanged: _onActressLeadingChanged,
+      // 设置去重（2026-11-29）：名单页把自己的设置弹窗
+      // 打开函数报上来，本页齿轮弹层里并作一行，名单页
+      // 性别行不再另摆齿轮。
+      onSettingsOpener: (opener) => _actressSettingsOpener = opener,
     );
   }
 
-  /// 收藏页签（2026-11-30 恢复普通收藏）：只显示用户自己在
-  /// 作品卡上星标收藏的作品，最新收藏在前；点卡走与列表卡
-  /// 同一条点播链（_play），点星标取消收藏。原「只显游戏爆到
-  /// 的演员」的游戏收藏口径随游戏整套删除作废。
+  /// 收藏页签（整搬批切片 4 graft 凡人游戏收藏口径）：只
+  /// 显示游戏里爆到自动入库的人（没爆到的不出现在这里；
+  /// 全库浏览在「女优」页签、不受影响）。最新爆的在前；
+  /// 点卡回首页按名字搜她的作品。数据听 ActressDropService
+  /// 刷新，不走本页作品流加载。原 nvku 星标收藏页签随凡人
+  /// 口径撤下（见 _workCard 注记）。
   Widget _favoriteTab() {
-    final favorites = ActressFavorites.instance.works;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-          child: Row(
-            children: [
-              const Text(
-                '我的收藏',
-                style: TextStyle(
-                  color: AvStyle.text,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                '共 ${favorites.length} 部',
-                style: const TextStyle(color: AvStyle.dim, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: favorites.isEmpty
-              ? const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text(
-                      '还没有收藏——在作品卡右上角点星标，喜欢的作品会收进这里',
-                      style: TextStyle(color: AvStyle.dim),
-                      textAlign: TextAlign.center,
+    final service = ActressDropService.instance;
+    return AnimatedBuilder(
+      animation: service,
+      builder: (context, _) {
+        final entries = service.collectedEntries;
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Row(
+                children: [
+                  const Text(
+                    '游戏爆到的演员',
+                    style: TextStyle(
+                      color: AvStyle.text,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                )
-              : GridView.builder(
-                  key: const ValueKey('nvku-favorites-grid'),
-                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
-                  itemCount: favorites.length,
-                  gridDelegate: avWorkGridDelegate,
-                  itemBuilder: (context, index) =>
-                      _workCard(favorites[index]),
-                ),
-        ),
-      ],
+                  const Spacer(),
+                  Text(
+                    service.progressLabel,
+                    style: const TextStyle(color: AvStyle.dim, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: entries.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            service.poolLoaded
+                                ? '还没爆到演员——去游戏里打怪、推图、爬塔，爆到自动入库'
+                                : '女优库未导入，导入后打怪就能爆演员',
+                            style: const TextStyle(color: AvStyle.dim),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton(
+                            onPressed: () => unawaited(service.reloadPool()),
+                            child: const Text('刷新'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : GridView.builder(
+                      key: const ValueKey('nvku-collection-grid'),
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
+                      itemCount: entries.length,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 10,
+                            childAspectRatio: 0.78,
+                          ),
+                      itemBuilder: (context, index) {
+                        final entry = entries[index];
+                        return InkWell(
+                          key: ValueKey('nvku-collection-${entry.name}'),
+                          onTap: () => _openCollectedWorks(entry.name),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 10,
+                              horizontal: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AvStyle.softBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AvStyle.border),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 52,
+                                  height: 52,
+                                  child: ClipOval(
+                                    child: ActressAvatar(
+                                      name: entry.name,
+                                      avatarUrl:
+                                          ActressDropService.collectedImageUrl(
+                                            entry,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  entry.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: AvStyle.text,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  entry.workCount >= 0
+                                      ? '作品 ${entry.workCount} 部'
+                                      : '已入库',
+                                  style: const TextStyle(
+                                    color: AvStyle.dim,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
     );
   }
 
+  /// 收藏页签点人：回首页按名字搜她的作品（本页搜索同一条
+  /// 链，作品流按名命中）。
+  void _openCollectedWorks(String name) {
+    _search.text = name;
+    setState(() => _tab = 0);
+    _submitSearch(name);
+  }
 }
 
 class _ActressAvatarCarousel extends StatefulWidget {

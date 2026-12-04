@@ -5,6 +5,7 @@ import '../../services/reader_preferences.dart';
 import '../../services/reader_tap_zones.dart';
 import 'reader_material_localizations.dart';
 import 'reader_theme.dart';
+import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 /// 点击区域设置编辑器：全屏半透明弹窗里的 3x3 九宫格，布局参考 Legado 的
 /// “点击区域设置”（每格显示当前动作，点格换动作），实现为 fqapp 自己的代码。
@@ -83,10 +84,11 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
   Widget build(BuildContext context) {
     final preset = widget.preset;
     final hasMenu = _zones.contains(ReaderTapZoneAction.menu);
-    return Dialog(
-      backgroundColor: preset.sheetColor,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 48),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    return XpDialogShell(
+      title: '点击区域设置',
+      maxWidth: 420,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+      contentColor: preset.sheetColor,
       child: Theme(
         data: preset.theme(Theme.of(context)),
         child: Padding(

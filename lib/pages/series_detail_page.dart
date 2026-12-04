@@ -23,6 +23,7 @@ import '../models/related_series.dart';
 import '../widgets/player/related_series_sheet.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
+import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/film_detail_fill.dart';
 import '../services/library_store.dart';
@@ -45,9 +46,12 @@ import '../widgets/series_detail/series_detail_theme.dart';
 import '../widgets/series_detail/series_detail_top_bar.dart';
 import '../widgets/series_detail/film_inline_player.dart';
 import '../widgets/series_detail/film_stills_gallery.dart';
+import '../watch_party/watch_party_launch_sheet.dart';
+import '../watch_party/watch_party_protocol.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'kernel_player_page.dart' show KernelPlayerPage;
+import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 /// 影视区（外站）详情数据：从 `DramaSiteDetail` 直译过来，不经过短剧的
 /// `SeriesDetail`（短剧详情接口没有站原字段）。
@@ -108,7 +112,18 @@ class SeriesDetailPage extends StatefulWidget {
     this.shelfKind = 'video',
     this.javdbClient,
     this.playerFactory,
+    this.inlineVideoPlayback = true,
   });
+
+  /// 影视区顶部内联播放器开关（默认开）。
+  ///
+  /// 小说 / 漫画 / 听书站（阅读区）必须关掉：那类站的「集」是章节，
+  /// 取流回来的是 `novel://` / `pics://` / 音频直链，塞给视频播放器
+  /// 只会报「获取播放地址失败」——之前小说站详情页顶部一直挂着一块
+  /// 16:9 黑框、点章节全是播放失败，根因就是这里没分流。关掉之后，
+  /// 选集与进页自动播都改走整页分流（小说进阅读器、漫画进看图、
+  /// 听书进听书页，见 `openDramaSitePlayback`）。
+  final bool inlineVideoPlayback;
 
   final String seriesId;
   final String kind;
@@ -925,6 +940,13 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 错误态/空态，不关页不跳走。
   void _maybeEntryAutoPlay() {
     if (_entryAutoPlayDone || !_isFilmSite) return;
+    // 阅读区（小说 / 漫画 / 听书）不自动起播：进详情先看简介与目录，
+    // 点章节才进阅读器 / 看图 / 听书（与影视区「进页自动播」同一门，
+    // 但阅读区不该一点开就被顶进正文）。
+    if (!widget.inlineVideoPlayback) {
+      _entryAutoPlayDone = true;
+      return;
+    }
     if (!_historyDone) return;
     _entryAutoPlayDone = true;
     final hasPlayable = _episodes.any((episode) => !episode.disabled);
@@ -949,6 +971,12 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 该集（照火蚁TV详情页点选集直接播）。短剧仍走 [_play]。
   void _playInline(int index) {
     if (_episodes.isEmpty) return;
+    // 阅读区（小说 / 漫画 / 听书）不挂视频播放器：选集直接走整页分流
+    // （onPlaySelection → openDramaSitePlayback → 阅读器 / 看图 / 听书）。
+    if (!widget.inlineVideoPlayback) {
+      _play(index);
+      return;
+    }
     final target = index.clamp(0, _episodes.length - 1);
     if (_episodes[target].disabled) {
       ScaffoldMessenger.of(
@@ -1018,6 +1046,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           startIndex: target,
           shortSeries: true,
           // 全集播放页是短剧，记 drama（看完一集 +300、时长记短剧）。
+          cultivationCategory: CultivationCategory.drama,
           initialSeriesDetail: _detail,
           historyStore: widget.historyStore,
           // 内嵌全屏交接：进页即全屏、退出全屏直接退页；普通选集
@@ -1126,7 +1155,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                   // 影视区：内联播放器固定在顶部，不进滚动区（2026-11-24
                   // 用户令：详情页上下滑时播放器跟着走，要固定住）。只有
                   // 下面的详情内容（魔蚁详情 / 剧照 / 推荐）可以上下滑。
-                  if (_isFilmSite) _pinnedFilmPlayer(),
+                  if (_isFilmSite && widget.inlineVideoPlayback)
+                    _pinnedFilmPlayer(),
                   Expanded(
                     child: CustomScrollView(
                       key: const ValueKey('series-detail-content'),
@@ -1306,9 +1336,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       if (reservedError == null || !mounted) return;
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(error)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
   }
 
   /// 预约登记（组件 onReserveChanged 同步过来）：只活在本
@@ -1525,6 +1553,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                   ),
                   const SizedBox(height: 12),
                   _followButton(),
+                  const SizedBox(height: 8),
+                  _watchPartyButton(),
                   // 信息卡（番号补全）：站源卡片之后、选集之前；
                   // 整卡无任何行时不画。
                   ..._filmInfoCardBlock(),
@@ -1764,7 +1794,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             const Text(
               '这个番号在女优库里挂有磁力，点按任意一条复制链接；'
               '要走 115 网盘播放，去演员库打开这部作品。',
-              style: TextStyle(fontSize: 12, height: 1.5, color: Colors.white54),
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.5,
+                color: Colors.white54,
+              ),
             ),
             for (var i = 0; i < magnets.length; i++)
               InkWell(
@@ -1772,9 +1806,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 onTap: () async {
                   await Clipboard.setData(ClipboardData(text: magnets[i]));
                   if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('磁力链接已复制')),
-                  );
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('磁力链接已复制')));
                 },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
@@ -2031,6 +2065,62 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     );
   }
 
+  /// 「一起看」：用本片剧集清单开房 / 进房。房主这边本地起播并广播
+  /// 地址与进度，客人跟着走；剧集没取流时房间页按需向站点取。
+  Widget _watchPartyButton() {
+    return SizedBox(
+      height: 42,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('film-detail-watch-party'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            unawaited(
+              WatchPartyLaunchSheet.openRoom(
+                context,
+                seriesTitle: _titleText,
+                tab: '短剧',
+                startIndex: _currentIndex,
+                contentLoader: widget.contentLoader,
+                tracks: <WatchPartyTrack>[
+                  for (final Chapter chapter in _episodes)
+                    WatchPartyTrack(
+                      title: chapter.title,
+                      itemId: chapter.itemId,
+                    ),
+                ],
+              ),
+            );
+          },
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: moyiPurple.withValues(alpha: 0.55)),
+              color: Colors.white.withValues(alpha: 0.04),
+            ),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: const <Widget>[
+                Icon(Icons.theater_comedy_rounded, size: 17, color: moyiPurple),
+                SizedBox(width: 6),
+                Text(
+                  '一起看',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// 影视区本片剧照：取详情页自带剧照（`FilmSiteDetail.stills`），横排
   /// 滑动，点一张全屏看。站没给剧照就不画本区，不拿封面冒充。
   Widget _filmStillsSection() {
@@ -2218,9 +2308,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   void _openStill(String url) {
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(16),
+      builder: (dialogContext) => XpDialogShell(
+        title: '查看图片',
+        maxWidth: 620,
+        maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+        contentColor: Colors.black,
         child: Stack(
           children: [
             InteractiveViewer(

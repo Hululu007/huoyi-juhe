@@ -19,6 +19,9 @@ Stream<List<int>> chunked(List<int> bytes, int size) async* {
   }
 }
 
+
+List<int> ascii(String text) => [for (final unit in text.codeUnits) unit];
+
 void main() {
   // Lines heavy in 3-byte Chinese characters plus a 4-byte emoji
   // and an escaped quote, shaped like .dump INSERT rows.
@@ -83,5 +86,53 @@ void main() {
       importFailureZh(StateError('站点库结构不完整：缺表')),
       contains('站点库结构不完整'),
     );
+  });
+
+  // 2026-11-30：用户库是 GBK（中文 Windows 导出的 .dump），旧
+  // 实现按 UTF-8 硬解，第一条中文就整单判死。ASCII 区间两种编
+  // 码一致，所以 SQL 关键字、番号、地址都不受影响，只有中文按
+  // GBK 解。
+  test('GBK 文件：中文按 GBK 解，整份切 GBK 模式', () async {
+    final gbk = <int>[
+      ...ascii('INSERT INTO actresses VALUES(\''),
+      0xD6, 0xD0, 0xCE, 0xC4, // 中文
+      ...ascii('\');'),
+      0x0A,
+      ...ascii('INSERT INTO videos VALUES(\'IPX-177\',\''),
+      0xD0, 0xA1, 0xCB, 0xB5, // 小说
+      ...ascii('\');'),
+      0x0A,
+    ];
+    final out = await sqlTextLines(chunked(gbk, 3)).toList();
+    expect(out, [
+      "INSERT INTO actresses VALUES('中文');",
+      "INSERT INTO videos VALUES('IPX-177','小说');",
+    ]);
+  });
+
+  test('UTF-8 BOM 被剥掉，首条语句不被污染', () async {
+    final bytes = <int>[0xEF, 0xBB, 0xBF, ...utf8.encode('CREATE TABLE t(a);\n')];
+    final out = await sqlTextLines(chunked(bytes, 4)).toList();
+    expect(out.first, 'CREATE TABLE t(a);');
+  });
+
+  test('UTF-16 文件：给一句能照做的中文，不硬解成乱码', () async {
+    final bytes = <int>[0xFF, 0xFE, 0x43, 0x00, 0x52, 0x00];
+    await expectLater(
+      sqlTextLines(chunked(bytes, 4)).toList(),
+      throwsA(
+        isA<SqlUnsupportedEncoding>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('UTF-16'), contains('UTF-8')),
+        ),
+      ),
+    );
+  });
+
+  test('GBK 与 UTF-8 互不误伤：UTF-8 中文文件仍走 UTF-8', () async {
+    final bytes = utf8.encode("INSERT INTO t VALUES('七沢みあ');\n");
+    final out = await sqlTextLines(chunked(bytes, 5)).toList();
+    expect(out.first, "INSERT INTO t VALUES('七沢みあ');");
   });
 }

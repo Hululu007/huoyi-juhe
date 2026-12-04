@@ -10,10 +10,10 @@ list(APPEND FLUTTER_PLUGIN_LIST
   flutter_tts
   fvp
   media_kit_libs_windows_video
-  screen_retriever_windows
-  url_launcher_windows
-  share_plus
   media_kit_video
+  screen_retriever_windows
+  share_plus
+  url_launcher_windows
   webview_windows
   window_manager
 )

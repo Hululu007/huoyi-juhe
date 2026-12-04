@@ -10,9 +10,6 @@
 /// - 站点区两组勾选：番号链组（本地/JavDB/DMM/JavBus/
 ///   JavLibrary/FC2 与无码各站＋MDCx 全名单）与影视库组
 ///   （TMDB/豆瓣/Bangumi）；每条链可展开调序（上移/下移）；
-/// - 刮削记录维护：「清理刮错记录并重刮」手动入口
-///   （2026-12-01 刮削重做批；升级时队列启动也会自动
-///   清一轮，手动入口是全量强制重审）；
 /// - 恢复默认一键回出厂档。
 /// 改动即落盘（PanScrapeSettingsStore），返回时把新设置
 /// 带回多媒体页即时生效。
@@ -22,7 +19,6 @@ import 'package:flutter/material.dart';
 
 import 'pan_scrape_adapter.dart';
 import 'pan_scrape_archive.dart';
-import 'pan_scrape_auto_queue.dart';
 import 'pan_scrape_settings.dart';
 
 class PanScrapeSettingsPage extends StatefulWidget {
@@ -68,57 +64,6 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
       _settings = PanScrapeDefaults.settings;
       _cookieController.text = '';
     });
-  }
-
-  /// 手动清理刮错记录并重刮（2026-12-01 刮削重做批的
-  /// 设置入口）：确认后走队列的强制清扫——作废的清指
-  /// 纹并立即起一轮发现按新规重刮，结果用 SnackBar 报
-  /// 数。队列还没启动（没进过网盘页）时如实提示，不假
-  /// 装办了。
-  Future<void> _purgeMisjudged() async {
-    final queue = PanScrapeAutoBootstrap.queueOrNull;
-    if (queue == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('后台刮削还没启动：先进一次网盘页，升级时会自动清理')),
-      );
-      return;
-    }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('清理刮错记录并重刮'),
-        content: const Text(
-          '没证据乱标类型的、把分类文件夹当作品的刮削记录会被作废并重新刮；'
-          '刮好的番号、国产、自拍记录不动。只清刮削记录，不动网盘里的任何文件。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('清理并重刮'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    final report = await queue.purgeMisjudgedAndRescrape();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '已审 ${report.scanned} 条：作废 ${report.invalidated} 条'
-          '（无证据乱标 ${report.invalidatedNoEvidence}、'
-          '分类夹伪作品 ${report.containerDeleted}、'
-          '无名可审 ${report.invalidatedUnauditable}），'
-          '清瞎猜年份 ${report.yearCleared} 条，'
-          '保留 ${report.kept + report.negativesKept} 条；'
-          '作废的已排队按新规重刮',
-        ),
-      ),
-    );
   }
 
   @override
@@ -230,19 +175,6 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
             _sectionTitle('站点链顺序（展开调序）'),
             for (final entry in _settings.chains.entries)
               _chainTile(entry.key, entry.value),
-            _sectionTitle('刮削记录维护'),
-            ListTile(
-              key: const ValueKey('pan-setting-purge'),
-              title: const Text('清理刮错记录并重刮'),
-              subtitle: const Text(
-                '按新规矩重审全部刮削记录：没证据乱标电视剧/电影的、'
-                '把分类文件夹当成作品的，记录作废并重新刮；刮好的'
-                '番号/国产/自拍记录不动。只清刮削记录，绝不动网盘'
-                '里的文件',
-              ),
-              trailing: const Icon(Icons.cleaning_services_outlined),
-              onTap: _purgeMisjudged,
-            ),
             Padding(
               padding: const EdgeInsets.all(16),
               child: OutlinedButton(

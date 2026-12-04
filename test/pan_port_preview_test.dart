@@ -179,7 +179,8 @@ void main() {
       ),
     ];
     final entries = videoZoneSiteEntries(
-        withCloudDriveSites(custom),
+      withCloudDriveSites(custom),
+      999999,
       isBuiltinEnabled: (_) => true,
     );
     expect(entries.any((e) => e.id == 'cloud:pan115'), isTrue);

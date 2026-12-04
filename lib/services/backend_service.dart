@@ -298,11 +298,8 @@ class BackendService {
         }
       }
 
-      final importedStartup =
-          rustTransport is RustBackendTransport &&
-          CoreLibraryManager.instance.startupUsesImportedCore;
       final ok = await _waitHealthy(
-        _healthCheckBudget(clock, importedStartup: importedStartup),
+        _startupRemaining(clock),
         generation,
         clock,
       );
@@ -317,43 +314,25 @@ class BackendService {
         );
       }
       _running = true;
+      // 这一程用的若是导入核心，健康检查过了才算它真的能跑；
+      // 没过就走不到这里，下次启动会自动退回内置核心。
       final coreLibrary = CoreLibraryManager.instance;
-      if (_transport is RustBackendTransport &&
-          coreLibrary.startupUsesImportedCore) {
+      if (coreLibrary.startupUsesImportedCore) {
         await coreLibrary.markStartupHealthy();
+        _log('imported core passed health check');
       }
       _log('backend healthy');
-    } catch (e, stack) {
+    } catch (e) {
       final ownsGeneration = _generation == generation;
       if (ownsGeneration) {
+        ++_generation;
         _running = false;
         _log('start error: $e');
       }
       if (_coreStarted && _coreGeneration == generation) {
         await _stopRunningBackend();
       }
-      Object failure = e;
-      StackTrace failureStack = stack;
-      final transport = _transport;
-      if (ownsGeneration &&
-          clock.elapsed < startupTimeout &&
-          transport is RustBackendTransport) {
-        try {
-          if (await transport.fallbackToBundledCore() &&
-              _generation == generation &&
-              clock.elapsed < startupTimeout) {
-            _log('imported core failed startup; retrying bundled core');
-            await _startInternal(generation, clock, null);
-            return;
-          }
-        } catch (fallbackError, fallbackStack) {
-          failure = fallbackError;
-          failureStack = fallbackStack;
-          _log('bundled core fallback failed: $fallbackError');
-        }
-      }
-      if (ownsGeneration && _generation == generation) ++_generation;
-      Error.throwWithStackTrace(failure, failureStack);
+      rethrow;
     }
   }
 
@@ -543,17 +522,6 @@ class BackendService {
   Duration _startupRemaining(Stopwatch clock) {
     final remaining = startupTimeout - clock.elapsed;
     return remaining > Duration.zero ? remaining : Duration.zero;
-  }
-
-  Duration _healthCheckBudget(
-    Stopwatch clock, {
-    required bool importedStartup,
-  }) {
-    final remaining = _startupRemaining(clock);
-    if (!importedStartup || remaining <= Duration.zero) return remaining;
-    final half = Duration(microseconds: remaining.inMicroseconds ~/ 2);
-    const retryReserve = Duration(seconds: 5);
-    return half < retryReserve ? half : retryReserve;
   }
 
   /// Polls `/health` until the backend responds or [timeout] elapses.

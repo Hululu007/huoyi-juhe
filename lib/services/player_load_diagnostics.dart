@@ -28,6 +28,7 @@ const _allowedErrorCategories = <String>{
   'network',
   'timeout',
   'unavailable',
+  'missing',
   'service',
   'decoding',
   'stalledFirstFrame',

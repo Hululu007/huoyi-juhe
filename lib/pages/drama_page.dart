@@ -15,10 +15,10 @@ import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
+import '../services/cultivation.dart';
 import '../services/drama_channel_preferences.dart';
 import '../services/drama_feed_adult_mix.dart';
 import '../services/drama_mute_preferences.dart';
-import '../services/player_panel_preferences.dart';
 import '../services/drama_site_play.dart';
 import '../services/episode_source_cache.dart';
 import '../services/inline_video_playback.dart';
@@ -28,6 +28,7 @@ import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/player_history.dart';
 import '../services/player_style_config.dart';
+import '../services/screen_awake.dart';
 import '../services/shelf_store.dart';
 import '../services/short_series_font_scale.dart';
 import '../services/swipe_guide_store.dart';
@@ -58,6 +59,7 @@ import 'kernel_player_page.dart';
 import 'search_page.dart';
 import 'series_detail_page.dart';
 import 'series_pager_physics.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// One entry of the 短剧 tab's channel strip.
 ///
@@ -312,6 +314,7 @@ class DramaPage extends ConsumerStatefulWidget {
     this.seriesCommentLoader,
     this.adultMixLoader,
     this.bottomInset,
+    this.active = true,
   });
 
   /// Test seams. The official feed plays the on-screen card inline and still
@@ -346,10 +349,19 @@ class DramaPage extends ConsumerStatefulWidget {
 
   /// 推荐 feed 混入取数加载器（测试缝）。缺省走 [fetchAdultMix]
   /// （随机活站验活重挑）；测试传假条目，断言混入卡内联起播不断言真站。
-  final Future<List<AdultMixEntry>> Function()? adultMixLoader;
+  final Future<List<AdultMixEntry>> Function({required int xp})?
+  adultMixLoader;
 
   /// 底部避让间距（主界面悬浮液态玻璃底栏），null 时按 context 动态计算。
   final double? bottomInset;
+
+  /// 这一页当前是不是壳层选中的那个底栏分区。
+  ///
+  /// 壳层用保活的 [LazyIndexedStack]，切走再切回来不会重建 State，`initState`
+  /// 只跑一次。短剧区要「每次进去都重新随机一批」（用户 2026-12-18 令），
+  /// 只能靠这个由假变真的那一刻触发——见 [_DramaPageState._shuffleOnEnter]。
+  /// 孤立使用（测试、桌面单独挂载）时缺省为 true，永远算可见。
+  final bool active;
 
   @override
   ConsumerState<DramaPage> createState() => _DramaPageState();
@@ -449,15 +461,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 只作用于在屏卡：渐变遮罩、信息层、进度条与静音药丸整批隐藏。
   bool _feedClearScreen = false;
 
-  /// feed 画面撑满：与全页播放器共用同一份落盘开关
-  /// （[PlayerPanelPreferences]，SP `is_fill_screen`）。缺省 false＝
-  /// 完整显示（2026-11-30 18:52 定版：整幅入框、黑边，铺满只作手动
-  /// 档）；用户在任一播放面切过铺满，进页读到存值即跟随；feed 面板
-  /// 里也能切、切了走 [_setFeedFillScreen] 落盘。此前 feed 恒铺满裁
-  /// 切、无视这份开关，竖屏剧被裁残（用户 2026-12-01 录屏实报），
-  /// 本批接齐。
-  bool _feedFillScreen = false;
-
   /// 面板「字体大小」行级联打开的字号弹层（官方 `jm3.t0.m`：先关面板
   /// 再开弹层，`_modalOpen` 计账在弹层方法内部）。
   bool _pendingFeedFontScale = false;
@@ -519,6 +522,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
   Timer? _guideFadeOut;
 
   late final InlineVideoPlayback _inline;
+
+  /// 本页在「屏幕常亮」账本上的持有者名（见 [ScreenAwake]）。
+  final String _screenAwakeOwner = ScreenAwake.owner('drama-feed');
 
   /// 弹幕取数调度器（与播放页同款单飞 + seek 优先语义）。取数实现把
   /// seriesId 按 vid 回查，切剧的旧请求由调度器代际作废。
@@ -582,10 +588,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
     unawaited(_loadFeedDanmakuPreference());
     unawaited(_loadFeedDanmakuSettings());
     unawaited(ShortSeriesFontScale.load());
-    // 画面撑满与全页播放器同键落盘：进页读一次存值（缺省完整显示）。
-    unawaited(_loadFeedFillScreen());
     _inline.activeVid.addListener(_onFeedVidChanged);
     _inline.seeked.addListener(_onFeedSeeked);
+    // 竖滑看短剧时屏幕不许按系统超时息屏（用户反馈：看着看着到点就锁屏）。
+    _inline.playing.addListener(_syncScreenAwake);
     // 进度心跳每秒喂一次调度器（与播放页一致：不逐帧，预取/补数都靠它）。
     _feedDanmakuTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_feedDanmakuEnabled || !_inline.playing.value) return;
@@ -622,6 +628,28 @@ class _DramaPageState extends ConsumerState<DramaPage>
   }
 
   @override
+  void didUpdateWidget(covariant DramaPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 从别的底栏分区切回短剧区：重新随机一批，从第一张随机卡起播。
+    if (!oldWidget.active && widget.active) _shuffleOnEnter();
+  }
+
+  /// 重新挑一批随机卡（用户 2026-12-18 令：进去就要随机播放，不接上次顺序）。
+  ///
+  /// 走 `manualRefresh`：整页替换、重置游标、新起一轮洗牌随机源，落地缓存也
+  /// 不参与——短剧 provider 本身关了 `resumeFeedCache`，两条一起保证首卡每次
+  /// 都不一样。换一批的同时把页码收回第一张、停掉旧播放器，免得旧卡的声音
+  /// 盖在新卡上。
+  void _shuffleOnEnter() {
+    if (!_current.isFeed) return;
+    setState(() => _screenIndex = 0);
+    if (_pages.hasClients) _pages.jumpToPage(0);
+    unawaited(_inline.releaseAll());
+    unawaited(_loadAdultMix(force: true));
+    unawaited(ref.read(dramaProvider.notifier).load(manualRefresh: true));
+  }
+
+  @override
   void dispose() {
     if (isWindowsDesktop) {
       DesktopPlatform.fullscreen.removeListener(_desktopFullscreenChanged);
@@ -629,6 +657,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     WidgetsBinding.instance.removeObserver(this);
     _inline.activeVid.removeListener(_onFeedVidChanged);
     _inline.seeked.removeListener(_onFeedSeeked);
+    _inline.playing.removeListener(_syncScreenAwake);
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     _feedDanmakuTimer?.cancel();
     _feedDanmakuFlight?.cancel();
     _feedDanmakuLoader.dispose();
@@ -908,7 +938,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     await _inline.activateDirect(item, entry.playUrl, keyHex: entry.keyHex);
   }
 
-  /// 推荐 feed 的混入取数：只在推荐频道取（2026-11-30 起无门禁）。
+  /// 推荐 feed 的混入取数：只在推荐频道取，修为快照只读、门禁逻辑不动。
   ///
   /// `force` 为 false 时只取首轮（已取过/正在取都是 no-op）；下拉刷新
   /// 传 `force: true` 重挑一轮（随机换站换片），在飞的旧一轮回来时按
@@ -919,8 +949,12 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_adultMixLoaded && !force) return;
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
-    final entries = await (widget.adultMixLoader?.call() ??
-        fetchAdultMix());
+    final entries = await (widget.adultMixLoader?.call(
+          xp: CultivationService.instance.snapshot.totalXp,
+        ) ??
+        fetchAdultMix(
+          xp: CultivationService.instance.snapshot.totalXp,
+        ));
     if (!mounted || generation != _adultMixGeneration) return;
     setState(() {
       _adultMixLoading = false;
@@ -930,8 +964,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     });
   }
 
-  /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路），
-  /// 不走番茄详情/播放器。
+  /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路，含成人站
+  /// 20 元宝扣费与余额不足拦截），不走番茄详情/播放器。
   Future<void> _openAdultMixItem(MediaItem item) async {
     final entry = _adultMixById[item.id];
     if (entry == null) return;
@@ -1149,11 +1183,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
               clearScreen: _feedClearScreen,
               onToggleClearScreen: () =>
                   setState(() => _feedClearScreen = !_feedClearScreen),
-              // 画面撑满行：与全页播放器同一份落盘开关（浅色面板此前
-              // 没接这行，本批补上，图标资产 more_fill 现成）。
-              fillScreen: _feedFillScreen,
-              onToggleFillScreen: () =>
-                  _setFeedFillScreen(!_feedFillScreen),
               danmakuEnabled: _feedDanmakuEnabled,
               onToggleDanmaku: () => unawaited(_toggleFeedDanmaku()),
               // 官方 `jm3.e`：弹幕设置入口在弹幕开关之后（与全页同门）。
@@ -1180,10 +1209,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
             onOpenQuality: _inline.variants.length > 1
                 ? () => _pendingFeedQuality = true
                 : null,
-            // 画面撑满行：当前值 + 回调都给全页播放器同一份落盘
-            // 开关（此前 feed 恒铺满且把这行藏掉，本批接齐）。
-            fillScreen: _feedFillScreen,
-            onFillScreenChanged: _setFeedFillScreen,
+            // feed 没有画面撑满，行随回调缺省隐藏。
+            fillScreen: false,
             defaultMute: _inline.muted.value,
             onDefaultMuteChanged: (_) => unawaited(_inline.toggleMute()),
             danmakuEnabled: _feedDanmakuEnabled,
@@ -1396,8 +1423,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
             episodes: episodes,
             initialIndex: index,
             resolveSource: _inline.resolveListenSource,
-            // 跳过片头/片尾按作品账：与信息流同一作品身份。
-            skipBookId: series.id,
           ),
         ),
       );
@@ -1460,27 +1485,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
     setState(() => _feedDanmakuSettings = settings);
   }
 
-  /// 画面撑满读全局落盘（与全页播放器 _loadPanelPreferences 同源）：
-  /// 存过按存值、没存过恒 false（完整显示）。读不到不挡起播，保持
-  /// 当前内存值。
-  Future<void> _loadFeedFillScreen() async {
-    try {
-      final enabled = await PlayerPanelPreferences.loadFillScreen();
-      if (!mounted || enabled == _feedFillScreen) return;
-      setState(() => _feedFillScreen = enabled);
-    } catch (_) {
-      // 偏好读不到：保持默认完整显示。
-    }
-  }
-
-  /// feed 面板切画面撑满：即时换几何 + 落盘（与 MDK 页同款两支：
-  /// 这里只有 SP 一支，档位模式那支在全页播放器侧对账）。
-  void _setFeedFillScreen(bool enabled) {
-    if (enabled == _feedFillScreen) return;
-    setState(() => _feedFillScreen = enabled);
-    unawaited(PlayerPanelPreferences.saveFillScreen(enabled));
-  }
-
   /// 切集/重开开关：时间轴整池重灌，调度器按当前播放位置发首批（官方
   /// ON_VIDEO_PLAY 语义；听书回传的显式起点在激活早期就挂上了 [InlineVideoPlayback.position]）。
   void _restartFeedDanmaku() {
@@ -1500,6 +1504,13 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final startMs = _inline.position.value.inMilliseconds;
     _feedDanmakuLoader.reset(vid: vid, startMs: startMs < 0 ? 0 : startMs);
     if (mounted) setState(() {});
+  }
+
+  /// 正在播就顶住屏幕，暂停/停下就放开（系统自动锁屏照常生效）。
+  void _syncScreenAwake() {
+    unawaited(
+      ScreenAwake.set(_screenAwakeOwner, _inline.playing.value),
+    );
   }
 
   void _onFeedVidChanged() {
@@ -2065,11 +2076,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             opening: _openingId == item.id,
             playback: inlineActive ? _inline : null,
             video: inlineActive
-                ? _InlineVideoLayer(
-                    item: item,
-                    playback: _inline,
-                    fillScreen: _feedFillScreen,
-                  )
+                ? _InlineVideoLayer(item: item, playback: _inline)
                 : null,
             // 弹幕与视频同裁剪（12dp 圆角内），清屏态整层不出现（与播放
             // 页 chrome 的 `!_clearScreen` 同门）。混入卡没有番茄弹幕。
@@ -2219,11 +2226,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      _InlineVideoLayer(
-                        item: item,
-                        playback: _inline,
-                        fillScreen: _feedFillScreen,
-                      ),
+                      _InlineVideoLayer(item: item, playback: _inline),
                       _FeedDanmakuOverlay(
                         item: item,
                         playback: _inline,
@@ -2359,6 +2362,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             openFullScreen: openFullScreen,
             aiGenerated: item.aiGenerated,
             // 短剧 feed 进播放器记 drama（看完一集 +300、时长记短剧）。
+            cultivationCategory: CultivationCategory.drama,
           ),
         ),
       );
@@ -4107,16 +4111,7 @@ class _InlineVideoLayer extends StatelessWidget {
   final MediaItem item;
   final InlineVideoPlayback playback;
 
-  /// 画面撑满（全局落盘开关的当前值，宿主进页时读、面板里可切）：
-  /// false＝完整显示（整幅入框、黑边），true＝铺满裁切。与全页播放
-  /// 器同一口径（[PlayerVideoLayout.fitFor]），不再分形态写死。
-  final bool fillScreen;
-
-  const _InlineVideoLayer({
-    required this.item,
-    required this.playback,
-    required this.fillScreen,
-  });
+  const _InlineVideoLayer({required this.item, required this.playback});
 
   /// The cover laid over this card while nothing is playing (or before the
   /// first frame arrives).
@@ -4174,22 +4169,13 @@ class _InlineVideoLayer extends StatelessWidget {
               videoSize: playback.videoSize.value,
               panelFraction: 0,
               fullScreen: true,
-              // 画面填充与全页播放器同口径（2026-11-30 18:52 用户
-              // 定版、2026-12-01 本批接齐 feed）：默认完整显示、整幅
-              // 入框留黑边；铺满只看全局落盘开关（用户在任一播放面
-              // 手动切了才生效、切了落盘），开关开时与主舞台一样跳过
-              // 横版降级恒铺满。此前手机卡写死恒铺满＋forceFill、
-              // 无视开关，竖屏短剧被放大裁切（人脸切半、上下丢
-              // 边，用户录屏实报），就此废止。桌面 wide 形态维持
-              // contain（窗口宽于画面时铺满无实义、且桌面卡几何是
-              // 另一套已定版形态）。
-              fit: wide
-                  ? VideoFit.contain
-                  : PlayerVideoLayout.fitFor(
-                      fillScreen: fillScreen,
-                      fullScreen: true,
-                    ),
-              forceFill: !wide && fillScreen,
+              // Official display mode for a feed card: fill the frame unless
+              // the source is wide enough to be pinned to its width. The
+              // overflow is clipped by the ClipRRect above this layer.
+              // 手机卡恒铺满：横屏片源也不降级成按宽适配（否则在高卡片里
+              // 只剩中间一条、上下大黑边）；桌面 wide 形态仍走 contain。
+              fit: wide ? VideoFit.contain : VideoFit.fillFrame,
+              forceFill: !wide,
             );
             return Stack(
               fit: StackFit.expand,
@@ -5201,7 +5187,7 @@ class _LocalListState extends State<_LocalList> {
     if (!fromShelf) {
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
+        builder: (context) => XpAlertDialog(
           backgroundColor: moyiSheetFill,
           title: const Text(
             '确定删除浏览历史吗？',

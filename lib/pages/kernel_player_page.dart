@@ -1,12 +1,10 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/material.dart';
 
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
+import '../services/cultivation.dart';
 import '../services/drama_download_store.dart';
-import '../services/hongguo_fallback.dart';
 import '../services/drama_downloader.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart';
@@ -16,7 +14,6 @@ import '../services/player_load_diagnostics.dart';
 import '../services/player_preferences.dart';
 import '../widgets/player/playlet_danmaku_loader.dart';
 import 'mdk_player_page.dart';
-import 'mpv_engine_gate.dart';
 import 'mpv_player_page.dart';
 import 'player_page.dart';
 
@@ -46,13 +43,14 @@ class KernelPlayerPage extends StatelessWidget {
     this.historyStore,
     this.loadDiagnostics,
     this.sourceScopeId,
+    this.onSourceFailed,
     this.seriesLoader,
     this.initialSeriesDetail,
     this.danmakuFetcher,
     this.hotCommentsLoader,
     this.interactionPosting,
-    this.hongguoFallback,
     this.shortSeries = false,
+    this.cultivationCategory = CultivationCategory.video,
     this.aiGenerated = false,
     this.openFullScreen = false,
     this.popOnFullscreenExit = false,
@@ -76,12 +74,16 @@ class KernelPlayerPage extends StatelessWidget {
   final SeriesDetail? initialSeriesDetail;
   final PlayerLoadDiagnostics? loadDiagnostics;
   final String? sourceScopeId;
+
+  /// 透传给各内核页的失败逐出回调（见 PlayerPage.onSourceFailed）。
+  final void Function(Chapter episode)? onSourceFailed;
   final Future<SeriesDetail> Function(String bookId)? seriesLoader;
   final Future<PlayletCommentPage> Function(DanmakuFetchRequest request)?
       danmakuFetcher;
   final Future<PlayletCommentPage> Function(String seriesId, String vid)?
       hotCommentsLoader;
   final bool shortSeries;
+  final CultivationCategory cultivationCategory;
   final bool aiGenerated;
   final bool openFullScreen;
   final bool popOnFullscreenExit;
@@ -89,9 +91,6 @@ class KernelPlayerPage extends StatelessWidget {
   final DramaDownloader? downloader;
   final DramaDownloadStore? store;
   final PlayletInteractionPosting? interactionPosting;
-
-  /// 红果兜底取流的可注入实现（测试用），只透传给 EXO 页。
-  final HongguoFallbackService? hongguoFallback;
 
   /// 本次打开强制走 EXO（MPV 页切回时用）：不改用户保存的内核
   /// 选择，只影响这一次路由。
@@ -117,13 +116,14 @@ class KernelPlayerPage extends StatelessWidget {
       historyStore: historyStore,
       loadDiagnostics: loadDiagnostics,
       sourceScopeId: sourceScopeId,
+      onSourceFailed: onSourceFailed,
       seriesLoader: seriesLoader,
       initialSeriesDetail: initialSeriesDetail,
       danmakuFetcher: danmakuFetcher,
       hotCommentsLoader: hotCommentsLoader,
       interactionPosting: interactionPosting,
-      hongguoFallback: hongguoFallback,
       shortSeries: shortSeries,
+      cultivationCategory: cultivationCategory,
       aiGenerated: aiGenerated,
       openFullScreen: openFullScreen,
       popOnFullscreenExit: popOnFullscreenExit,
@@ -156,12 +156,14 @@ class KernelPlayerPage extends StatelessWidget {
           historyStore: historyStore,
           loadDiagnostics: loadDiagnostics,
           sourceScopeId: sourceScopeId,
+          onSourceFailed: onSourceFailed,
           seriesLoader: seriesLoader,
           initialSeriesDetail: initialSeriesDetail,
           danmakuFetcher: danmakuFetcher,
           hotCommentsLoader: hotCommentsLoader,
           interactionPosting: interactionPosting,
           shortSeries: shortSeries,
+          cultivationCategory: cultivationCategory,
           aiGenerated: aiGenerated,
           openFullScreen: openFullScreen,
           popOnFullscreenExit: popOnFullscreenExit,
@@ -182,7 +184,7 @@ class KernelPlayerPage extends StatelessWidget {
         ? effectivePlaybackKernel(forceKernel!)
         : effectivePlaybackKernel(PlayerPreferences.kernel.value);
     if (kernel == PlaybackKernel.mpv) {
-      final mpvPage = MpvPlayerPage(
+      return MpvPlayerPage(
         bookId: bookId,
         kind: kind,
         title: title,
@@ -193,7 +195,6 @@ class KernelPlayerPage extends StatelessWidget {
         contentLoader: contentLoader,
         historyStore: historyStore,
         store: store,
-        sourceScopeId: sourceScopeId,
         shortSeries: shortSeries,
         onFallbackToExo: (episodeIndex, position) => _replaceWith(
           context,
@@ -207,23 +208,8 @@ class KernelPlayerPage extends StatelessWidget {
           position,
           forceExo: false,
         ),
+        onSourceFailed: onSourceFailed,
       );
-      // 引擎外置第 1 步：安卓上 MPV 已外置成本立引擎包，进页前
-      // 先过引擎门（对账＋跨包加载）；不可用时以八因文案提示并
-      // 回退 EXO 本次播放，不让用户对着黑屏。非安卓的 media_kit
-      // 用自带库，不经此门、行为与此前一致。
-      if (Platform.isAndroid) {
-        return MpvEngineGate(
-          onUnavailable: (status) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(status.message)),
-            );
-            _replaceWith(context, startIndex, startPosition, forceExo: true);
-          },
-          child: mpvPage,
-        );
-      }
-      return mpvPage;
     }
     if (kernel == PlaybackKernel.mdk) {
       return MdkPlayerPage(
@@ -237,7 +223,6 @@ class KernelPlayerPage extends StatelessWidget {
         contentLoader: contentLoader,
         historyStore: historyStore,
         store: store,
-        sourceScopeId: sourceScopeId,
         shortSeries: shortSeries,
         onFallbackToExo: (episodeIndex, position) => _replaceWith(
           context,
@@ -251,6 +236,7 @@ class KernelPlayerPage extends StatelessWidget {
           position,
           forceExo: false,
         ),
+        onSourceFailed: onSourceFailed,
       );
     }
     return buildExoPage();

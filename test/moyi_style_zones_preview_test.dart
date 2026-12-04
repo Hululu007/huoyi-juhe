@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/reading_stats.dart';
+import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/drama_playback.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/drama_sites.dart';
@@ -22,6 +23,7 @@ import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/home/home_moyi_carousel.dart';
 import 'package:fqapp/widgets/home/home_moyi_style.dart';
+import 'package:fqapp/widgets/mine/cultivation_profile_card.dart';
 import 'package:fqapp/widgets/mine/mine_entries.dart';
 import 'package:fqapp/widgets/mine/mine_heatmap.dart';
 import 'package:fqapp/widgets/mine/mine_summary.dart';
@@ -35,7 +37,7 @@ import 'package:fqapp/widgets/series_detail/moyi_detail_theme.dart';
 /// 影视/午夜/我的五个真实页面包 body 用的就是它，见各页 grep），
 /// 再叠各区真实的子组件（首页品牌行 HomeHero + 轮播 MoyiHeroCarousel
 /// + 热播/猜你想看段头与 HomeMediaCard；短剧/影视/午夜用真实
-/// DramaSiteGrid + 假客户端；我的页用真实统计组件 +
+/// DramaSiteGrid + 假客户端；我的用真实 CultivationProfileCard +
 /// MineSummary/MineHeatmap/MineTopBooks/MineEntries）。
 ///
 /// 不渲染整页 HomePage/DramaPage/VideoPage/MinePage 本体：它们在测试里
@@ -151,6 +153,28 @@ MediaItem _film(String id, String title) => MediaItem(
   categories: const ['剧情'],
 );
 
+/// 我的页档案种子（与 mine_page_preview_test.dart 同款）：
+/// 男、黄枫谷、天道、青色道袍；小说 20 分钟、漫画 10 分钟、
+/// 听书 5 分钟、影视 10 分钟、短剧 2 集，共 1950 修为（结丹期 中期）。
+Future<void> _seedProfile() async {
+  SharedPreferences.setMockInitialValues({});
+  final service = CultivationService.instance;
+  await service.resetForTest();
+  await service.ensureInitialized();
+  await service.createProfile(
+    gender: CultivationGender.male,
+    sect: '黄枫谷',
+    profession: '天道',
+    costumeId: 'qing',
+  );
+  await service.addSeconds(CultivationCategory.novel, 1200);
+  await service.addSeconds(CultivationCategory.comic, 600);
+  await service.addSeconds(CultivationCategory.audio, 300);
+  await service.addSeconds(CultivationCategory.video, 600);
+  await service.addDramaEpisodeCompleted();
+  await service.addDramaEpisodeCompleted();
+}
+
 Widget _zoneShell({
   required String keyName,
   required Widget child,
@@ -254,7 +278,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('凡人影视'), findsOneWidget);
+    expect(find.text('鸿蒙番茄'), findsOneWidget);
     expect(find.text('热播推荐'), findsOneWidget);
     expect(find.text('猜你想看'), findsOneWidget);
     expect(find.text('马上看'), findsWidgets);
@@ -556,6 +580,7 @@ void main() {
 
   testWidgets('预览：我的页换肤（深紫蓝渐变底）', (tester) async {
     await _loadFonts(tester);
+    await _seedProfile();
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(390, 900);
     addTearDown(tester.view.reset);
@@ -584,6 +609,7 @@ void main() {
               physics: const NeverScrollableScrollPhysics(),
               padding: EdgeInsets.zero,
               children: [
+                CultivationProfileCard(totalTitles: 12, onOpenTitles: () {}),
                 MineSummary(stats: ReadingStats.empty, today: today),
                 MineHeatmap(stats: ReadingStats.empty, today: today),
                 MineTopBooks(rank: const [], onOpen: (_) {}),
@@ -602,8 +628,9 @@ void main() {
     });
     await tester.pump();
 
-    // 游戏删除后我的页不再有道友档案卡（2026-11-30）。
-    expect(find.text('◆ 道友档案 ◆'), findsNothing);
+    expect(find.text('◆ 道友档案 ◆'), findsOneWidget);
+    expect(find.text('结丹期 中期'), findsOneWidget);
+    expect(find.text('Lv.59'), findsOneWidget);
     await _capture(tester, const ValueKey<String>('moyi-zone-mine'), 'mine');
   });
 }

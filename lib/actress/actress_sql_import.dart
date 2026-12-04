@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../services/gzip_sniff.dart';
 import '../services/import_debug_log.dart';
 import '../services/import_failure_record.dart';
 import '../services/import_memory_pragmas.dart';
@@ -111,6 +112,15 @@ class ActressSqlImportResult {
   /// true = 导入走到过关主库连接那步（换库成功或换库失败），
   /// 调用方须重读数据库恢复连接；false = 还没动主库，不用重读。
   final bool needsReload;
+}
+
+/// 从 INSERT 语句头取表名（跳过统计按表分桶用）；认不出返回 other。
+String _statementHeadTable(String statement) {
+  final match = RegExp(
+    r'^\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+["`\[]?([A-Za-z_][A-Za-z0-9_]*)',
+    caseSensitive: false,
+  ).firstMatch(statement);
+  return match?.group(1)?.toLowerCase() ?? 'other';
 }
 
 /// SQL 语句切分器：流式喂行，按分号切语句。
@@ -336,6 +346,10 @@ class ActressSqlImporter {
       final pendingInserts = <String>[];
       var pendingBytes = 0;
 
+      var skippedStatements = 0;
+      final skippedStatementTables = <String, int>{};
+      String? skippedStatementSample;
+
       Future<void> flushInserts() async {
         if (pendingInserts.isEmpty) return;
         final batch = List<String>.of(pendingInserts);
@@ -346,9 +360,30 @@ class ActressSqlImporter {
         } catch (_) {
           // 批是单事务、失败整批回滚，重执行同一批是安全的：
           // 等 300ms 用同一批重试一次，瞬时 I/O 抖动不该让
-          // 几十分钟的导入整单作废；再失败才按原路报错收尾。
+          // 几十分钟的导入整单作废。
           await Future<void>.delayed(const Duration(milliseconds: 300));
-          await executor!.executeBatch(batch);
+          try {
+            await executor!.executeBatch(batch);
+          } catch (_) {
+            // 逐条兜底（2026-12-01「数据库无法导入」修法）：整批
+            // 反复失败往往只是批里混了坏语句（老版本导出的表结构、
+            // 半截行、非法字符）。逐条执行把好行留住，坏的计数跳过，
+            // 不再因为一条坏语句把整库导入判死。
+            for (final statement in batch) {
+              try {
+                await executor!.execute(statement);
+              } catch (_) {
+                skippedStatements++;
+                final table = _statementHeadTable(statement);
+                skippedStatementTables[table] =
+                    (skippedStatementTables[table] ?? 0) + 1;
+                skippedStatementSample ??=
+                    statement.length <= 160
+                    ? statement
+                    : '${statement.substring(0, 160)}…';
+              }
+            }
+          }
         }
         statements += batch.length;
         onProgress(
@@ -367,8 +402,10 @@ class ActressSqlImporter {
         }
       }
 
-      Stream<List<int>> byteStream = sqlFile.openRead();
-      if (isGz) byteStream = byteStream.transform(gzip.decoder);
+      // 解压按内容嗅探不按扩展名（gzip_sniff.dart）：名为
+      // .gz 实为明文、名为 .sql 实为 gzip，两种都照常导；
+      // 上面的后缀判断只作收件门槛，不作解压判据。
+      final byteStream = maybeGunzipStream(sqlFile.openRead());
       final lines = sqlTextLines(
         byteStream.map((chunk) {
           bytesRead += chunk.length;
@@ -506,6 +543,12 @@ class ActressSqlImporter {
           needsReload: true,
         );
       }
+      if (skippedStatements > 0) {
+        warnings.add(
+          '跳过 $skippedStatements 条写不进去的语句'
+          '（${skippedStatementTables.entries.map((e) => '${e.key} ${e.value}').join('、')}）',
+        );
+      }
       return ActressSqlImportResult(
         ok: true,
         videos: counts.videos,
@@ -514,6 +557,9 @@ class ActressSqlImporter {
         covers: counts.covers,
         avatars: counts.avatars,
         skipped: skipped,
+        skippedStatements: skippedStatements,
+        skippedStatementTables: skippedStatementTables,
+        skippedStatementSample: skippedStatementSample,
         warnings: warnings,
         needsReload: true,
       );

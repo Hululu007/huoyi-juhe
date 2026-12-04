@@ -33,30 +33,6 @@ class AudioPreferences {
   static const _skipIntroPrefix = 'audio_skip_intro_';
   static const _skipOutroPrefix = 'audio_skip_outro_';
 
-  /// 听书默认倍速（设置 → 听书 → 默认倍速）：起播时无已存倍速/显式倍速时用它。
-  static const defaultRateKey = 'audio_default_listening_rate';
-  static const playbackRates = <double>[
-    0.5,
-    0.75,
-    1,
-    1.25,
-    1.5,
-    1.75,
-    2,
-    2.5,
-    3,
-  ];
-  final defaultRate = ValueNotifier<double>(1);
-
-  Future<void> setDefaultRate(double rate) async {
-    if (!playbackRates.contains(rate)) throw ArgumentError.value(rate, 'rate');
-    final preferences = await SharedPreferences.getInstance();
-    if (!await preferences.setDouble(defaultRateKey, rate)) {
-      throw StateError('Could not save default listening rate');
-    }
-    defaultRate.value = rate;
-  }
-
   /// 是否允许后台播放与前台保活（默认 true）。
   /// 开启：切到后台或锁屏时继续播放，由 Android 前台保活服务常驻通知栏与提供控制卡片；
   /// 关闭：切到后台或锁屏时自动暂停播放并移除前台通知。
@@ -98,20 +74,12 @@ class AudioPreferences {
   final Set<String> _skipLoaded = <String>{};
 
   bool _loaded = false;
-  Future<void>? _loading;
 
-  Future<void> load() {
-    if (_loaded) return Future.value();
-    return _loading ??= _load();
-  }
-
-  Future<void> _load() async {
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
     try {
       final sp = await SharedPreferences.getInstance();
-      final rate = sp.get(defaultRateKey);
-      defaultRate.value = rate is num && playbackRates.contains(rate.toDouble())
-          ? rate.toDouble()
-          : 1;
       backgroundPlayback.value = sp.getBool(_backgroundPlaybackKey) ?? true;
       audioCapsule.value = sp.getBool(_audioCapsuleKey) ?? true;
       rateEngine.value = AudioRateEngine.fromName(sp.getString(_rateEngineKey));
@@ -120,11 +88,8 @@ class AudioPreferences {
       listenEngine.value = sp.getString(_listenEngineKey) == 'system'
           ? ListenEngine.system
           : ListenEngine.smart;
-      _loaded = true;
     } catch (_) {
       // 异常时退回默认值（后台播放开、系统变速、未锁定、分钟档）
-    } finally {
-      _loading = null;
     }
   }
 
@@ -132,8 +97,6 @@ class AudioPreferences {
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
-    _loading = null;
-    defaultRate.value = 1;
     backgroundPlayback.value = true;
     audioCapsule.value = true;
     rateEngine.value = AudioRateEngine.builtIn;

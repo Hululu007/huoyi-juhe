@@ -15,6 +15,7 @@ import 'dart:io';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../services/gzip_sniff.dart';
 import 'actress_db_kind.dart';
 import 'actress_sql_import.dart';
 
@@ -114,19 +115,19 @@ class ActressDirectDbImporter {
     final tempFile = File(tempPath);
     var closedDb = false;
     try {
-      // gzip 按魔数与后缀双认（与识别层同口径）。
+      // gzip 只认魔数不认后缀（与识别层同口径，
+      // gzip_sniff.dart）：名为 .gz 实为明文、名为 .db 实为
+      // gzip 都按内容走；gz 只留作进度文案（解压/复制）。
       final raf = await source.open();
       final head = await raf.read(2);
       await raf.close();
-      final gz =
-          sourcePath.toLowerCase().endsWith('.gz') ||
-          (head.length >= 2 && head[0] == 0x1f && head[1] == 0x8b);
+      final gz = hasGzipMagic(head);
       var readBytes = 0;
       Stream<List<int>> stream = source.openRead().map((chunk) {
         readBytes += chunk.length;
         return chunk;
       });
-      if (gz) stream = stream.transform(gzip.decoder);
+      stream = maybeGunzipStream(stream);
       final sink = tempFile.openWrite();
       try {
         await for (final chunk in stream) {

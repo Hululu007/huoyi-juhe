@@ -136,6 +136,13 @@ class CoreLibraryManager {
     }
   }
 
+  /// 本机对应的核心产物目标，市场按它挑文件。
+  CoreLibraryTarget get currentTarget => _currentTarget();
+
+  /// 市场下载回来的包直接按路径导入，走的是同一条校验链。
+  Future<CoreLibraryImportResult> importCorePath(String path) =>
+      importCoreFile(XFile(path));
+
   Future<void> refreshState() async {
     if (_initialized) return;
     _publish(await _readState());

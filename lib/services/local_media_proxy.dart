@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'fixad_m3u8.dart';
 import 'hls_ad_filter.dart';
 import 'local_proxy_preferences.dart';
 import 'shell_proxy_url.dart';
@@ -182,12 +182,7 @@ class LocalMediaProxy {
   // 不透明）不动。预取失败一律静默丢弃，绝不拦播放。
   static const int _prefetchWindow = 4;
   static const int _prefetchMaxEntries = 64;
-  static const int _prefetchMaxBytes = 24 * 1024 * 1024;
-
-  /// 单个分片进缓存的体量门：正文超过 8MB 永不整包留在内存里
-  /// （/r/ 直取留缓存与预取落缓存共用），关掉大文件整包进堆的
-  /// 闪退向量；超门只影响留不留缓存，下发照常流式直通。
-  static const int _maxCachedSegmentBytes = 8 * 1024 * 1024;
+  static const int _prefetchMaxBytes = 64 * 1024 * 1024;
   final _segmentCache = <String, _CachedSegment>{};
   final _segmentInflight = <String, Future<_CachedSegment?>>{};
   final _playlistSegments = <String, List<String>>{};
@@ -476,10 +471,8 @@ class LocalMediaProxy {
     _segmentCacheBytes += segment.body.length;
   }
 
-  /// 单路预取拉取：过并发门、响应头 30 秒超时；非 200、播放列表
-  /// 正文、超体量门、失败一律回 null（不缓存、不抛错）。用 send()
-  /// 先拿头：声明长度超 8MB 体量门即中断不读体；没声明的边读边
-  /// 量、超门同样弃——预取永不把大分片整包拉进内存。
+  /// 单路预取拉取：过并发门、30 秒超时；非 200、播放列表正文、失败
+  /// 一律回 null（不缓存、不抛错）。
   Future<_CachedSegment?> _fetchSegment(
     String target,
     Map<String, String> headers,
@@ -487,50 +480,25 @@ class LocalMediaProxy {
   ) async {
     await _prefetchGate.acquire();
     try {
-      final upstreamRequest = http.Request('GET', Uri.parse(target));
-      upstreamRequest.headers.addAll(headers);
-      final streamed = await _client
-          .send(upstreamRequest)
+      final res = await _client
+          .get(Uri.parse(target), headers: headers)
           .timeout(const Duration(seconds: 30));
-      if (streamed.statusCode != HttpStatus.ok) {
-        await _discardBody(streamed);
-        return null;
-      }
-      final declaredLength =
-          int.tryParse(streamed.headers['content-length'] ?? '');
-      if (declaredLength != null && declaredLength > _maxCachedSegmentBytes) {
-        await _discardBody(streamed);
-        return null;
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in streamed.stream.timeout(
-        const Duration(seconds: 30),
-      )) {
-        builder.add(chunk);
-        if (builder.length > _maxCachedSegmentBytes) return null;
-      }
-      final bodyBytes = builder.takeBytes();
-      if (_isHlsContentType(streamed.headers['content-type']) ||
-          _startsWithExtM3u(bodyBytes)) {
+      if (res.statusCode != HttpStatus.ok) return null;
+      if (_isHlsContentType(res.headers['content-type']) ||
+          _startsWithExtM3u(res.bodyBytes)) {
         return null;
       }
       if (epoch != _epoch) return null;
       return _CachedSegment(
-        bodyBytes,
-        streamed.headers['content-type'],
-        streamed.statusCode,
+        res.bodyBytes,
+        res.headers['content-type'],
+        res.statusCode,
       );
     } catch (_) {
       return null;
     } finally {
       _prefetchGate.release();
     }
-  }
-
-  /// 中断一路流式响应体：不读正文，直接取消订阅断开上游拉取。
-  Future<void> _discardBody(http.StreamedResponse streamed) async {
-    final subscription = streamed.stream.listen((_) {});
-    await subscription.cancel();
   }
 
   /// 并发预取一批分片：已缓存/在途的去重跳过，其余各起一路拉取；
@@ -723,9 +691,6 @@ class LocalMediaProxy {
   }
 
   /// 打包载荷的直取：带 Referer（图床没它就 406）与图片 Accept 头取回。
-  /// 带 Range 的请求改流式直通（见 [_streamProxiedFetch]）：以前整
-  /// 包拉回再本地切片，上游不认 Range 时大文件同样整包进内存；
-  /// 无 Range 的图片小体量保留整包老路。
   Future<void> _serveProxiedFetch(
     HttpRequest request,
     String target,
@@ -738,11 +703,6 @@ class LocalMediaProxy {
         ..statusCode = HttpStatus.badRequest
         ..write('bad target');
       await response.close();
-      return;
-    }
-    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-    if (rangeHeader != null) {
-      await _streamProxiedFetch(request, target, uri, headers, rangeHeader);
       return;
     }
     try {
@@ -761,66 +721,30 @@ class LocalMediaProxy {
         await response.close();
         return;
       }
-      response.statusCode = HttpStatus.ok;
+      // bodyBytes 是 Uint8List，Range 切片回的是 List<int>：显式声明
+      // List<int>，否则切片赋值报类型错。
+      List<int> body = upstream.bodyBytes;
+      var status = HttpStatus.ok;
+      final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+      if (rangeHeader != null) {
+        final sliced = _sliceRange(body, rangeHeader);
+        if (sliced != null) {
+          body = sliced.body;
+          status = HttpStatus.partialContent;
+          response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            sliced.contentRange,
+          );
+          response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        }
+      }
+      response.statusCode = status;
       response.headers.set(
         HttpHeaders.contentTypeHeader,
         _sniffMime(target, upstream.headers['content-type']),
       );
-      response.headers.contentLength = upstream.bodyBytes.length;
-      response.add(upstream.bodyBytes);
-      await response.close();
-    } catch (_) {
-      try {
-        response
-          ..statusCode = HttpStatus.badGateway
-          ..write('proxy error');
-        await response.close();
-      } catch (_) {}
-    }
-  }
-
-  /// 打包载荷直取的 Range 形态：把 Range 原样转发上游，状态码与
-  /// content-range/accept-ranges/content-length 透传，正文流式
-  /// 直通不整包进内存。上游不认 Range 回 200 时同样流式全量下发，
-  /// 由播放器按无 Range 响应处理，不再本地整包切片。
-  Future<void> _streamProxiedFetch(
-    HttpRequest request,
-    String target,
-    Uri uri,
-    Map<String, String> headers,
-    String rangeHeader,
-  ) async {
-    final response = request.response;
-    try {
-      final upstreamRequest = http.Request('GET', uri);
-      upstreamRequest.headers.addAll({
-        ...headers,
-        HttpHeaders.acceptHeader:
-            'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        HttpHeaders.rangeHeader: rangeHeader,
-      });
-      final streamed = await _client
-          .send(upstreamRequest)
-          .timeout(const Duration(seconds: 30));
-      response.statusCode = streamed.statusCode;
-      response.headers.set(
-        HttpHeaders.contentTypeHeader,
-        _sniffMime(target, streamed.headers['content-type']),
-      );
-      final contentRange = streamed.headers['content-range'];
-      if (contentRange != null) {
-        response.headers.set(HttpHeaders.contentRangeHeader, contentRange);
-      }
-      final acceptRanges = streamed.headers['accept-ranges'];
-      if (acceptRanges != null) {
-        response.headers.set(HttpHeaders.acceptRangesHeader, acceptRanges);
-      }
-      final declaredLength =
-          int.tryParse(streamed.headers['content-length'] ?? '');
-      if (declaredLength != null) {
-        response.headers.contentLength = declaredLength;
-      }
-      await response.addStream(streamed.stream);
+      response.headers.contentLength = body.length;
+      response.add(body);
       await response.close();
     } catch (_) {
       try {
@@ -906,36 +830,6 @@ class LocalMediaProxy {
     return 'application/octet-stream';
   }
 
-  /// 把流式响应体整包收下（只给播放列表改写路用）：已窥出的首块
-  /// 先入账，再把迭代器/原流的余下部分收完。
-  Future<List<int>> _drainStreamedBody(
-    http.StreamedResponse upstream,
-    StreamIterator<List<int>>? iterator,
-    List<int>? firstChunk,
-  ) async {
-    final builder = BytesBuilder(copy: false);
-    if (firstChunk != null) builder.add(firstChunk);
-    if (iterator != null) {
-      while (await iterator.moveNext()) {
-        builder.add(iterator.current);
-      }
-    } else {
-      await for (final chunk in upstream.stream) {
-        builder.add(chunk);
-      }
-    }
-    return builder.takeBytes();
-  }
-
-  /// StreamIterator 已摘走首块之后的余流。
-  Stream<List<int>> _remainingChunks(
-    StreamIterator<List<int>> iterator,
-  ) async* {
-    while (await iterator.moveNext()) {
-      yield iterator.current;
-    }
-  }
-
   Future<void> _handle(HttpRequest request) async {
     try {
       final segments = request.uri.pathSegments;
@@ -949,6 +843,17 @@ class LocalMediaProxy {
       }
       if (segments.first == 'proxy') {
         await _handleProxy(request);
+        return;
+      }
+      if (segments.first == 'fixad') {
+        // m3u8 智能去广告（FIXAD）：算法清洗清单，失败一律 302 到
+        // 本代理 /r/ 会话透传——去广告永不阻断播放。透传地址经
+        // _fixadPassthroughUrl 现场建会话（不走 register 的 HLS
+        // 探测：降级路径不容多等一轮上游往返）。
+        await FixAdService.instance.handle(
+          request,
+          passthroughUrlFor: _fixadPassthroughUrl,
+        );
         return;
       }
       if (segments.length < 2) {
@@ -1066,31 +971,44 @@ class LocalMediaProxy {
           // 预取失败：落到下面正常拉取，不拦播放。
         }
       }
-      // 流式直通（2026-12-02 修闪退/卡顿）：以前这里用 _client.get()
-      // 把整个响应体读进内存才下发——直链大文件整包进堆会把进程顶
-      // 爆（闪退），且第一字节要等整包拉完才出（卡）。改 send()：
-      // 30 秒超时只挂等响应头一段，正文边收边发、不再挂总时长超
-      // 时；只有播放列表还走整包改写老路。
+      // 音频 / 视频（以及任何大包）走**流式直通**：以前这里是
+      // `_client.get(...)` 整包缓冲，几十 MB 的有声书要等整份下完才回
+      // 第一个字节，播放器就一直卡在「正在加载第 1 集」；超过 30 秒还会
+      // 直接超时。这里改成 send + addStream，边下边回，Range 头照抄。
       final upstreamRequest = http.Request('GET', Uri.parse(target));
       upstreamRequest.headers.addAll(headers);
-      final upstream = await _client
-          .send(upstreamRequest)
-          .timeout(const Duration(seconds: 30));
-      var isPlaylist = _isHlsContentType(upstream.headers['content-type']) ||
-          target.split('?').first.toLowerCase().endsWith('.m3u8');
-      // 类型与后缀都没定性时窥首块判 #EXTM3U：首块先从流里摘出
-      // 来，是列表转整包路、不是列表则首块＋余流一起直通。只对
-      // 200 做：206 等状态的正文是媒体切片，不会是播放列表。
-      StreamIterator<List<int>>? bodyIterator;
-      List<int>? firstChunk;
-      if (!isPlaylist && upstream.statusCode == HttpStatus.ok) {
-        bodyIterator = StreamIterator<List<int>>(upstream.stream);
-        if (await bodyIterator.moveNext()) {
-          firstChunk = bodyIterator.current;
-          if (_startsWithExtM3u(firstChunk)) isPlaylist = true;
-        }
-      }
+      final upstream =
+          await _client.send(upstreamRequest).timeout(const Duration(seconds: 30));
+      final upstreamType = upstream.headers['content-type'] ?? '';
+      final upstreamLength =
+          int.tryParse(upstream.headers['content-length'] ?? '') ?? 0;
+      // 只给「音频」和「大包」走流式：HLS 的视频分片通常只有 1~2MB，
+      // 继续走下面的缓冲 + 分片缓存 + 预取，不破坏原来的顺滑度。
+      final streamMedia = upstreamType.startsWith('audio/') ||
+          upstreamLength > 4 * 1024 * 1024;
       final response = request.response;
+      if (streamMedia && upstream.statusCode < 400) {
+        response.statusCode = upstream.statusCode;
+        if (upstreamType.isNotEmpty) {
+          response.headers.set(HttpHeaders.contentTypeHeader, upstreamType);
+        }
+        for (final key in const [
+          HttpHeaders.contentRangeHeader,
+          HttpHeaders.contentLengthHeader,
+          HttpHeaders.acceptRangesHeader,
+          HttpHeaders.contentEncodingHeader,
+        ]) {
+          final value = upstream.headers[key];
+          if (value != null) response.headers.set(key, value);
+        }
+        await response.addStream(upstream.stream);
+        await response.close();
+        return;
+      }
+      final body = await upstream.stream.toBytes();
+      final isPlaylist = _isHlsContentType(upstream.headers['content-type']) ||
+          target.split('?').first.toLowerCase().endsWith('.m3u8') ||
+          _startsWithExtM3u(body);
       response.statusCode = upstream.statusCode;
       final contentRange = upstream.headers['content-range'];
       if (contentRange != null) {
@@ -1101,12 +1019,8 @@ class LocalMediaProxy {
         response.headers.set(HttpHeaders.acceptRangesHeader, acceptRanges);
       }
       if (isPlaylist && upstream.statusCode == 200) {
-        final bodyBytes = await _drainStreamedBody(
-          upstream,
-          bodyIterator,
-          firstChunk,
-        );
-        final playlistText = utf8.decode(bodyBytes, allowMalformed: true);
+        final playlistText =
+            utf8.decode(body, allowMalformed: true);
         // 去广告（同步批 B1）：必须在改写成本代理地址之前、按原始
         // 分片地址做指纹过滤；改写后全是本机地址，指纹会塌成一个。
         // 预取目标同样按过滤后的清单算，不预取已删的广告分片。
@@ -1132,55 +1046,26 @@ class LocalMediaProxy {
         response.headers.contentLength = bytes.length;
         response.add(bytes);
       } else {
+        // 媒体直取也进缓存：下次同分片/密钥直接命中；取到后滑动窗口
+        // 往后预取（播放器顺序取分片时窗口跟着走）。
+        if (upstream.statusCode == HttpStatus.ok &&
+            _isCacheableTarget(target)) {
+          _storeSegment(
+            target,
+            _CachedSegment(
+              body,
+              upstream.headers['content-type'],
+              upstream.statusCode,
+            ),
+          );
+          _prefetchFollowing(token, target, session.headers);
+        }
         final contentType = upstream.headers['content-type'];
         if (contentType != null) {
           response.headers.set(HttpHeaders.contentTypeHeader, contentType);
         }
-        final declaredLength =
-            int.tryParse(upstream.headers['content-length'] ?? '');
-        if (declaredLength != null) {
-          response.headers.contentLength = declaredLength;
-        }
-        // 媒体直取边下发边进缓存：下次同分片/密钥直接命中；取到
-        // 后滑动窗口往后预取（播放器顺序取分片时窗口跟着走）。
-        // 体量门：声明长度超 8MB 就不留；没声明的边收边量，超门
-        // 即弃（已下发的部分不受影响）——大文件永不整包进内存。
-        List<int>? cacheSink =
-            upstream.statusCode == HttpStatus.ok &&
-                _isCacheableTarget(target) &&
-                (declaredLength == null ||
-                    declaredLength <= _maxCachedSegmentBytes)
-            ? <int>[]
-            : null;
-        void retain(List<int> chunk) {
-          final sink = cacheSink;
-          if (sink == null) return;
-          sink.addAll(chunk);
-          if (sink.length > _maxCachedSegmentBytes) cacheSink = null;
-        }
-
-        Stream<List<int>> body = bodyIterator != null
-            ? _remainingChunks(bodyIterator)
-            : upstream.stream;
-        if (cacheSink != null) {
-          body = body.map((chunk) {
-            retain(chunk);
-            return chunk;
-          });
-        }
-        if (firstChunk != null) {
-          retain(firstChunk);
-          response.add(firstChunk);
-        }
-        await response.addStream(body);
-        final sink = cacheSink;
-        if (sink != null) {
-          _storeSegment(
-            target,
-            _CachedSegment(sink, contentType, upstream.statusCode),
-          );
-          _prefetchFollowing(token, target, session.headers);
-        }
+        response.headers.contentLength = body.length;
+        response.add(body);
       }
       await response.close();
     } catch (_) {
@@ -1191,6 +1076,21 @@ class LocalMediaProxy {
         await request.response.close();
       } catch (_) {}
     }
+  }
+
+  /// FIXAD 降级透传的会话地址：与 register 同款建会话（200 条
+  /// 上限淘汰），但不做 HLS 探测——目标已由 /fixad 判定为 m3u8，
+  /// 后缀直接钉 .m3u8 让播放器按 HLS 认流。服务未起回 null（本
+  /// 请求能进来说明服务在听，理论不可达，兜底）。
+  String? _fixadPassthroughUrl(String url, Map<String, String> headers) {
+    if (_server == null) return null;
+    final token = _randomToken();
+    _sessions[token] = _ProxySession(Map<String, String>.from(headers));
+    _order.add(token);
+    while (_order.length > 200) {
+      _sessions.remove(_order.removeAt(0));
+    }
+    return _proxyUrl(token, url, detectedSuffix: '.m3u8');
   }
 
   String _randomToken() {

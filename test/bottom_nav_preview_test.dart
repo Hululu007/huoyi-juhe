@@ -162,6 +162,7 @@ void main() {
       _dockScene(
         tabs: bottomNavTabDefs(
           kBottomNavDefaultOrder,
+          actressUnlocked: false,
         ),
         selectedId: 'home',
         editing: false,
@@ -179,6 +180,7 @@ void main() {
       _dockScene(
         tabs: bottomNavTabDefs(
           kBottomNavDefaultOrder,
+          actressUnlocked: false,
         ),
         selectedId: 'home',
         editing: true,
@@ -196,7 +198,7 @@ void main() {
     final order = List<String>.of(kBottomNavDefaultOrder);
     await tester.pumpWidget(
       _dockScene(
-        tabs: bottomNavTabDefs(order),
+        tabs: bottomNavTabDefs(order, actressUnlocked: true),
         selectedId: 'home',
         editing: true,
         showToolbar: true,
@@ -230,6 +232,7 @@ void main() {
       _dockScene(
         tabs: bottomNavTabDefs(
           const ['home', 'live', 'library', 'mine'],
+          actressUnlocked: true,
         ),
         selectedId: 'live',
         editing: false,
@@ -254,7 +257,7 @@ void main() {
         theme: ThemeData(brightness: Brightness.dark, fontFamily: 'NotoSansCJK'),
         home: RepaintBoundary(
           key: _boundaryKey,
-          child: BottomNavManagePage(prefs: prefs),
+          child: BottomNavManagePage(prefs: prefs, actressUnlocked: false),
         ),
       ),
     );

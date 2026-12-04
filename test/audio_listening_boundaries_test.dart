@@ -7,7 +7,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
-import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/listening_session.dart';
 
 import 'support/controlled_player.dart';
@@ -15,39 +14,11 @@ import 'support/controlled_player.dart';
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    AudioPreferences.instance.resetForTest();
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
     ListeningSession.instance.clear();
   });
-
-  for (final savedRate in <double?>[null, 1.25]) {
-    for (final initialRate in <double?>[null, 2.5]) {
-      testWidgets(
-        'default rate honors history=$savedRate and explicit=$initialRate',
-        (tester) async {
-          await AudioPreferences.instance.setDefaultRate(1.75);
-          final player = ControlledNativePlayer();
-          await _mount(
-            tester,
-            player: player,
-            savedRate: savedRate,
-            initialRate: initialRate,
-          );
-          final expected = initialRate ?? savedRate ?? 1.75;
-          expect(player.calls, contains('rate:$expected'));
-          expect(
-            player.calls.indexOf('rate:$expected'),
-            lessThan(player.calls.indexOf('play')),
-          );
-          await AudioPreferences.instance.setDefaultRate(2);
-          await _flush(tester);
-          expect(player.calls, isNot(contains('rate:2.0')));
-        },
-      );
-    }
-  }
 
   for (final autoAdvance in [false, true]) {
     testWidgets(
@@ -113,19 +84,10 @@ Future<void> _mount(
   required ControlledNativePlayer player,
   int startIndex = 0,
   bool autoAdvance = true,
-  double? savedRate,
-  double? initialRate,
   Future<AudioSource>? nextSource,
 }) async {
   var created = 0;
   addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-  final entry = <String, dynamic>{
-    'id': 'boundary-book',
-    'kind': 'audio',
-    'chapterId': '${startIndex + 1}',
-    'autoAdvance': autoAdvance,
-  };
-  if (savedRate != null) entry['rate'] = savedRate;
   await tester.pumpWidget(
     MaterialApp(
       home: AudioPage(
@@ -136,8 +98,14 @@ Future<void> _mount(
           Chapter(itemId: '2', title: '第二章', volumeName: ''),
         ],
         startIndex: startIndex,
-        initialRate: initialRate,
-        historyStore: ControlledReaderStore(entry: entry),
+        historyStore: ControlledReaderStore(
+          entry: {
+            'id': 'boundary-book',
+            'kind': 'audio',
+            'chapterId': '${startIndex + 1}',
+            'autoAdvance': autoAdvance,
+          },
+        ),
         playerFactory: () => created++ == 0 ? player : ControlledNativePlayer(),
         voicesLoader: () async => const [AudioVoice(id: '0', label: '默认音色')],
         sourceLoader: (itemId, {toneId}) => itemId == '2' && nextSource != null

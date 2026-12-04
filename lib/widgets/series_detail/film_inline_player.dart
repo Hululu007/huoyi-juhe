@@ -12,10 +12,10 @@ import '../../services/library_store.dart';
 import '../../services/local_media_proxy.dart';
 import '../../services/native_player.dart';
 import '../../services/pip_window.dart';
-import '../../services/player_panel_preferences.dart';
-import '../player/player_video_layout.dart';
 import '../../services/player_history.dart';
 import '../../services/shell_proxy_url.dart';
+import '../../watch_party/watch_party_launch_sheet.dart';
+import '../../watch_party/watch_party_protocol.dart';
 
 /// 影视区详情页顶部的内联播放器：照火蚁TV播放详情页的版式。
 ///
@@ -100,13 +100,6 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
   Timer? _hideTimer;
   int _generation = 0;
 
-  /// 画面撑满：与全页播放器共用同一份落盘开关
-  /// （[PlayerPanelPreferences]，SP `is_fill_screen`）。缺省 false＝
-  /// 完整显示（按视频真实宽高比入框、黑边，本面原有行为）；用户在
-  /// 全页播放器手动切了铺满，本面进页读到存值即跟随（同一口径，
-  /// 2026-12-01 接齐；此前本面恒完整显示、不读这份开关）。
-  bool _fillScreen = false;
-
   /// 画中画（悬浮窗）所有者 id：点画中画钮接通后非空；回前台、切集、
   /// 进全屏、控件销毁时都要收掉，避免小窗占着已被换掉的播放器。
   int? _pipOwner;
@@ -135,19 +128,6 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     _session.playing.addListener(_onPlayingChanged);
     _session.activeVid.addListener(_syncEpisodeWithSession);
     PipWindowService.instance.inPipMode.addListener(_onSystemPipChanged);
-    unawaited(_loadFillScreenPref());
-  }
-
-  /// 读全局画面撑满落盘：存过按存值、没存过恒 false（完整显示）。
-  /// 读不到不挡起播，保持默认完整显示。
-  Future<void> _loadFillScreenPref() async {
-    try {
-      final enabled = await PlayerPanelPreferences.loadFillScreen();
-      if (!mounted || enabled == _fillScreen) return;
-      setState(() => _fillScreen = enabled);
-    } catch (_) {
-      // 偏好读不到：保持默认完整显示。
-    }
   }
 
   /// 会话集号变化时与父级对齐：自动连播推进后 activeVid 换成新集，
@@ -404,7 +384,8 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
 
   Future<void> _cycleRate() async {
     final current = _session.rate.value;
-    final next = _speedSteps[( _speedSteps.indexOf(current) + 1) % _speedSteps.length];
+    final next =
+        _speedSteps[(_speedSteps.indexOf(current) + 1) % _speedSteps.length];
     await _session.selectRate(next);
     _showControlsTemporarily();
   }
@@ -426,10 +407,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const ListTile(
-              title: Text('画质'),
-              dense: true,
-            ),
+            const ListTile(title: Text('画质'), dense: true),
             for (final variant in variants)
               ListTile(
                 title: Text(variant.name),
@@ -472,10 +450,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
           value: PlaybackOrientationMode.landscape,
           child: Text('横屏全屏'),
         ),
-        PopupMenuItem(
-          value: PlaybackOrientationMode.auto,
-          child: Text('跟随系统'),
-        ),
+        PopupMenuItem(value: PlaybackOrientationMode.auto, child: Text('跟随系统')),
       ],
     ).then((mode) {
       if (mode == null || !mounted) return;
@@ -554,8 +529,8 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     if (width <= 0) return;
     final total = _session.duration.value.inMilliseconds.toDouble();
     setState(
-      () => _scrubMs = (details.localPosition.dx / width).clamp(0.0, 1.0) *
-          total,
+      () =>
+          _scrubMs = (details.localPosition.dx / width).clamp(0.0, 1.0) * total,
     );
   }
 
@@ -671,47 +646,23 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
 
   Widget _videoTexture(int textureId) {
     final size = _session.videoSize.value;
-    final turns = _session.rotation.value;
-    final texture = RotatedBox(
-      quarterTurns: turns,
-      child: Texture(
-        key: const ValueKey('film-inline-texture'),
-        textureId: textureId,
-        filterQuality: FilterQuality.medium,
-      ),
-    );
-    if (_fillScreen) {
-      // 铺满档（用户在全页播放器手动切并落盘）：与短剧 feed 同一套
-      // 几何——在本面 16:9 盒内按视频真实比例放大到盖满、溢出裁
-      // 掉。旋转约定与 feed 图层一致（矩形按未转尺寸算、纹理自身
-      // 带 RotatedBox）。
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final layout = PlayerVideoLayout.calculate(
-            window: constraints.biggest,
-            insets: EdgeInsets.zero,
-            videoSize: size,
-            panelFraction: 0,
-            fullScreen: true,
-            fit: VideoFit.fillFrame,
-            forceFill: true,
-          );
-          return ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Positioned.fromRect(rect: layout.video, child: texture),
-              ],
-            ),
-          );
-        },
-      );
-    }
-    // 完整显示（默认）：按视频真实宽高比入框、余处留黑。
     final aspect = size.width > 0 && size.height > 0
         ? size.width / size.height
         : 16 / 9;
-    return Center(child: AspectRatio(aspectRatio: aspect, child: texture));
+    final turns = _session.rotation.value;
+    return Center(
+      child: AspectRatio(
+        aspectRatio: aspect,
+        child: RotatedBox(
+          quarterTurns: turns,
+          child: Texture(
+            key: const ValueKey('film-inline-texture'),
+            textureId: textureId,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _poster() {
@@ -742,9 +693,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
               height: 44,
               child: CircularProgressIndicator(
                 strokeWidth: 3,
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  Color(0xFFFF6B4A),
-                ),
+                valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFFF6B4A)),
               ),
             ),
             if (episode != null) ...[
@@ -877,6 +826,24 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     );
   }
 
+  /// 「推送到一起看」：用当前这部的剧集清单开房，房主这边本地起播并广播
+  /// 地址与进度，客人跟着走。剧集没取流时房间页会按需向站点取。
+  void _openWatchParty() {
+    unawaited(
+      WatchPartyLaunchSheet.openRoom(
+        context,
+        seriesTitle: widget.title,
+        tab: '短剧',
+        startIndex: widget.episodeIndex,
+        contentLoader: widget.contentLoader,
+        tracks: <WatchPartyTrack>[
+          for (final Chapter chapter in widget.episodes)
+            WatchPartyTrack(title: chapter.title, itemId: chapter.itemId),
+        ],
+      ),
+    );
+  }
+
   Widget _topBar() {
     return Positioned(
       top: 0,
@@ -913,11 +880,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
             _barButton(
               key: const ValueKey('film-inline-watchroom'),
               tooltip: '推送到一起看',
-              onPressed: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('一起看房间还没做好')),
-                );
-              },
+              onPressed: _openWatchParty,
               icon: Icons.home_rounded,
             ),
             _barButton(
@@ -945,9 +908,9 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
         key: const ValueKey('film-inline-core'),
         borderRadius: BorderRadius.circular(10),
         onTap: () {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('当前播放器：原生 ExoPlayer')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('当前播放器：原生 ExoPlayer')));
         },
         child: const Padding(
           padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
@@ -999,7 +962,8 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
               children: [
                 _pillButton(
                   key: const ValueKey('film-inline-speed'),
-                  label: '${rate.toStringAsFixed(rate.truncateToDouble() == rate ? 1 : 2)}x',
+                  label:
+                      '${rate.toStringAsFixed(rate.truncateToDouble() == rate ? 1 : 2)}x',
                   tooltip: '倍速',
                   onPressed: _cycleRate,
                 ),

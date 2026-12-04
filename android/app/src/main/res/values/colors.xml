@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App 启动页底色（Flutter 首帧「正在启动本地服务」那页的背景，
+         取自用户截图 #EAF1F7）。冷启动的窗口背景跟它同色，点开图标不会
+         先闪一下白屏再跳成浅灰蓝。 -->
+    <color name="splash_background">#EAF1F7</color>
+</resources>

@@ -295,6 +295,45 @@ fn strip_label(raw: &str) -> String {
     }
 }
 
+/// 本章页里 `sources` 的镜像章节页（同一话在别家站），只留 http(s)。
+/// 结构是 `"sources":[{sourceID,sourceName,url},...]`，紧接着才是
+/// `"images":[...]`，所以先截出 sources 那一段再取 url。
+fn mirror_pages(page: &str) -> Vec<String> {
+    let block = match must_re(r#"(?s)\\"sources\\":\[(.*?)\]"#).captures(page) {
+        Some(caps) => caps[1].to_string(),
+        None => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for caps in must_re(r#"\\"url\\":\\"(https?://[^\\"]+)\\""#).captures_iter(&block) {
+        let url = caps[1].to_string();
+        if url.contains(".jpg") || url.contains(".webp") || url.contains(".png") {
+            continue;
+        }
+        if !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// 镜像页里的正文图：常见的 img src（jpg/jpeg/png/webp），去掉站点
+/// logo / 广告位这类小图与重复项，保持页面顺序。
+fn images_from_mirror(page: &str) -> Vec<String> {
+    let re = must_re(r#"(?:data-src|data-original|src)="(https?://[^"]+?\.(?:jpg|jpeg|png|webp))""#);
+    let mut out: Vec<String> = Vec::new();
+    for caps in re.captures_iter(page) {
+        let img = caps[1].to_string();
+        let lower = img.to_lowercase();
+        if lower.contains("logo") || lower.contains("avatar") || lower.contains("banner") {
+            continue;
+        }
+        if !out.contains(&img) {
+            out.push(img);
+        }
+    }
+    out
+}
+
 pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
     let url = strip_label(video_id);
     if url.starts_with("pics://") {
@@ -319,6 +358,23 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
             None => groups.push((sid, vec![(sort_idx, img)])),
         }
     }
+    // 有些章（预告、番外）本页 images 是空的：本页 chapter 里带着
+    // `sources`（同一话在别家镜像站的页），去镜像页把图捞回来，
+    // 不让用户点开就是一片空白。
+    if groups.is_empty() {
+        let mirrors = mirror_pages(&page);
+        for mirror_url in mirrors.iter().take(3) {
+            let mirror = fetch(mirror_url).await;
+            let picked = images_from_mirror(&mirror);
+            if picked.len() >= 3 {
+                let imgs: Vec<String> = picked;
+                return Ok(json!({
+                    "url": format!("pics://{}", imgs.join("&&")),
+                    "header": {"User-Agent": UA, "Referer": format!("{BASE_URL}/")},
+                }));
+            }
+        }
+    }
     let mut best: Vec<(i64, String)> = Vec::new();
     for (_, list) in &groups {
         if best.is_empty() || list.len() > best.len() {
@@ -336,6 +392,18 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_pages_only_keeps_http_chapter_links() {
+        // 真页面里是「转义过的 JSON」：键值两侧都带反斜杠。
+        let page = r#"\"sources\":[{\"sourceID\":\"65efcc1b275f155cf610bc8b\",\"sourceName\":\"FREEXCOMIC\",\"url\":\"https://www.wzd1.cc/chapter/57860\"},{\"sourceID\":\"654d947c462fad0a45dd6b31\",\"sourceName\":\"NNHANMAN\",\"url\":\"https://nnhm7.com/comic/x/chapter-1.html\"}],\"images\":[]"#;
+        let mirrors = mirror_pages(page);
+        assert_eq!(mirrors.len(), 2);
+        assert_eq!(mirrors[0], "https://www.wzd1.cc/chapter/57860");
+        // 图片直链不该被当成镜像章节页。
+        let only_images = r#"\"sources\":[{\"url\":\"https://img.nnpic.xyz/a.jpg\"}],"#;
+        assert!(mirror_pages(only_images).is_empty());
+    }
 
     #[test]
     fn api_list_filters_and_cover_rule() {

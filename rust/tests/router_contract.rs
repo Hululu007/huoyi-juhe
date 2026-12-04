@@ -245,13 +245,6 @@ fn rest_paths_match_the_go_route_table() {
             vec![("tab_type", "2")],
         ),
         (
-            // 番茄 UGC 短故事信息流（2026-12-03 接入）：游标参数原样透传。
-            "/api/v1/recommend/ugc-stories",
-            vec![("offset", "0"), ("session_id", "s1")],
-            "ugc_stories",
-            vec![("offset", "0"), ("session_id", "s1")],
-        ),
-        (
             // 服务端频道表（F08）：同一上游路径，但不挑单个 tab，
             // 客户端要整份 `tab_item`。
             "/api/v1/recommend/channels",

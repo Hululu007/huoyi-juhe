@@ -238,10 +238,9 @@ class ActressMytvBind {
   MytvBindResult? _cached;
   Future<MytvBindResult>? _pending;
 
-  /// 「刚重新授权过」一次性标记：下一次镜像同步强制重拷主
-  /// 库（提供方给不出元数据时戳记比不出变化，重新授权是
-  /// 用户明说「文件换了」的信号，见 ActressDbMirror 类注
-  /// 释）。同步消费一次即清。
+  /// 重新授权后的一次性标记：下一次镜像同步强制重拷主库。
+  /// 元数据不可见的机型（提供方不给大小/时间戳）换了同名文件
+  /// 时戳记比不出变化，这是那条路的换文件兜底（导入加固批）。
   bool _forceMirrorRecopyOnce = false;
 
   /// 上次解析结果（首次解析前为空）。
@@ -357,6 +356,23 @@ class ActressMytvBind {
     );
   }
 
+  /// 当前是否运行在 iOS（平台注入缝的公开读口，供统一权限
+  /// 提醒等界面决策使用）。
+  bool get isIOSPlatform => _isIOS();
+
+  /// “所有文件访问权限”是否已经授予。统一权限提醒每次展示
+  /// 前都先走这里，已授予就不再打扰；iOS 无此概念恒回 false，
+  /// 调用方须先用 [isIOSPlatform] 排除 iOS，不能把 false 当成
+  /// 未授予去弹窗。通道异常按未查到处理、回 false。
+  Future<bool> hasAllFilesAccess() async {
+    if (_isIOS()) return false;
+    try {
+      return await _hasAllFilesAccess();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 打开系统“所有文件访问权限”设置页（走 fqapp/public_folder
   /// 真通道）。回 true = 设置页打开了；false = 打不开（容器无
   /// 承接方等），界面据此给手动路径文案，不许静默无反应。
@@ -365,18 +381,6 @@ class ActressMytvBind {
     if (_isIOS()) return false;
     try {
       return await _requestAllFilesAccess();
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// 是否已授予“所有文件访问权限”（界面据此把开启入口置灰
-  /// 显已开启）。iOS 无此概念，恒回 false 且不调通道；查询
-  /// 失败按未授予处理，不抛错。
-  Future<bool> hasAllFilesAccess() async {
-    if (_isIOS()) return false;
-    try {
-      return await _hasAllFilesAccess();
     } catch (_) {
       return false;
     }
@@ -392,8 +396,10 @@ class ActressMytvBind {
     final uri = picked?['uri']?.toString() ?? '';
     if (uri.isEmpty) return false;
     await ActressDbGrantStore.saveTree(uri);
+    // 新授权落档即回收：持久授权只留存档里在用的（目录+单
+    // 文件各一份），旧目录的授权不攒着撞上限（导入加固批）。
     _forceMirrorRecopyOnce = true;
-    await _prunePersistedGrants();
+    await releaseTemporaryGrants();
     return true;
   }
 
@@ -409,23 +415,23 @@ class ActressMytvBind {
       picked?['name']?.toString() ?? '',
     );
     _forceMirrorRecopyOnce = true;
-    await _prunePersistedGrants();
+    await releaseTemporaryGrants();
     return true;
   }
 
-  /// 持久授权配额回收（2026-12-01 导入闪退修复批）：原生侧
-  /// 每次授权都新拿一份持久授权、从不释放，攒满安卓上限后
-  /// 新授权静默失效。这里在每次新授权落档后把保留集收敛到
-  /// 存档里的目录＋单文件两份，其余全释放。失败静默（回收
-  /// 是尽力而为，不挡授权本身）。
-  Future<void> _prunePersistedGrants() async {
-    try {
-      final grants = await ActressDbGrantStore.load();
-      await _storageAccess.prunePersistedGrants([
-        if (grants.treeUri != null) grants.treeUri!,
-        if (grants.fileUri != null) grants.fileUri!,
-      ]);
-    } catch (_) {}
+  /// 回收临时授权：把持久授权收敛到存档里在用的目录+单文件
+  /// 两份，其余全释放。选文件拷贝类流程（挂载、选其他文件、
+  /// 列表页导入）拷完调它，把刚拿的那份临时授权当场放掉。
+  /// iOS 无此概念，空操作。
+  Future<void> releaseTemporaryGrants() async {
+    if (_isIOS()) return;
+    final grant = await ActressDbGrantStore.load();
+    await _storageAccess.prunePersistedGrants(
+      keepUris: {
+        if (grant.treeUri != null) grant.treeUri!,
+        if (grant.fileUri != null) grant.fileUri!,
+      },
+    );
   }
 
   static Future<Directory> _defaultDocumentsDir() async {
@@ -671,10 +677,10 @@ class ActressMytvBind {
       final mirror = ActressDbMirror(access: _storageAccess);
       ActressMirrorResult? result;
       String? displayName;
-      final forceRecopy = _forceMirrorRecopyOnce;
-      _forceMirrorRecopyOnce = false;
       if (grant.treeUri != null &&
           await _storageAccess.hasGrant(grant.treeUri!)) {
+        final forceRecopy = _forceMirrorRecopyOnce;
+        _forceMirrorRecopyOnce = false;
         result = await mirror.sync(
           documentsDir: docs,
           treeUri: grant.treeUri,
@@ -683,6 +689,8 @@ class ActressMytvBind {
       } else if (grant.fileUri != null &&
           await _storageAccess.hasGrant(grant.fileUri!)) {
         final name = grant.fileName ?? 'picked.db';
+        final forceRecopy = _forceMirrorRecopyOnce;
+        _forceMirrorRecopyOnce = false;
         result = await mirror.sync(
           documentsDir: docs,
           fileDoc: ActressDbDocument(

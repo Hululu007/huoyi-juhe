@@ -84,7 +84,7 @@ class _JavdbImageState extends State<JavdbImage> {
     final bytes = _bytes;
     if (bytes != null) return Image.memory(bytes, fit: widget.fit);
     return Container(
-      color: AvStyle.fieldFill,
+      color: AvStyle.softBg,
       alignment: Alignment.center,
       child: Icon(
         _failed ? Icons.broken_image_outlined : Icons.image_outlined,

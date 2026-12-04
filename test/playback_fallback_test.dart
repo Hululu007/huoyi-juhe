@@ -105,10 +105,6 @@ void main() {
       );
       expect(
         controller.advance(PlaybackFailureKind.network),
-        PlaybackFallbackStep.backupUrl,
-      );
-      expect(
-        controller.advance(PlaybackFailureKind.network),
         PlaybackFallbackStep.switchVariant,
       );
       expect(
@@ -118,25 +114,6 @@ void main() {
       expect(controller.advance(PlaybackFailureKind.decode), isNull);
       expect(controller.hasUntried, isFalse);
       expect(controller.attemptOrder, PlaybackFallbackStep.values);
-    });
-
-    test('收窄阶梯：无备用地址时去掉 backupUrl 步', () {
-      final controller = PlaybackFallbackController();
-      controller.configure(
-        ladder: const [
-          PlaybackFallbackStep.refreshSource,
-          PlaybackFallbackStep.switchVariant,
-          PlaybackFallbackStep.decoderSoft,
-        ],
-      );
-      expect(
-        controller.advance(PlaybackFailureKind.network),
-        PlaybackFallbackStep.refreshSource,
-      );
-      expect(
-        controller.advance(PlaybackFailureKind.network),
-        PlaybackFallbackStep.switchVariant,
-      );
     });
 
     test('档位拦截：off 档第一步就回 null 且不记已试', () {

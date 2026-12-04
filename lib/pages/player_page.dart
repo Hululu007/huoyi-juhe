@@ -1,4 +1,5 @@
 import '../services/desktop_platform.dart';
+import '../services/hongguo_fallback.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
 import 'dart:async';
@@ -19,7 +20,7 @@ import 'detail_page.dart' show openBookDetail;
 import 'series_detail_page.dart' show SeriesDetailPage;
 import '../services/api_client.dart';
 import '../services/backend_transport.dart' show BackendRequest;
-import '../services/bytevc2_transcode.dart';
+import '../services/cultivation.dart';
 import '../services/decoder_compatibility.dart';
 import '../services/hongguo_account_sync.dart';
 import '../services/intro_outro_skip.dart';
@@ -27,7 +28,11 @@ import '../services/playback_resume.dart';
 import '../services/player_panel_preferences.dart';
 import '../services/playlet_interaction_posting.dart';
 import '../services/watched_episodes.dart';
+import '../services/nonvideo_play.dart';
+import '../services/screen_awake.dart';
 import 'listen_mode_page.dart';
+import 'pics_viewer_page.dart';
+import 'reader_page.dart';
 import '../services/episode_source_cache.dart';
 import '../services/fair_memory.dart';
 import '../services/drama_cache_preferences.dart';
@@ -38,8 +43,6 @@ import 'drama_download_sheet.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart';
 import '../services/pip_window.dart';
-import '../services/drama_playback.dart';
-import '../services/hongguo_fallback.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_tracks.dart';
 import '../services/subtitle_sub_convert.dart';
@@ -55,6 +58,7 @@ import '../services/player_menu_preferences.dart';
 import '../services/player_sleep_timer.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/hls_ad_filter.dart';
+import '../services/fixad_m3u8.dart';
 import '../services/danmaku_xml.dart';
 import '../services/player_style_config.dart';
 import '../services/quality_memory.dart';
@@ -74,6 +78,7 @@ import '../widgets/player/player_feedback.dart';
 import '../widgets/player/player_split_panel.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/video_player_chrome.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 part 'player_page_preload.dart';
 part 'player_page_progress.dart';
@@ -99,6 +104,12 @@ class PlayerPage extends StatefulWidget {
   /// 只按 bookId 存（平台剧 id 本身全局唯一）。
   final String? sourceScopeId;
 
+  /// 本集取到的地址播放失败时回调：取流层若在页外还有一层解析缓存
+  /// （站源的 DramaPlaySourceCache），由入口方据此逐出该集缓存，
+  /// 保证静默重试与手动重试都重新解析、不拿死地址重播。页内的
+  /// [_sources] 失效由本页自己在 _fail 里做，两层缺一不可。
+  final void Function(Chapter episode)? onSourceFailed;
+
   /// 底部 band 装饰数据的可注入 loader（默认走 ApiClient，best-effort：
   /// 失败就缺省，不打扰播放）。测试注入用。
   final Future<SeriesDetail> Function(String bookId)? seriesLoader;
@@ -116,6 +127,12 @@ class PlayerPage extends StatefulWidget {
   /// 官方短剧播放页形态（`apf.xml`）：竖屏无运输条、单击=播放/暂停。
   /// 详情页的电影/电视剧走通用形态（默认 false）。
   final bool shortSeries;
+
+  /// 修为记账分类：短剧 feed / 全集播放页进来的短剧记 drama，
+  /// 详情页 / 阅读器内打开的影视记 video（默认）。shortSeries 只
+  /// 决定播放器形态，不区分短剧与影视（详情页的影视也走短剧形态），
+  /// 所以记账分类要调用方显式传，不能从 shortSeries 推。
+  final CultivationCategory cultivationCategory;
 
   /// 播放页信息层的 AI 声明行。
   final bool aiGenerated;
@@ -143,14 +160,13 @@ class PlayerPage extends StatefulWidget {
   final DramaDownloader? downloader;
   final DramaDownloadStore? store;
 
+  /// 番茄主线取流失败（报错/超时/空地址）时的红果兜底：默认走红果
+  /// 网页线（[HongguoFallback]），测试可注入假实现。
+  final Future<EpisodeSource?> Function(Chapter episode)? hongguoFallback;
+
   /// 互动发表层的可注入实现（默认走真实接口）。测试注入用，与
   /// [danmakuFetcher] 同一套缝。
   final PlayletInteractionPosting? interactionPosting;
-
-  /// 红果兜底取流的可注入实现（测试用）；缺省用
-  /// [HongguoFallbackService.instance]。只有番茄官方链
-  /// （contentLoader 为空）的短剧页会用到，见 _tryHongguoFallback。
-  final HongguoFallbackService? hongguoFallback;
 
   const PlayerPage({
     super.key,
@@ -166,19 +182,21 @@ class PlayerPage extends StatefulWidget {
     this.historyStore,
     this.loadDiagnostics,
     this.sourceScopeId,
+    this.onSourceFailed,
     this.seriesLoader,
     this.initialSeriesDetail,
     this.danmakuFetcher,
     this.hotCommentsLoader,
     this.interactionPosting,
-    this.hongguoFallback,
     this.shortSeries = false,
+    this.cultivationCategory = CultivationCategory.video,
     this.aiGenerated = false,
     this.openFullScreen = false,
     this.popOnFullscreenExit = false,
     this.onAddToShelf,
     this.downloader,
     this.store,
+    this.hongguoFallback,
   });
 
   @override
@@ -214,6 +232,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   PlayerFailureReport? _failureReport;
   String _versionText = '';
   int _loadGeneration = 0;
+
+  /// 红果兜底生效的提示本页只弹一次（每集都弹会盖住画面）。
+  bool _hongguoNoticed = false;
+
+  /// 最近一次红果兜不到的原因与它放出的集数（用来把失败提示说具体）。
+  HongguoMiss _hongguoMiss = HongguoMiss.none;
+  int _hongguoCoveredEpisodes = 0;
+
+  /// 非视频内容改道只做一次：预取与回退阶梯会重复取流，别连推好几个页面。
+  bool _nonVideoRouted = false;
 
   final Stopwatch _watchTime = Stopwatch();
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -254,20 +282,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 最近一次失败的分类由 _fail 写入，静默重试按它问阶梯。
   final PlaybackFallbackController _fallback = PlaybackFallbackController();
   PlaybackFailureKind _lastFailureKind = PlaybackFailureKind.other;
-
-  /// 红果兜底（见 hongguo_fallback.dart）：最近一次装载里取址阶段
-  /// 失败的那一集 itemId（_loadVideo 在 _episodeSource 抛错时写、
-  /// 每次装载先清）。_fail 靠它区分「没拿到源」与播放器/解码阶段
-  /// 的失败——兜底只接前者。
-  String? _addressFailureItemId;
-
-  /// 已对哪一集试过红果兜底（本页会话内每集最多一次；非静默装载
-  /// 时清除该集记录，手动重试/切回本集可以再试）。
-  final Set<String> _hongguoFallbackTried = <String>{};
-
-  /// 红果兜底已取到的播放源（按 itemId）：本集后续装载（阶梯
-  /// 重试、切档重建）直接用它，不再回番茄链重复撞墙。
-  final Map<String, EpisodeSource> _hongguoFallbackSources = {};
 
   /// 首帧看门狗（F1）：create 后 arm、首帧到即解除；到期未出首帧
   /// 以 FirstFrameTimeoutException 走 _fail。此前这一段完全无界：
@@ -358,6 +372,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Duration _duration = Duration.zero;
   bool _playing = false;
 
+  /// 本页在「屏幕常亮」账本上的持有者名（见 [ScreenAwake]）。
+  final String _screenAwakeOwner = ScreenAwake.owner('player');
+
   /// 本机是否支持系统画中画（initState 异步查一次，未知前按不支持、
   /// 小窗钮不摆）。与 #24 悬浮窗是两套机制，见 [PipWindowService]。
   bool _pipSupported = false;
@@ -400,7 +417,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 小米公平运行内存：KILL 广播到达时刷一次播放进度，避免被杀丢进度。
     _unregisterFairMemoryFlush = FairMemoryService.instance
         .registerFlushHandler(_persistProgress);
-    unawaited(NativePlayer.setKeepScreenOn(true).catchError((Object _) {}));
+    // 看剧期间不许系统按超时息屏；走统一账本，和阅读页/短剧 feed 不互踩。
+    unawaited(ScreenAwake.set(_screenAwakeOwner, true));
     unawaited(PlayerPreferences.loadFloatingWindow());
     unawaited(PlayerPreferences.loadPipAutoEnter());
     unawaited(_loadPipSupport());
@@ -441,17 +459,54 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
     }());
     _sources = EpisodeSourceCache(
-      loader: (episode) async => EpisodeSource.fromResponse(
-        await (widget.contentLoader?.call(episode) ??
-            ApiClient.instance.content(
-              episode.itemId,
-              tab: '短剧',
-              mode: 'stream',
-              // 装了内置转码器就声明自己吃 bytevc2：核心才会把这一档的
-              // 地址给出来，否则仍是原来的拒绝结论。
-              transcode: await Bytevc2TranscodeService.instance.available(),
-            )),
-      ),
+      loader: (episode) async {
+        // 这部剧先前已经证明番茄取不到、靠红果兜上的，就别再空等番茄那条：
+        // 直接先问红果，红果也给不出才回番茄主线重试一遍。
+        if (widget.contentLoader == null && hongguoProvenFor(_fallbackTitle())) {
+          final early = await _resolveHongguoFallback(episode);
+          if (early != null) return early;
+        }
+        try {
+          final payload = await (widget.contentLoader?.call(episode) ??
+              ApiClient.instance.content(
+                episode.itemId,
+                tab: '短剧',
+                mode: 'stream',
+                timeout: ApiClient.dramaPlayTimeout,
+              ));
+          // 站源给的若不是视频（小说正文 / 漫画图集 / 听书音频），别交给
+          // 视频内核（fromResponse 只认 http/https，会直接抛「获取播放
+          // 地址失败」）。这里就地改道到对应页面，播放页自己退出。
+          if (widget.contentLoader != null) {
+            final rawUrl = _rawPlayUrlOf(payload);
+            final kind = rawUrl == null
+                ? PlayUrlKind.video
+                : classifyPlayUrl(rawUrl);
+            if (kind != PlayUrlKind.video) {
+              _scheduleNonVideoRoute(kind, episode);
+              throw const ApiException('这一集不是视频，已切到对应页面');
+            }
+          }
+          return EpisodeSource.fromResponse(payload);
+        } catch (error) {
+          // 主线拿不到可播地址（报错/超时/空地址）才走红果备线；
+          // 兜到就用真地址，兜不到按下面分两句说清：番茄主线自己的接口
+          // 现在对匿名设备一律回 200 空 body，报「视频取流失败」等于什么
+          // 都没说；站点 loader 的错误则原样上抛（那是站点自己的话）。
+          final fallback = await _resolveHongguoFallback(episode);
+          if (fallback != null) return fallback;
+          if (widget.contentLoader == null) {
+            // 番茄主线现在对匿名设备一律回空，红果兜不到时把到底是哪种情况
+            // 说清楚：是没这部剧，还是有剧但这集超出红果放出的范围。
+            throw ApiException(
+              _hongguoMiss == HongguoMiss.beyondEpisodeRange
+                  ? '番茄线路暂时不可用；红果只放出前 $_hongguoCoveredEpisodes 集，这一集没有'
+                  : '番茄线路暂时不可用，红果也没找到这部剧',
+            );
+          }
+          rethrow;
+        }
+      },
     );
     if (widget.eps.isEmpty) {
       _error = PlaybackIssue.empty;
@@ -463,6 +518,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_loadDanmakuPreference());
     unawaited(_loadDanmakuSettings());
     unawaited(_loadPlaybackControlPreferences());
+    // FIXAD 开关值预热：菜单构建读的是同步通知值，进页先加载
+    // 一次落盘值，避免上次会话开着而菜单首开显示为关。
+    unawaited(FixAdPreference.load());
     // 进度心跳每秒喂一次调度器：进预取区间补拉下一批、落未覆盖处补数。
     // 不挂在 200ms 进度流上，也不逐帧（上批逐帧滚动只属于渲染层）。
     _danmakuProgressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -1259,7 +1317,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final controller = TextEditingController();
     final url = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => XpAlertDialog(
         title: const Text('输入弹幕 XML 地址'),
         content: TextField(
           controller: controller,
@@ -1396,7 +1454,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
-    unawaited(NativePlayer.setKeepScreenOn(false).catchError((Object _) {}));
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     unawaited(_stopFloating());
     _progressTimer?.cancel();
     _prefetchTimer?.cancel();
@@ -1858,14 +1916,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   /// [silent] 是 [_retrySilently] 发起的重试：不重置重试次数，
-  /// [avoidVariant] 是刚失败的那一档清晰度，
-  /// [useBackup] 是回退阶梯的换备用地址步（同档另一 CDN 路径）。
+  /// [avoidVariant] 是刚失败的那一档（清晰度名；站源主地址不在
+  /// variants 表里时传主地址本身，见 variantAfterFailure）。
   Future<void> _loadVideo({
     bool refresh = false,
     bool autoplay = true,
     bool silent = false,
     String? avoidVariant,
-    bool useBackup = false,
   }) async {
     if (!mounted || _switchingSeries || widget.eps.isEmpty) return;
     _loadTrace?.finish('superseded');
@@ -1876,10 +1933,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _silentRetryUntil = DateTime.now().add(_silentRetryWindow);
       // 新的一集一次回退会话（A6）：阶梯已试清零，档位保持已读值。
       _fallback.reset();
-      // 手动重试/切集重进本集：红果兜底的「已试」随回退会话一起清零。
-      _hongguoFallbackTried.remove(episode.itemId);
     }
-    _addressFailureItemId = null;
     _lastAutoplay = autoplay;
     final trace = _loadTrace = _diagnostics.begin(
       attempt: generation,
@@ -1938,20 +1992,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         source = warmSource;
         renditionHeight = warm!.renditionHeight;
       } else {
-        try {
-          (source, renditionHeight) = await _episodeSource(
-            episode,
-            refresh: refresh,
-            avoidVariant: avoidVariant,
-            useBackup: useBackup,
-            trace: trace,
-          );
-        } catch (_) {
-          // 取址阶段失败标记：红果兜底只认这类失败（源侧全门回绝
-          // 时倒在拿地址这一步），播放器/解码阶段的失败不归它管。
-          _addressFailureItemId = episode.itemId;
-          rethrow;
-        }
+        (source, renditionHeight) = await _episodeSource(
+          episode,
+          refresh: refresh,
+          avoidVariant: avoidVariant,
+          trace: trace,
+        );
       }
       if (!_current(generation)) {
         await adopted?.dispose();
@@ -1966,8 +2012,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _fallback.configure(
         ladder: <PlaybackFallbackStep>[
           PlaybackFallbackStep.refreshSource,
-          if (source.backupUrl.isNotEmpty && source.backupUrl != source.url)
-            PlaybackFallbackStep.backupUrl,
           if (source.variants.any((v) => v.url != source.url))
             PlaybackFallbackStep.switchVariant,
           if (DecoderPreferenceCache.current !=
@@ -2184,7 +2228,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         // A paused episode must not keep re-stamping its history record.
         // 5s 心跳与听书页一致：暂停/切集/退出都另有即时保存，只在这里兜底。
-        if (_playing) unawaited(_persistProgress());
+        if (_playing) {
+          unawaited(_persistProgress());
+          // 修为记账（2026-12-01 恢复）：在播每 5 秒记 5 秒活动时长。
+          unawaited(
+            CultivationService.instance.addSeconds(
+              widget.cultivationCategory,
+              5,
+            ),
+          );
+        }
         // 系统画中画参数保鲜：自动进窗靠原生持有的这份参数（比例随
         // 尺寸到手刷新、播放态随暂停/恢复刷新），5 秒一同步足够。
         unawaited(
@@ -2246,138 +2299,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       },
     );
     _sources.invalidate(widget.eps[_index].itemId);
-    // 站点链的进程级取址缓存同步逐出：不逐出的话，下面的静默重试与
-    // 回退阶梯经 contentLoader 取址时会瞬间命中同一条死地址（诊断
-    // 样本 address=0ms 的成因），刷新形同没刷、阶梯全灭。
-    final scopeId = widget.sourceScopeId;
-    if (scopeId != null && scopeId.isNotEmpty) {
-      DramaPlaySourceCache.instance.invalidate(
-        siteId: scopeId,
-        seriesId: widget.bookId,
-        videoId: widget.eps[_index].itemId,
-      );
-    }
-    if (_tryHongguoFallback(error, generation)) return;
+    // 页外解析缓存（站源）同步逐出：否则重试时页内缓存虽已失效，
+    // loader 仍会命中页外缓存把同一条死地址秒回（取址阶段 0ms）。
+    widget.onSourceFailed?.call(widget.eps[_index]);
     if (_retrySilently()) return;
     if (_tryPostDisplayDecoderFallback()) return;
-    _finishFailure(error, generation);
-  }
-
-  /// 红果兜底接管判定（口径见 hongguo_fallback.dart 的
-  /// shouldAttemptHongguoFallback）：番茄官方链短剧页、取址阶段
-  /// 失败、还没出过画面、本集没试过兜底，且回退阶梯的换新地址步
-  /// 已经试过（或阶梯被档位拦住/已走完）时，接管这次失败去红果
-  /// 按剧名＋集序取同集正片。接管返回 true 后本次 _fail 不再往下
-  /// 走：兜底取到源就换源重播，取不到由 _runHongguoFallback 按
-  /// 「本集暂无可播放的源」归口收尾，不再空转剩余阶梯步（换备用/
-  /// 换变体/换解码都得先有源，对取址定局失败是空转——诊断批
-  /// 2026-12-02 建议 4）。
-  bool _tryHongguoFallback(Object error, int generation) {
-    if (widget.eps.isEmpty) return false;
-    final episode = widget.eps[_index];
-    final mode = _fallback.mode;
-    if (!shouldAttemptHongguoFallback(
-      isFanqieChainPage: widget.contentLoader == null,
-      shortSeries: widget.shortSeries,
-      addressStageFailure: _addressFailureItemId == episode.itemId,
-      hasDisplayed: _hasDisplayed,
-      alreadyTried: _hongguoFallbackTried.contains(episode.itemId),
-      refreshRetried: _fallback.attemptOrder.contains(
-        PlaybackFallbackStep.refreshSource,
-      ),
-      ladderCanStillAdvance:
-          mode.allows(_lastFailureKind) && _fallback.hasUntried,
-      allowedByFallbackMode:
-          mode == PlaybackFallbackMode.all ||
-          mode == PlaybackFallbackMode.playerOnly,
-    )) {
-      return false;
-    }
-    _hongguoFallbackTried.add(episode.itemId);
-    unawaited(_runHongguoFallback(error, generation));
-    return true;
-  }
-
-  Future<void> _runHongguoFallback(Object error, int generation) async {
-    final index = _index;
-    final episode = widget.eps[index];
-    DramaPlaySource? source;
-    try {
-      source =
-          await (widget.hongguoFallback ?? HongguoFallbackService.instance)
-              .fetchEpisode(
-                title: widget.title,
-                episodeIndex: index,
-                expectedEpisodeCount: widget.eps.length,
-              )
-              .timeout(const Duration(seconds: 20));
-    } catch (_) {
-      source = null;
-    }
-    if (!mounted || !_current(generation) || _index != index) return;
-    if (source == null) {
-      // 番茄五道门全回绝、红果也取不到同集正片：本质是这一集现
-      // 在没有可播的源，按 unavailable 归口，不再把核心自产的
-      // 500 显示成「播放服务暂时不可用」误导成我方服务宕机
-      // （诊断批 2026-12-02 建议 3）。
-      _finishFailure(
-        error,
-        generation,
-        issueOverride: PlaybackIssue.unavailable,
-      );
-      return;
-    }
-    _hongguoFallbackSources[episode.itemId] = _hongguoEpisodeSource(source);
-    PlayerToast.show(context, '番茄线路暂不可用，已切换红果兜底线路');
-    await _loadVideo(refresh: true, autoplay: _lastAutoplay, silent: true);
-  }
-
-  /// 红果兜底源 → 播放页的 EpisodeSource：主地址同名挂一档
-  /// 「红果兜底」变体，清晰度/线路面板里当前线路就显示这个名字，
-  /// 菜单与播放信息弹窗的来源标注也据此认（见 _embedSourceLabel）。
-  EpisodeSource _hongguoEpisodeSource(DramaPlaySource source) {
-    return EpisodeSource(
-      source.url,
-      source.keyHex,
-      [
-        EpisodeVariant(
-          name: '红果兜底',
-          url: source.url,
-          keyHex: source.keyHex,
-          height: 0,
-        ),
-        for (final variant in source.variants)
-          if (variant.url != source.url)
-            EpisodeVariant(
-              name: variant.name,
-              url: variant.url,
-              keyHex: variant.keyHex,
-              height: variant.height,
-            ),
-      ],
-      null,
-      source.subs,
-    );
-  }
-
-  /// 失败收尾：冻结失败报告、拆播放器、亮错误卡。[issueOverride]
-  /// 只给红果兜底也失败时用（文案归口，见 _runHongguoFallback）。
-  void _finishFailure(
-    Object error,
-    int generation, {
-    PlaybackIssue? issueOverride,
-  }) {
     _prefetchTimer?.cancel();
     _prefetchTimer = null;
     // 失败报告在拆播放器前冻结：重试与切集都不能改掉这次失败的现场
     // （上游 #497 同口径；样本只认同一次尝试、同集数、结果为 error 的那份）。
-    final issue = issueOverride ?? PlaybackIssue.fromError(error);
-    final errorCode = error is NativePlaybackException ? error.errorCode : null;
-    final httpStatusCode = switch (error) {
-      NativePlaybackException() => error.httpStatusCode,
-      ApiException() => error.statusCode,
-      _ => null,
-    };
+    final issue = PlaybackIssue.fromError(error);
     final sample = _diagnostics.latestSample;
     final failureReport = PlayerFailureReport(
       version: _versionText,
@@ -2579,6 +2510,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // 官方在暂停时写 video_progress：心跳改成 5s 后不能只靠它兜底。
         if (_playing && !playing) unawaited(_persistProgress());
         if (_playing != playing) setState(() => _playing = playing);
+        // 暂停就放开常亮，让系统锁屏照常生效。
+        unawaited(ScreenAwake.set(_screenAwakeOwner, playing));
         _syncWatchClock();
         _updatePrefetch();
         // 悬浮窗通知里的播放状态跟着变（系统按最后同步的位置 + 倍速外推）。
@@ -2605,7 +2538,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
         unawaited(_persistProgress());
-        // （修为记账已随游戏整套删除摘除，看完短剧只记进度。）
+        // 修为记账（2026-12-01 恢复）：看完一集即入账。
+        unawaited(
+          CultivationService.instance.addDramaEpisodeCompleted(),
+        );
         // 定时停止（集数档/分钟档到期）：本集播完即停，不再自动进下一集。
         // 放在 `_paging` 分支之前：切集手势拖住时也不能把到期的定时带过去。
         if (_sleepTimer.episodeEnded()) {
@@ -2679,7 +2615,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final seconds =
         _watchTime.elapsedMicroseconds / Duration.microsecondsPerSecond;
     _watchTime.reset();
-    // 观看时长只记进历史进度（修为记账已随游戏整套删除摘除）。
+    // 观看时长只记进历史进度；修为记账已随 2026-11-29 燃料
+    // 更换摘除（修为只来自游戏爆女优入库）。
     return _history.save(history, watchedSeconds: seconds);
   }
 
@@ -2806,7 +2743,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _showPipPermissionGuide() async {
     final goSettings = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => XpAlertDialog(
         title: const Text(PipWindowService.permissionGuideTitle),
         content: const Text(PipWindowService.permissionGuideBody),
         actions: [
@@ -2973,6 +2910,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       adBlockEnabled: AdBlockPreference.enabledListenable.value,
       onAdBlockChanged: (value) =>
           unawaited(AdBlockPreference.setEnabled(value)),
+      // 智能去广告（FIXAD）：与 DS 三点面板同口径——写同一 Pref，
+      // 在播切换保进度重载，当前集按新开关值重新走取源收口（开→
+      // 包 /fixad 清洗，关→直链原样）。与上方「去广告」（B1 代理
+      // 内过滤）两套机制、互不影响。
+      fixAdEnabled: FixAdPreference.enabledListenable.value,
+      onFixAdChanged: (value) {
+        unawaited(FixAdPreference.setEnabled(value));
+        unawaited(_loadVideo(refresh: true));
+      },
       fallbackMode: _fallback.mode,
       onFallbackModeChanged: (mode) {
         setState(() => _fallback.mode = mode);
@@ -3012,12 +2958,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   String _embedSourceLabel() {
     final scope = widget.sourceScopeId;
     if (scope != null && scope.isNotEmpty) return scope;
-    // 当前集走的是红果兜底源：来源标注如实写「红果兜底」，不冒充
-    // 番茄线路（兜底的可见标记之一，另一个是起播时的 toast）。
-    if (widget.eps.isNotEmpty &&
-        _hongguoFallbackSources.containsKey(widget.eps[_index].itemId)) {
-      return '红果兜底';
-    }
     return _seriesTitle.isNotEmpty ? _seriesTitle : widget.title;
   }
 
@@ -3245,14 +3185,161 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 番茄主线取不到这一集的地址时，按「剧名 + 集号」问红果网页端要
+  /// 同剧同集的正片地址。
+  ///
+  /// 判据是「这条播放页走的是番茄自己的 content 接口」——`contentLoader`
+  /// 为空就是 `ApiClient.content(tab:'短剧')`（红果与它同源同内容）。第三方
+  /// 影视/短剧聚合站一定带自己的 loader，那些站的剧名与红果大量重名，按名字
+  /// 匹配会串台，所以站点 loader 一律不兜。
+  ///
+  /// 12.8 之前的判据写成 `kind != '短剧'`，而 kind 实际是站点类型
+  /// （`video` / `manju`，见 drama_page 的 tab 映射），恒不等于 `短剧`，
+  /// 于是这条兜底从来没被执行过——番茄取流一空就只剩「取流失败」。
+  /// 兜不到返回 null，由原错误继续往上抛。
+  /// 兜底匹配用的剧名：详情加载到就用详情标题，否则退当前页标题。
+  String _fallbackTitle() => _seriesTitle.isNotEmpty ? _seriesTitle : widget.title;
+
+  /// 登记一次非视频改道：一帧后推对应页面（本帧里还在建播放器）。
+  void _scheduleNonVideoRoute(PlayUrlKind kind, Chapter episode) {
+    if (_nonVideoRouted) return;
+    _nonVideoRouted = true;
+    final resolved = widget.eps.indexOf(episode);
+    final index = resolved < 0 ? _index : resolved;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _routeNonVideoPlayback(kind, index);
+    });
+  }
+
+  /// 站源取流响应里的原始播放地址（不经过 [EpisodeSource.fromResponse]：  /// 那个封装只认 http/https，`novel://`、`pics://` 会被它当失败抛掉，
+  /// 分流要在它之前做）。
+  static String? _rawPlayUrlOf(Map<String, dynamic> payload) {
+    final data = payload['data'] is Map
+        ? Map<String, dynamic>.from(payload['data'] as Map)
+        : payload;
+    final raw = (data['video_url'] ?? data['main_url'] ?? '')
+        .toString()
+        .trim();
+    return raw.isEmpty ? null : raw;
+  }
+
+  /// 非视频内容改道：小说进阅读器、漫画进看图、听书进听书页。
+  ///
+  /// 只在站源取流（`contentLoader` 非空）回来是 `novel://` / `pics://` /
+  /// 音频直链时走这里；番茄内容永远是视频，不经过本方法。改道用
+  /// pushReplacement，播放页自己退出，用户按返回直接回详情页。
+  void _routeNonVideoPlayback(PlayUrlKind kind, int index) {
+    final loader = widget.contentLoader;
+    if (loader == null || widget.eps.isEmpty) return;
+    final start = index.clamp(0, widget.eps.length - 1);
+    Future<String> resolveUrl(Chapter chapter) async {
+      final payload = await loader(chapter);
+      return _rawPlayUrlOf(payload) ?? '';
+    }
+
+    final navigator = Navigator.of(context);
+    switch (kind) {
+      case PlayUrlKind.novel:
+        unawaited(
+          navigator.pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => ReaderPage(
+                bookId: widget.bookId,
+                title: widget.title,
+                cover: widget.cover,
+                chapters: widget.eps,
+                startIndex: start,
+                localOnly: true,
+                chapterLoader: (chapter) async =>
+                    parseNovelPayload(await resolveUrl(chapter)).content,
+                shelfItem: MediaItem(
+                  id: widget.bookId,
+                  title: widget.title,
+                  cover: widget.cover,
+                  author: '',
+                  badge: '',
+                  ep: '',
+                  kind: 'book',
+                  source: widget.sourceScopeId == null
+                      ? ''
+                      : 'engine:${widget.sourceScopeId}',
+                  seriesId: widget.bookId,
+                ),
+              ),
+            ),
+          ),
+        );
+      case PlayUrlKind.pics:
+        unawaited(
+          navigator.pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => PicsViewerPage(
+                seriesTitle: widget.title,
+                episodes: widget.eps,
+                startIndex: start,
+                resolve: (chapter) async =>
+                    parsePicsUrls(await resolveUrl(chapter)),
+              ),
+            ),
+          ),
+        );
+      case PlayUrlKind.audio:
+        unawaited(
+          navigator.pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => ListenModePage(
+                seriesTitle: widget.title,
+                coverUrl: widget.cover,
+                episodes: widget.eps,
+                initialIndex: start,
+                resolveSource: (chapter) async =>
+                    EpisodeSource(await resolveUrl(chapter)),
+              ),
+            ),
+          ),
+        );
+      case PlayUrlKind.video:
+        return;
+    }
+  }
+
+  Future<EpisodeSource?> _resolveHongguoFallback(Chapter episode) async {
+    final injected = widget.hongguoFallback;
+    if (injected != null) return injected(episode);
+    if (widget.contentLoader != null) return null;
+    final title = _fallbackTitle();
+    if (title.trim().isEmpty) return null;
+    var index = widget.eps.indexOf(episode);
+    if (index < 0) index = _index;
+    try {
+      final fallback = HongguoFallback();
+      final source = await fallback.resolve(
+        seriesTitle: title,
+        episodeIndex: index,
+      );
+      if (source == null) {
+        // 兜不到就把原因留下来，让播放失败的提示能说清是哪一种。
+        _hongguoMiss = fallback.miss;
+        _hongguoCoveredEpisodes = fallback.coveredEpisodes;
+      }
+      if (source != null) markHongguoProven(title);
+      if (source != null && mounted && !_hongguoNoticed) {
+        _hongguoNoticed = true;
+        // 一整页只提示一次：用户至少要知道画面来自红果，不是番茄自己给的。
+        PlayerToast.show(context, '番茄取流不通，本剧已切红果线路播放');
+      }
+      return source;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 听书页与播放页共用的取流入口：离线优先，在线走取流缓存。
   Future<EpisodeSource?> _resolveSource(Chapter episode) async {
     final offline = await _offlineSource(episode);
     if (offline != null) return offline;
-    return Bytevc2TranscodeService.playable(
-      episode,
-      await _sources.request(episode).future,
-    );
+    return _sources.request(episode).future;
   }
 
   /// 听视频（官方 `jm3.d0.y()` 的听书模式页语义）：视频页暂停，推入独立
@@ -3276,8 +3363,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           episodes: widget.eps,
           initialIndex: _index,
           resolveSource: _resolveSource,
-          // 跳过片头/片尾按作品账：与视频页同一作品身份。
-          skipBookId: widget.bookId,
         ),
       ),
     );

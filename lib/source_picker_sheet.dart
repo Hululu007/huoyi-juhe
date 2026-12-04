@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'widgets/series_detail/moyi_detail_theme.dart';
+import 'widgets/xp/xp_dialog_shell.dart';
 
 /// 站点切换公共弹窗：最小集移植（2026-11-24 直播列表任务新建）。
 ///
@@ -305,10 +306,12 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
       if (entries.isEmpty) continue;
       visible.add((title: group.title, entries: entries));
     }
-    return Dialog(
+    return XpDialogShell(
       key: const ValueKey('site-picker-dialog'),
-      backgroundColor: moyiSheetFill,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+      title: '选择站点',
+      maxWidth: 560,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+      contentColor: moyiSheetFill,
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: 560,

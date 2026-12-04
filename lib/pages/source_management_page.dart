@@ -6,19 +6,21 @@ import 'package:flutter/material.dart';
 
 import '../actress/actress_db_import.dart';
 import '../actress/actress_db_source.dart';
+import '../actress/actress_mytv_bind.dart';
+import '../actress/all_files_access_prompt.dart';
 import '../actress/import_job_service.dart';
 import '../actress/unified_import_page.dart';
 import '../services/file_text_picker.dart';
 import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
-import '../services/source_file_intake.dart';
-import '../services/builtin_stations.dart';
+import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/sql_text_stream.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'local_html_viewer_page.dart';
 import 'site_browse_page.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 站源管理的一级技术分组：按技术分，空组也保留（页里显示“暂无…”）。
 /// 预置内置站（extra['builtin'] == true）不在此表里，页里另起 jar 内置组；
@@ -148,7 +150,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     await SourceRegistry.instance.load();
     _lastFailure = await ImportFailureStore.read();
     if (mounted) setState(() => _loading = false);
-    await BuiltinStations.instance.syncBuiltinStations();
+    await SiteLibraryService.instance.ensureLoadedForRead();
+    await SourceRegistry.instance.syncSqlSites();
     await _refresh();
   }
 
@@ -157,17 +160,29 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   /// 照常跑。
   void _onJobState() {
     if (!mounted) return;
-    final phase = _jobService.state.value.phase;
-    if (phase == ImportJobPhase.succeeded &&
-        _lastJobPhase == ImportJobPhase.running) {
+    final state = _jobService.state.value;
+    final phase = state.phase;
+    final wasRunning = _lastJobPhase == ImportJobPhase.running;
+    if (phase == ImportJobPhase.succeeded && wasRunning) {
       unawaited(_afterImportSucceeded());
+    }
+    if (phase == ImportJobPhase.failed &&
+        wasRunning &&
+        (isAllFilesAccessDeniedText(state.error) ||
+            isAllFilesAccessDeniedText(state.detailError))) {
+      unawaited(
+        AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.databaseImport,
+        ),
+      );
     }
     _lastJobPhase = phase;
     setState(() {});
   }
 
   Future<void> _afterImportSucceeded() async {
-    await BuiltinStations.instance.syncBuiltinStations();
+    await SourceRegistry.instance.syncSqlSites();
     await _refresh();
   }
 
@@ -197,8 +212,35 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   /// 长列表里根本翻不到，等于没有入口。
   Future<void> _startUnifiedImport() async {
     if (_jobService.state.value.running) return;
-    final files = await _dbImportService.listMytvDbImportFiles();
+    final List<({String name, String path, int sizeBytes})> files;
+    try {
+      files = await _dbImportService.listMytvDbImportFiles();
+    } catch (e) {
+      if (!mounted) return;
+      if (isAllFilesAccessDeniedError(e)) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.mytvBind,
+        );
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入失败：${importFailureZh(e)}')),
+      );
+      return;
+    }
     if (!mounted) return;
+    if (files.isEmpty) {
+      final bind = await ActressMytvBind.instance.ensureBound();
+      if (!mounted) return;
+      if (bind.needsPermission) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.mytvBind,
+        );
+        return;
+      }
+    }
     final result = await Navigator.of(context).push<Object?>(
       MaterialPageRoute<Object?>(
         builder: (_) => UnifiedImportListPage(files: files),
@@ -261,6 +303,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final dispatch = UnifiedImportDispatch(
       source: ActressDbSource.instance,
       importService: _dbImportService,
+      siteLibrary: SiteLibraryService.instance,
     );
     await _jobService.start(
       sourceName: sourceName,
@@ -295,7 +338,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final result = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
+        builder: (dialogContext, setDialogState) => XpAlertDialog(
           backgroundColor: moyiSheetFill,
           title: const Text(
             '添加站源',
@@ -453,7 +496,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final result = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
+        builder: (dialogContext, setDialogState) => XpAlertDialog(
           backgroundColor: moyiSheetFill,
           title: const Text(
             '导入蜘蛛',
@@ -772,7 +815,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     try {
       picked = await pickTextFiles(
         label: '本地源文件',
-        extensions: ['py', 'json', 'html', 'htm', 'js'],
+        extensions: ['py', 'json', 'html', 'htm', 'js', 'xbpq'],
       );
     } catch (e) {
       if (!mounted) return;
@@ -788,7 +831,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     if (!mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => XpAlertDialog(
         backgroundColor: moyiSheetFill,
         title: const Text(
           '批量导入结果',
@@ -811,83 +854,12 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     );
   }
 
-  /// 从文件夹批量导入（2026-12-02）：系统目录授权后递归读取
-  /// .py/.json/.js/.html，一次灌进同一导入链；单个坏文件不中断整批。
-  /// 上限（500 个 / 单文件 8MB / 合计 40MB）由原生侧把关，超了在
-  /// 汇总末尾说明，不静默截断。
-  Future<void> _importFromFolder() async {
-    ({List<PickedTextFile> files, bool truncated}) picked;
-    try {
-      picked = await FolderSourceImport.pick();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('选文件夹失败：$e')));
-      return;
-    }
-    if (picked.files.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('这个文件夹里没找到 .py / .json / .js / .html 文件'),
-        ),
-      );
-      return;
-    }
-    final result = await LocalFileImportService.instance.importPickedFiles(
-      picked.files,
-    );
-    await _refresh();
-    if (!mounted) return;
-    final text = picked.truncated
-        ? '${result.summaryText}\n\n'
-              '文件夹里文件太多，只读了前面一部分（上限 500 个 / 合计 40MB），剩下的换个目录再导一次。'
-        : result.summaryText;
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: moyiSheetFill,
-        title: const Text(
-          '文件夹导入结果',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: SingleChildScrollView(
-          child: Text(
-            text,
-            style: const TextStyle(color: Colors.white),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            style: TextButton.styleFrom(foregroundColor: moyiGold),
-            child: const Text('知道了'),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final registry = SourceRegistry.instance;
     final builtin = registry.builtinEntries();
     final builtinJar = registry.custom
-        .where(
-          (entry) =>
-              entry.extra['builtin'] == true &&
-              entry.extra['builtinManaged'] != true,
-        )
-        .toList();
-    // 新内置站（manifest 注册）：只读组展示，启停走登记行
-    // enabled；internal 行是演员库内部借用，不在本页出列。
-    final builtinStations = registry.custom
-        .where(
-          (entry) =>
-              entry.extra['builtinManaged'] == true &&
-              entry.extra['internal'] != true,
-        )
+        .where((entry) => entry.extra['builtin'] == true)
         .toList();
     final custom = registry.custom
         .where((entry) => entry.extra['builtin'] != true)
@@ -927,7 +899,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         subtitle: Text(
                           _jobService.state.value.running
                               ? '正在导入：${_jobService.state.value.sourceName ?? ''}'
-                              : '从 MYTV/db 导入女优库 / 磁力库 / 合并库，软件按内容自动认库',
+                              : '从 MYTV/db 导入站点库 / 女优库 / 磁力库 / 合并库，软件按内容自动认库',
                           style: const TextStyle(color: moyiMutedOnDark),
                         ),
                         trailing: const Icon(
@@ -964,32 +936,14 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                           style: TextStyle(color: moyiBodyOnDark),
                         ),
                         subtitle: Text(
-                          (_liveChannelCount == null
-                                  ? '${LiveSources.builtin.length} 个直播源：$liveNames'
-                                  : '${LiveSources.builtin.length} 个直播源：$liveNames'
-                                        '，其中欲火直播频道表 $_liveChannelCount 条') +
-                              // 瘦身步骤 3 起清单类直播源改走插件包：
-                              // 没装任何直播包时在汇总卡上给出去处。
-                              (LiveSources.pluginSources.isEmpty
-                                  ? '。更多直播源在站点列表的插件区，装好直播插件包后会自动出现在这里'
-                                  : ''),
+                          _liveChannelCount == null
+                              ? '${LiveSources.builtin.length} 个直播源：$liveNames'
+                              : '${LiveSources.builtin.length} 个直播源：$liveNames'
+                                    '，其中欲火直播频道表 $_liveChannelCount 条',
                           style: const TextStyle(color: moyiMutedOnDark),
                         ),
                       ),
                     ),
-                  ]),
-                  ..._section('builtin-stations', '内置站', [
-                    if (builtinStations.isEmpty)
-                      _rowCard(
-                        const ListTile(
-                          title: Text(
-                            '暂无内置站',
-                            style: TextStyle(color: moyiMutedOnDark),
-                          ),
-                        ),
-                      ),
-                    for (final entry in builtinStations)
-                      _builtinStationTile(entry),
                   ]),
                   ..._section('jar-builtin', 'jar 内置', [
                     if (builtinJar.isEmpty)
@@ -1050,18 +1004,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         side: const BorderSide(color: moyiDarkCardBorder),
                       ),
                       child: const Text('批量导入本地文件（.py / .json / .html）'),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: OutlinedButton(
-                      key: const ValueKey('source-management-import-folder'),
-                      onPressed: _importFromFolder,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: moyiGold,
-                        side: const BorderSide(color: moyiDarkCardBorder),
-                      ),
-                      child: const Text('从文件夹批量导入（选一个目录）'),
                     ),
                   ),
                   const Padding(
@@ -1266,34 +1208,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
         entry.kind == SourceKind.jarImport ||
         entry.kind == SourceKind.jsImport ||
         entry.kind == SourceKind.xbpqImport;
-  }
-
-  /// 新内置站只读行：名字＋类型＋启用开关（走登记行 enabled，
-  /// 与 SourceRegistry.setCustomEnabled 同口），不给删除/改类
-  /// 型入口（站点随包发布，删改走发版）。
-  Widget _builtinStationTile(SourceEntry entry) {
-    return _rowCard(
-      ListTile(
-        title: Text(
-          entry.name,
-          style: const TextStyle(color: moyiBodyOnDark),
-        ),
-        subtitle: Text(
-          '${entry.kind.label} · ${entry.contentType.label}',
-          style: const TextStyle(color: moyiMutedOnDark),
-        ),
-        trailing: _goldSwitch(
-          value: entry.enabled,
-          onChanged: (value) async {
-            await SourceRegistry.instance.setCustomEnabled(
-              entry.id,
-              value,
-            );
-            await _refresh();
-          },
-        ),
-      ),
-    );
   }
 
   Widget _customTile(SourceEntry entry) {

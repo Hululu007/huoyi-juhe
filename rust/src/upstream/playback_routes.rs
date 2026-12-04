@@ -16,7 +16,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// An empty body parks a door long enough that a retry loop cannot hammer it.
-pub(crate) const EMPTY_COOLDOWN: Duration = Duration::from_secs(30);
+///
+/// Every door now answers `HTTP 200` with zero bytes for signed third-party
+/// callers, so an empty round is the normal case rather than a hiccup. Parking
+/// for five minutes keeps a viewer zapping episodes from paying the whole dead
+/// ladder again on every single episode: the first episode proves the doors are
+/// shut and the rest go straight to the fallback line.
+pub(crate) const EMPTY_COOLDOWN: Duration = Duration::from_secs(300);
 /// A non-empty, non-auth failure (timeout, 5xx, unverified host) parks it briefly.
 pub(crate) const ERROR_COOLDOWN: Duration = Duration::from_secs(5);
 /// After a rotation that still produced empty models, wait this long before

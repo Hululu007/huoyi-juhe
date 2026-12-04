@@ -162,10 +162,6 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   /// 没有外置数据库：详情页显示空态提示，不显示“人物不存在”。
   var _noDatabase = false;
 
-  /// 进页引导失败态（2026-11-30 真机三报修复批）：查人超
-  /// 时/异常时落这里，build 显示原因＋重试，不再无限转圈。
-  String? _bootstrapError;
-
   /// DB 服务：只建一次，复用同一条 DB 连接（进详情页多次不重开）。
   /// 内部工作库的影视库服务：本页自己建的时候持有，退出时关掉。
   FilmLibraryService? _filmDbService;
@@ -188,41 +184,19 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
 
   Future<void> _bootstrap() async {
     final generation = ++_generation;
-    if (_bootstrapError != null || !_loading) {
-      setState(() {
-        _bootstrapError = null;
-        _loading = true;
-      });
-    }
     // 2026-11-20 热换库：进详情页先看库文件变了没有——变了就关旧
     // 连接重开再读；重读失败留旧库并报原因，不崩。没有外置库时
     // 显示空态提示，不说“仍用旧库”（没有旧库可留）。
-    // 【2026-11-30 真机三报修复批】每一步都封顶＋兜底：原来
-    // reloadIfChanged 与 personById 裸 await、无超时，且
-    // personById 只接 ActressNoExternalDbException——真机上任
-    // 一步卡住或抛别的错，_bootstrap 静默死掉、_loading 永远
-    // 清不掉，整页无限转圈无提示。现在：重读 15 秒封顶（超
-    // 时/异常按当前连接继续）、查人 15 秒封顶、其余异常一律
-    // 落到失败态（原因＋重试），不许整页吊死。
-    try {
-      final reload = await widget.database
-          .reloadIfChanged()
-          .timeout(const Duration(seconds: 15));
-      if (!mounted || generation != _generation) return;
-      if (reload.error != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(actressReloadErrorText(reload.error!))),
-        );
-      }
-    } catch (_) {
-      // 重读超时/异常：不挡进页，按当前连接继续查人。
-      if (!mounted || generation != _generation) return;
+    final reload = await widget.database.reloadIfChanged();
+    if (!mounted || generation != _generation) return;
+    if (reload.error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(actressReloadErrorText(reload.error!))),
+      );
     }
     ActressPerson? person;
     try {
-      person = await widget.database
-          .personById(widget.localId)
-          .timeout(const Duration(seconds: 15));
+      person = await widget.database.personById(widget.localId);
     } on ActressNoExternalDbException catch (e) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -233,22 +207,6 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(e.message)));
-      return;
-    } on TimeoutException {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _person = null;
-        _loading = false;
-        _bootstrapError = '读取女优资料超时（15 秒），请稍后重试';
-      });
-      return;
-    } catch (e) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _person = null;
-        _loading = false;
-        _bootstrapError = '读取女优资料失败：${_shortLoadError(e)}';
-      });
       return;
     }
     if (!mounted || generation != _generation) return;
@@ -490,27 +448,22 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       // 转圈且无声。现在失败必清标志：作品为空进失败态（原因 +
       // 重试钮），有旧作品时旧网格留着、只弹一句。
       try {
-        // 作品与计数并行取（2026-11-30 真机三报修复批）：原
-        // 来串行各等一个 20 秒超时，最坏 40 秒才落失败态，
-        // 真机上看着就是无限转圈；并行后最坏一个超时周期。
-        final (works, filteredTotal) = await (
-          widget.database
-              .worksForPerson(
-                person.localId,
-                offset: 0,
-                limit: _pageSize,
-                category: _selectedCategory,
-                videoTag: _worksVideoTag,
-              )
-              .timeout(_firstPageTimeout),
-          widget.database
-              .countWorks(
-                person.localId,
-                category: _selectedCategory,
-                videoTag: _worksVideoTag,
-              )
-              .timeout(_firstPageTimeout),
-        ).wait;
+        final works = await widget.database
+            .worksForPerson(
+              person.localId,
+              offset: 0,
+              limit: _pageSize,
+              category: _selectedCategory,
+              videoTag: _worksVideoTag,
+            )
+            .timeout(_firstPageTimeout);
+        final filteredTotal = await widget.database
+            .countWorks(
+              person.localId,
+              category: _selectedCategory,
+              videoTag: _worksVideoTag,
+            )
+            .timeout(_firstPageTimeout);
         if (!mounted || generation != _generation) return;
         setState(() {
           _works = works;
@@ -827,33 +780,12 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                 )
               : person == null
               ? Center(
-                  child: _bootstrapError != null
-                      ? Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 32,
-                              ),
-                              child: Text(
-                                _bootstrapError!,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(color: AvStyle.text),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            OutlinedButton(
-                              onPressed: () => unawaited(_bootstrap()),
-                              child: const Text('重试'),
-                            ),
-                          ],
-                        )
-                      : Text(
-                          _noDatabase
-                              ? '还没有导入数据库：请到「数据库管理」里导入数据库后再来'
-                              : '人物不存在',
-                          style: const TextStyle(color: AvStyle.text),
-                        ),
+                  child: Text(
+                    _noDatabase
+                        ? '未找到外置数据库：请把 女优库.db 放进 MYTV/db/，再点“重新加载数据库”'
+                        : '人物不存在',
+                    style: const TextStyle(color: AvStyle.text),
+                  ),
                 )
               : CustomScrollView(
                   controller: _scrollController,

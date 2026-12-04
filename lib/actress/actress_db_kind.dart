@@ -10,6 +10,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../services/gzip_sniff.dart';
 import 'byte_line_stream.dart';
 
 /// 识别出的数据库文件类型。
@@ -90,7 +91,8 @@ const actressDbSchemaMetaTable = 'schema_meta';
 
 /// 识别一个 .sql / .sql.gz 文件是哪种库（流式扫内容）。
 ///
-/// gzip 按内容魔数与后缀双认（后缀丢了也认）。[onProgress] 按
+/// gzip 只认内容魔数（2026-12-01 修复批：后缀不作判据，
+/// 明文叫 .gz、gzip 叫 .sql 都按内容走）。[onProgress] 按
 /// 已读的原始文件字节报进度（0..1）。解压或解码失败（文件损
 /// 坏/没下完）时抛 [FormatException] 或 [FileSystemException]，
 /// 由调用方翻成中文损坏口径，识别这一步不吞错。
@@ -124,10 +126,11 @@ Future<ActressDbFileKindDetail> detectActressDbFileKindDetail(
   final file = File(filePath);
   final totalBytes = await file.length();
   final header = await _readHeaderBytes(file);
-  final lower = filePath.toLowerCase();
-  final gz =
-      lower.endsWith('.gz') ||
-      (header.length >= 2 && header[0] == 0x1f && header[1] == 0x8b);
+  // gzip 只认魔数不认后缀（2026-12-01 导入嗅探批，
+  // gzip_sniff.dart）：旧口径「后缀或魔数」里后缀能把明文
+  // 文件（名为 .gz 实为明文）强送解压必炸；真 gzip 必然带
+  // 魔数，只认魔数两种改名形态都对。
+  final gz = hasGzipMagic(header);
   // 二进制库先认（2026-11-29）：解压后的头 16 字节是 SQLite
   // 魔数就是 .db 本体——文本扫描永远扫不到它，必须在扫行之前
   // 单独短读判定。头部解压就炸的坏文件在这里抛错，与文本路

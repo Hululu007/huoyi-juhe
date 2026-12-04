@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-
+import '../services/cultivation.dart';
 import '../services/file_text_picker.dart';
 import '../services/live_api.dart';
 import '../services/live_catchup.dart';
@@ -12,7 +12,7 @@ import '../services/live_platform.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
-import '../services/builtin_stations.dart';
+import '../services/site_library.dart';
 import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
@@ -21,6 +21,8 @@ import '../source_picker_sheet.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'live_player_page.dart';
 import 'live_status_panel.dart';
+import 'mine_page.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 直播页：对齐魔蚁定版 live_screen.dart 的结构与做法。
 ///
@@ -101,6 +103,10 @@ class _LivePageState extends State<LivePage> {
       () => _subscriptions = LiveSubscriptionStore.instance.items,
     );
   }
+
+  /// 默认源加载是否已经启动过（进页立即启动，不再等导入频道
+  /// 前置门；境界刚解锁时由监听补启动一次）。
+  bool _sourceLoadStarted = false;
 
   /// 起播停滞看门狗计时器（arm/disarm 见 _subscribe / _loadInline）。
   Timer? _bufferWatchdog;
@@ -185,6 +191,9 @@ class _LivePageState extends State<LivePage> {
   @override
   void initState() {
     super.initState();
+    CultivationService.instance.snapshotNotifier.addListener(
+      _onCultivationChanged,
+    );
     _store.addListener(_storeChanged);
     _sleepTimer.addListener(_sleepChanged);
     _sleepTimer.pausePlayback = _pauseInlineHandler;
@@ -196,7 +205,10 @@ class _LivePageState extends State<LivePage> {
     // 前置门并行化：默认源立即启动，订阅列表就绪后只合并进源
     // 列表（_pickSource 读 _subscriptions），不再挡首屏。订阅
     // 机件首次 load 时顺带把老单槽导入迁成一条订阅。
-    unawaited(_loadSource(_source));
+    if (CultivationService.instance.snapshot.unlockedVideo) {
+      _sourceLoadStarted = true;
+      unawaited(_loadSource(_source));
+    }
     LiveSubscriptionStore.instance.load().then((subs) {
       if (!mounted) return;
       setState(() => _subscriptions = subs);
@@ -207,6 +219,18 @@ class _LivePageState extends State<LivePage> {
         unawaited(_loadSource(_source));
       }
     });
+  }
+
+  void _onCultivationChanged() {
+    if (!mounted) return;
+    setState(() {});
+    // 刚解锁、且默认源还没启动过时补启动一次（进页时境界服务
+    // 可能还没初始化完，快照当时还是上锁态）。
+    if (CultivationService.instance.snapshot.unlockedVideo &&
+        !_sourceLoadStarted) {
+      _sourceLoadStarted = true;
+      unawaited(_loadSource(_source));
+    }
   }
 
   void _storeChanged() {
@@ -249,6 +273,9 @@ class _LivePageState extends State<LivePage> {
 
   @override
   void dispose() {
+    CultivationService.instance.snapshotNotifier.removeListener(
+      _onCultivationChanged,
+    );
     _store.removeListener(_storeChanged);
     LiveSubscriptionStore.instance.removeListener(_subscriptionsChanged);
     _sleepTimer.removeListener(_sleepChanged);
@@ -368,7 +395,7 @@ class _LivePageState extends State<LivePage> {
     final controller = TextEditingController();
     final url = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => XpAlertDialog(
         backgroundColor: moyiSheetFill,
         titleTextStyle: const TextStyle(
           fontSize: 18,
@@ -739,15 +766,14 @@ class _LivePageState extends State<LivePage> {
   /// 切换直播源：调公共站点切换弹窗（与魔蚁 live_screen._pickSource
   /// 同款：sectionName 传“直播”，不传 enableZoneFlip、不分区翻页）。
   /// 修仙版直播页没有 greenMode 概念：全量内置 + 导入，成人源不靠
-  /// 弹窗过滤（2026-11-30 门禁取消后整页全量开放）。
+  /// 弹窗过滤，整页由元婴境界门禁守着。
   /// 注意：旧弹窗里「导入的频道」那行的副标题（已存频道数 / m3u 地址）
   /// 在公共弹窗里没有位置，随这次对齐去掉，与魔蚁版一致。
   Future<void> _pickSource() async {
-    // 列源前先走装载就绪口：manifest 平台直播源靠 BuiltinStations
-    // 装载组装进 LiveSources.manifestSources，冷启那程没装上时
-    // 这里补装，不再只剩内置片库＋哔哩哔哩（清单源走插件包，
-    // 组装在 LiveSources.pluginSources）。
-    await BuiltinStations.instance.ensureLoaded();
+    // 列源前先走装载就绪口（2026-11-29 复盘）：站点库的 26 个
+    // 直播源靠 SiteLibraryService.load() 组装进 sqlSources，
+    // 冷启那程没装上时这里补装，不再只剩内置片库＋哔哩哔哩。
+    await SiteLibraryService.instance.ensureLoadedForRead();
     if (!mounted) return;
     final sources = [
       ...LiveSources.builtin,
@@ -1158,9 +1184,54 @@ class _LivePageState extends State<LivePage> {
     if (mounted) setState(() {});
   }
 
+  /// 未到元婴期时的上锁页：不露源名与频道，只写还差多少修为。
+  /// 直播里的成人源与影视区一样按修为解锁：修为不到不显示，
+  /// 修为到了才列出来。
+  Widget _lockedBody(BuildContext context) {
+    final snapshot = CultivationService.instance.snapshot;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.lock_outline, size: 48, color: moyiMutedOnDark),
+            const SizedBox(height: 16),
+            const Text(
+              '直播源需要元婴期',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '还差 ${snapshot.xpToVideoZone} 修为（约 ${snapshot.episodesToVideoZone} 集短剧）解锁，修为到了自动显示直播源。',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: moyiBodyOnDark),
+            ),
+            const SizedBox(height: 16),
+            MoyiGradientButton(
+              label: '去我的页看进度',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(builder: (_) => const MinePage()),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    // 直播页全量开放（2026-11-30 取消所有门禁）：全部源默认列出。
+    // 直播页整页由 unlockedVideo（元婴期 3000 修为）门禁守着：修为不到
+    // 不显示，修为到了才列出来。22 个 m3u 源、3 个平台源与内置片库全是
+    // 成人，bilibili 是唯一非成人源，目前也随整页上锁（拆分门禁待定，
+    // 见报告）。
+    final unlocked = CultivationService.instance.snapshot.unlockedVideo;
     return Scaffold(
       backgroundColor: Colors.transparent,
       // 目标版式没有顶栏：播放器直接贴顶（16:9），切换源在信息行
@@ -1171,12 +1242,14 @@ class _LivePageState extends State<LivePage> {
         child: SafeArea(
           top: true,
           bottom: false,
-          child: Column(
-            children: [
-              AspectRatio(aspectRatio: 16 / 9, child: _videoArea()),
-              Expanded(child: _panel()),
-            ],
-          ),
+          child: !unlocked
+              ? _lockedBody(context)
+              : Column(
+                  children: [
+                    AspectRatio(aspectRatio: 16 / 9, child: _videoArea()),
+                    Expanded(child: _panel()),
+                  ],
+                ),
         ),
       ),
     );
@@ -1700,7 +1773,9 @@ class _LivePageState extends State<LivePage> {
     if (_channels.isEmpty) {
       return LiveStatusPanel(
         title: _group == _favouritesId ? '还没有收藏频道' : '没有可用频道',
-        message: _group == _favouritesId ? '播放时点星标即可加入收藏。' : '可以切换其他分类或直播源。',
+        message: _group == _favouritesId
+            ? '频道格长按即可收藏，或起播后点画面上的星标。'
+            : '可以切换其他分类或直播源。',
         icon: Icons.live_tv_rounded,
       );
     }
@@ -1819,22 +1894,53 @@ class _LivePageState extends State<LivePage> {
     if (index >= visible.length) return const SizedBox(height: 48);
     final channel = visible[index];
     final selected = identical(channel, current);
+    final favourite = _store.isFavourite(channel.key);
     return InkWell(
       key: ValueKey('live-channel-$index'),
       onTap: () {
         final original = _channels.indexOf(channel);
         if (original >= 0) _selectChannel(original);
       },
+      // 2026-12-03 用户令「直播要添加频道收藏功能」：频道格直接长按
+      // 就能收藏/取消收藏，不用先切到那个频道再点画面上的星标。
+      onLongPress: () => unawaited(_toggleChannelFavourite(channel)),
       // 频道格只剩频道名一个 Text：源名不重复显示（源名只在切换
-      // 弹窗与报错标题里出现；2026-11-24 用户令）。
+      // 弹窗与报错标题里出现；2026-11-24 用户令）。已收藏的格名
+      // 前挂一颗金星，收藏态在列表里一眼可见。
       child: _gridCell(
         selected: selected,
-        child: Text(
-          channel.title,
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: _gridCellText(selected),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (favourite) ...[
+              const Icon(Icons.star_rounded, size: 13, color: moyiGold),
+              const SizedBox(width: 2),
+            ],
+            Flexible(
+              child: Text(
+                channel.title,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _gridCellText(selected),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 频道格长按收藏/取消收藏（列表内直接收藏，不必先起播）。
+  Future<void> _toggleChannelFavourite(LiveChannel channel) async {
+    final wasFavourite = _store.isFavourite(channel.key);
+    await _store.toggleFavourite(channel);
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 1),
+        content: Text(
+          wasFavourite ? '已取消收藏：${channel.title}' : '已收藏：${channel.title}',
         ),
       ),
     );

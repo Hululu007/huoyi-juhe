@@ -14,57 +14,6 @@ void main() {
 
   tearDown(() => AudioPreferences.instance.resetForTest());
 
-  test(
-    'default listening rate persists and rejects invalid saved values',
-    () async {
-      final prefs = AudioPreferences.instance;
-      await prefs.load();
-      expect(prefs.defaultRate.value, 1);
-      await prefs.setDefaultRate(1.75);
-      prefs.resetForTest();
-      await prefs.load();
-      expect(prefs.defaultRate.value, 1.75);
-      for (final corrupt in <Object>[
-        0,
-        -1,
-        99,
-        'fast',
-        double.nan,
-        double.infinity,
-      ]) {
-        SharedPreferences.setMockInitialValues({
-          AudioPreferences.defaultRateKey: corrupt,
-        });
-        prefs.resetForTest();
-        await prefs.load();
-        expect(prefs.defaultRate.value, 1);
-      }
-      await expectLater(prefs.setDefaultRate(9), throwsArgumentError);
-    },
-  );
-
-  testWidgets(
-    'listening settings expose a default rate picker',
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('听书'));
-      await tester.pumpAndSettle();
-      expect(find.text('默认倍速'), findsOneWidget);
-      expect(find.text('听书变速引擎'), findsNothing);
-      await tester.tap(find.text('默认倍速'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('1.75x'));
-      await tester.pumpAndSettle();
-      expect(AudioPreferences.instance.defaultRate.value, 1.75);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getDouble(AudioPreferences.defaultRateKey), 1.75);
-    },
-  );
-
   // issue #129 / #170：听书高倍速的电音/金属感来自 Media3 内建的 Sonic 时伸缩，
   // 但 1.0.133 把默认换成 WSOLA 后部分设备一直「缓冲中」没有任何声音，所以默认
   // 退回内建 Sonic，WSOLA 仍可在设置里手动选择并落盘。

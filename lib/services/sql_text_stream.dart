@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'gbk_codec.dart';
 import 'import_failure_record.dart';
 
 /// SQL 文本的字节级切行解码（2026-11-28 导入解码修复批）。
@@ -32,14 +33,62 @@ Stream<String> sqlTextLines(Stream<List<int>> bytes) async* {
   var lineNumber = 0;
   var lineStartOffset = 0;
   var consumed = 0;
+  // 编码态（2026-11-30 用户库实报：GBK 的 .sql 在第一条中文上整单判死）：
+  // 整份文件要么全是合法 UTF-8，要么就是 GBK——ASCII 区间两种编码
+  // 字节完全一致，所以只影响中文/符号，不影响 SQL 关键字、番号、
+  // 地址。第一次解码失败就整库切 GBK，之后不再回头试 UTF-8。
+  var gbkMode = false;
+  var headChecked = false;
+
+  String decodeLine(List<int> lineBytes) {
+    var line = lineBytes;
+    if (line.isNotEmpty && line.last == 0x0D) {
+      line = line.sublist(0, line.length - 1);
+    }
+    if (gbkMode) return gbkDecode(line);
+    try {
+      return utf8.decode(line);
+    } on FormatException {
+      final gbk = gbkDecode(line);
+      // 解得出干净中文 = 这份文件本来就是 GBK：整库切过去，
+      // 后面每一行都按 GBK 走。解出来一片替换字符说明是真坏
+      // 字节，仍走原来的定点报错，不拿乱码往下导。
+      if (!gbk.contains('\uFFFD')) {
+        gbkMode = true;
+        return gbk;
+      }
+      return _decodeSqlLine(lineBytes, lineNumber, lineStartOffset);
+    }
+  }
+
   await for (final chunk in bytes) {
     var start = 0;
+    if (!headChecked && chunk.isNotEmpty) {
+      headChecked = true;
+      // UTF-16 的 BOM 必须先认出来：按 UTF-8/GBK 硬解只会得到一片
+      // 乱码，最后在「缺表」这种无关的报错上打转。直接给一句能被
+      // 用户照做的中文。
+      if (chunk.length >= 2 &&
+          ((chunk[0] == 0xFF && chunk[1] == 0xFE) ||
+              (chunk[0] == 0xFE && chunk[1] == 0xFF))) {
+        throw const SqlUnsupportedEncoding(
+          '文件是 UTF-16 编码，导入只收 UTF-8 或 GBK；请用编辑器另存为 UTF-8 后再导',
+        );
+      }
+      // UTF-8 BOM：剥掉，否则它会粘在首条语句开头让建表语句认不出。
+      if (chunk.length >= 3 &&
+          chunk[0] == 0xEF &&
+          chunk[1] == 0xBB &&
+          chunk[2] == 0xBF) {
+        start = 3;
+      }
+    }
     while (start < chunk.length) {
       final nl = chunk.indexOf(0x0A, start);
       if (nl < 0) break;
       if (nl > start) pending.addAll(chunk.sublist(start, nl));
       lineNumber++;
-      yield _decodeSqlLine(pending, lineNumber, lineStartOffset);
+      yield decodeLine(pending);
       pending.clear();
       consumed += nl - start + 1;
       lineStartOffset = consumed;
@@ -52,8 +101,20 @@ Stream<String> sqlTextLines(Stream<List<int>> bytes) async* {
   }
   if (pending.isNotEmpty) {
     lineNumber++;
-    yield _decodeSqlLine(pending, lineNumber, lineStartOffset);
+    yield decodeLine(pending);
   }
+}
+
+/// 文件编码是导入器收不了的那一种（目前只有 UTF-16）：带一句
+/// 用户能照着做的中文，不带英文异常类名——清洗函数会原样保留
+/// 中文整句。
+class SqlUnsupportedEncoding implements Exception {
+  const SqlUnsupportedEncoding(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 /// 逐行 UTF-8 解码失败（第二轮新增）：仍是 FormatException，

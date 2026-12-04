@@ -1,18 +1,49 @@
+import 'dart:convert';
 import 'dart:io';
 
-import 'package:fqapp/services/builtin_stations.dart';
 import 'package:fqapp/services/source_registry.dart';
 
-/// 内嵌站测试条目（2026-11-30 内置站改版适配）：生产登记改走
-/// 新 manifest 注册，本 helper 按包内 assets/stations/manifest.json
-/// 搭条目——形态与 BuiltinStations.buildBuiltinSiteEntries 的产出
-/// 对齐（id=站 id、extra 带 builtinManaged/builtin/internal 等），
-/// 供分区/分档测试直接传给 visibleVideoZoneSites /
-/// visibleFilmZoneSites。现行 manifest 的 py/jar 行全是演员库
-/// 内部借用（internal=true），不在影视区组表出列；直播行不建
-/// 登记行、走 LiveSources，同样不纳入本 helper。
+/// 内嵌站测试条目（站点库批 2026-11-27 适配）：生产登记已移出包、
+/// 进站点库，本helper 改按随包名单 assets/site_library/roster.json
+/// 搭条目——形态与 SourceRegistry.buildSqlSiteEntries 的产出对齐
+/// （id=siteId、extra 带 contentType/sqlManaged/sqlCanon/bundled；
+/// bundled=true 是随包库的行标记，分区与分档门禁都认它——
+/// 2026-11-29 前本 helper 漏带此标记，与生产产出不符，已补），
+/// 供分档测试直接传给 visibleVideoZoneSites / visibleFilmZoneSites。
+/// nativeGate 与直播行不在登记表条目形态里（前者是 drama 裸行、
+/// 后者走 LiveSources），与旧 helper 的集合口径一致地不纳入。
 List<SourceEntry> embeddedTestEntries() {
-  final raw = File('assets/stations/manifest.json').readAsStringSync();
-  final rows = parseBuiltinManifest(raw);
-  return buildBuiltinSiteEntries(rows);
+  final raw = File('assets/site_library/roster.json').readAsStringSync();
+  final stations =
+      (jsonDecode(raw) as Map<String, dynamic>)['stations'] as List<dynamic>;
+  final entries = <SourceEntry>[];
+  for (final row in stations) {
+    final s = row as Map<String, dynamic>;
+    final kindName = s['kind'] as String;
+    if (kindName == 'nativeGate' ||
+        kindName == 'liveM3u' ||
+        kindName == 'livePlatform') {
+      continue;
+    }
+    final kind = switch (kindName) {
+      'pyImport' => SourceKind.pyImport,
+      'legadoImport' => SourceKind.legadoImport,
+      'jarImport' => SourceKind.jarImport,
+      _ => SourceKind.pyImport,
+    };
+    entries.add(
+      SourceEntry(
+        id: s['siteId'] as String,
+        name: s['name'] as String,
+        kind: kind,
+        extra: {
+          'contentType': s['zone'] as String,
+          'sqlManaged': true,
+          'sqlCanon': s['id'] as String,
+          'bundled': true,
+        },
+      ),
+    );
+  }
+  return entries;
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../models/media_item.dart';
 import '../../services/audio_download_store.dart';
 import '../../services/audio_downloader.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 听书页「下载」弹层里的**离线音频**区块。
 ///
@@ -143,7 +144,7 @@ class _AudioOfflineSectionState extends State<AudioOfflineSection> {
     if (count == 0) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: const Text('删除离线音频'),
         content: Text('将删除本书当前音色已下载的 $count 章音频，章节正文缓存不受影响。'),
         actions: [

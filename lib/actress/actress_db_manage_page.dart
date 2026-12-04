@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../services/import_debug_log.dart';
 import '../services/import_failure_record.dart';
+import '../services/site_library.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
 import 'actress_db_import.dart';
@@ -20,11 +21,21 @@ import 'mounted_library.dart';
 import 'mounted_library_page.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
+import 'all_files_access_prompt.dart';
 import 'actress_storage_access.dart';
 import 'unified_import_page.dart';
-import 'whos_crawl.dart';
-import 'whos_crawl_service.dart';
-import '../widgets/whos_crawl_face.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
+import 'package:fqapp/widgets/xp/xp_import_progress_dialog.dart';
+
+/// 「开启所有文件访问权限」点击后的反馈文案（决策级，单测覆盖）：
+/// [ActressMytvBind.requestPermission] 回 true 只代表系统设置页
+/// 打开了，给引导文案；回 false（容器无承接方等）给手动路径
+/// 文案——两种情况都必须有中文反馈，不许点了没反应。
+String allFilesAccessFeedback({required bool opened}) => opened
+    ? '已打开系统设置页：在那里打开本应用的「所有文件访问权限」，'
+          '返回后会重新读取目录'
+    : '系统设置页打不开，请手动前往：系统设置 → 应用 → '
+          '鸿蒙番茄 → 权限，开启「所有文件访问权限」后返回本页';
 
 /// 统一数据库管理页（2026-11-27 双库批，全树唯一一份）：两个
 /// 入口共用——「我的」页的「数据库导入」行、演员库顶栏数据库
@@ -36,7 +47,7 @@ import '../widgets/whos_crawl_face.dart';
 /// - 外置库卡 = **导入来源**：MYTV/db/女优库.db 放着不生效，
 ///   卡上能看状态、能授权，点「导入激活」才走结构校验
 ///   拷进导入库；外置库永不给删、本页不写它一字。
-/// - 导入库卡 = 已导入的库：显导入状态、作品数、
+/// - 导入库卡 = 已激活的库：显激活状态、作品数、
 ///   大小、修改时间；可删除（删完演员库回到未激活）。
 /// 没激活时页顶有引导文案；导入失败原因在本页红字区原样
 /// 呈现（服务层给的中文原因）。
@@ -48,19 +59,12 @@ import '../widgets/whos_crawl_face.dart';
 /// 红线：本页不写外置库；导入失败不毁任何现有可用库（服务层
 /// 保证）；读库层靠路径+文件戳机制失效旧连接（见
 /// actress_db_source.dart 类注释）。
-
-/// 仅供测试：flutter test 跑在宿主（非安卓）上时
-/// [Platform.isAndroid] 恒 false，外置卡的安卓授权钮整组不
-/// 渲染；测试置 true 验按钮组、置 false 验不显示，null 回落
-/// 真平台（与 player_kernel 的 debugPlatformIsAndroidOverride
-/// 同口径）。生产代码不许写它。
-bool? debugDbManageIsAndroidOverride;
-
 class ActressDbManagePage extends StatefulWidget {
   const ActressDbManagePage({
     super.key,
     this.source,
     this.importService,
+    this.siteLibraryService,
     this.importJobService,
     this.onLibraryChanged,
     this.magnetLibrariesLoader,
@@ -68,8 +72,6 @@ class ActressDbManagePage extends StatefulWidget {
     this.store,
     this.mountStore,
     this.mountFilePicker,
-    this.allFilesAccessChecker,
-    this.allFilesAccessRequester,
   });
 
   /// 来源层（测试注入假件；默认单例）。
@@ -82,6 +84,10 @@ class ActressDbManagePage extends StatefulWidget {
   /// 库走数据层 listLibraries——flutter test 里 sqflite 跑不
   /// 起来，列表类断言靠这个缝注入）。
   final Future<List<MagnetLibraryRecord>> Function()? magnetLibrariesLoader;
+
+  /// 站点库服务（测试注入假件；默认单例）。与女优库完全独立：
+  /// 本页只是共用一个入口，校验器、落点、删除动作都不相干。
+  final SiteLibraryService? siteLibraryService;
 
   /// 导入任务服务（测试/预览注入假件；默认进程级单例——任务
   /// 与页面解绑，离开页面照常跑）。
@@ -101,34 +107,22 @@ class ActressDbManagePage extends StatefulWidget {
   /// 挂载登记存储（测试注入假件；默认真存储）。
   final MountedLibraryStore? mountStore;
 
-  /// 挂载选文件（测试注入；默认走 SAF 原生流式拷贝回本地
-  /// 路径，见 _pickMountFileViaSaf）。
+  /// 挂载选文件（测试注入；默认 SAF 原生选文件＋流式拷贝，
+  /// 回本地路径）。
   final Future<String?> Function()? mountFilePicker;
-
-  /// 「所有文件访问权限」是否已授予的查询（测试注入；默认走
-  /// [ActressMytvBind.hasAllFilesAccess]）。已授予时开启钮置
-  /// 灰显已开启。
-  final Future<bool> Function()? allFilesAccessChecker;
-
-  /// 「开启所有文件访问权限」钮的动作（测试注入；默认走
-  /// [ActressMytvBind.requestPermission] 跳系统设置页，回
-  /// true = 设置页打开了）。
-  final Future<bool> Function()? allFilesAccessRequester;
 
   @override
   State<ActressDbManagePage> createState() => _ActressDbManagePageState();
 }
 
-class _ActressDbManagePageState extends State<ActressDbManagePage>
-    with WidgetsBindingObserver {
+class _ActressDbManagePageState extends State<ActressDbManagePage> {
   ActressDbSource get _source => widget.source ?? ActressDbSource.instance;
-
-  /// 本页的安卓门：测试可经 [debugDbManageIsAndroidOverride]
-  /// 覆盖，生产恒走真平台。
-  bool get _isAndroid => debugDbManageIsAndroidOverride ?? Platform.isAndroid;
 
   late final ActressDbImportService _importService =
       widget.importService ?? ActressDbImportService(source: _source);
+
+  SiteLibraryService get _siteLibrary =>
+      widget.siteLibraryService ?? SiteLibraryService.instance;
 
   ActressDbSourceStatus? _status;
   final _works = <ActressDbSlot, int?>{};
@@ -146,13 +140,15 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
   String? _localUnifiedError;
   var _externalImporting = false;
 
-  /// 「所有文件访问权限」已授予态（刷新时查，见 _refresh）：
-  /// 已授予时开启钮置灰显已开启。
-  var _allFilesAccessGranted = false;
+  // 一键处理（2026-12-13 用户令，12-15 改格式分流）：点一次扫
+  // /storage/emulated/0/MYTV/db，.sql 逐份认库导入，.db 只挂载
+  // 直读。这两行只放当前第几份、处理完的汇总。
+  String? _oneTapLabel;
+  String? _oneTapResult;
 
-  /// 已跳去系统设置页开权限、等用户返回：回到前台时重新解析
-  /// 绑定 + 刷新本页（见 didChangeAppLifecycleState）。
-  var _awaitingAllFilesReturn = false;
+  /// 外置导入按钮已经按 externalLibrary 场景弹过权限提醒时，
+  /// 紧随其后的状态刷新不要再按 mytvBind 场景补弹第二张。
+  var _suppressNextBindPermissionPrompt = false;
 
   /// 挂载库登记（整搬批切片 4 graft）：与女优库严格分开
   /// （裁决：挂载独立）——只取分类/标题/封面/播放链接四样，
@@ -175,17 +171,32 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
   ImportJobState get _job => _jobService.state.value;
   ImportJobPhase _lastJobPhase = ImportJobPhase.idle;
 
+  /// 自动弹出的进度窗是否已经开着（防重入）。任务 running 期间
+  /// 一直开着，任务进终局由窗自己退场。
+  bool _importDialogOpen = false;
+
   String? get _message => _localMessage ?? _job.detailMessage;
   String? get _error => _localError ?? _job.detailError;
-  String? get _unifiedMessage => _job.message;
-  String? get _unifiedError => _localUnifiedError ?? _job.error;
+  String? get _unifiedMessage =>
+      _cancelNotice ?? _job.message;
+  String? get _unifiedError =>
+      _cancelNotice != null ? null : (_localUnifiedError ?? _job.error);
+
+  /// 用户自己按了取消：不当报错显示（原来走红字「失败」，看着像
+  /// 导入坏了），改一行普通提示，说清原库没动。
+  String? get _cancelNotice {
+    final text = '${_job.error ?? ''}${_job.detailError ?? ''}';
+    if (!text.contains('已取消') && !text.contains('已中断')) return null;
+    return text.contains('已中断')
+        ? '上次导入被中断，原数据库没有改动'
+        : '已取消，原数据库没有改动';
+  }
 
   bool get _anyImporting => _job.running || _externalImporting;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _source.revision.addListener(_onRevision);
     _jobService.state.addListener(_onJobState);
     _lastJobPhase = _job.phase;
@@ -196,65 +207,53 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _source.revision.removeListener(_onRevision);
     // 只退订导入服务：任务在服务里继续跑，页面销毁不取消。
     _jobService.state.removeListener(_onJobState);
     super.dispose();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 从系统设置页开完权限返回：重新解析绑定 + 刷新本页，
-    // 权限态与库状态当场更新，用户不用手动重进本页。
-    if (state == AppLifecycleState.resumed &&
-        _isAndroid &&
-        _awaitingAllFilesReturn) {
-      _awaitingAllFilesReturn = false;
-      unawaited(_rebindAfterSettingsReturn());
-    }
-  }
-
-  Future<void> _rebindAfterSettingsReturn() async {
-    await ActressMytvBind.instance.ensureBound(refresh: true);
-    if (!mounted) return;
-    await _notifyLibraryChanged();
-    await _refresh();
-  }
-
-  /// 已授予查询（注入接缝优先，默认走绑定单例）；失败按未
-  /// 授予处理，不抛错挡页面。
-  Future<bool> _checkAllFilesAccess() async {
-    try {
-      return await (widget.allFilesAccessChecker ??
-              ActressMytvBind.instance.hasAllFilesAccess)
-          .call();
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// 开启动作（注入接缝优先，默认走绑定单例跳系统设置页）；
-  /// 失败按打不开处理，界面给手动路径文案。
-  Future<bool> _requestAllFilesAccess() async {
-    try {
-      return await (widget.allFilesAccessRequester ??
-              ActressMytvBind.instance.requestPermission)
-          .call();
-    } catch (_) {
-      return false;
-    }
-  }
-
   void _onJobState() {
     if (!mounted) return;
+    final wasRunning = _lastJobPhase == ImportJobPhase.running;
     setState(() {});
+    // 导入一开跑就把进度窗弹出来（XP 皮，按用户给的设计图）：用户
+    // 不用再往下翻页找那根进度条，进度/已处理条数/剩余时间全在窗上。
+    if (_job.running && !_importDialogOpen) _showImportDialog();
     // 任务刚成功收尾：刷新本页库状态（作品数/激活态）。
-    if (_job.phase == ImportJobPhase.succeeded &&
-        _lastJobPhase == ImportJobPhase.running) {
+    if (_job.phase == ImportJobPhase.succeeded && wasRunning) {
       _refresh();
     }
+    // 统一导入明确以读文件权限被拒收尾时，错误红字之外再主动
+    // 提醒一次；普通损坏/空间不足等失败不弹，避免乱打扰。
+    if (_job.phase == ImportJobPhase.failed &&
+        wasRunning &&
+        (isAllFilesAccessDeniedText(_job.error) ||
+            isAllFilesAccessDeniedText(_job.detailError))) {
+      unawaited(
+        AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.databaseImport,
+        ),
+      );
+    }
     _lastJobPhase = _job.phase;
+  }
+
+  void _showImportDialog() {
+    if (!mounted || _importDialogOpen) return;
+    _importDialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => XpImportProgressDialog(
+          job: _jobService.state,
+          onCancel: _jobService.cancel,
+          fileName: _job.sourceName,
+        ),
+      ).whenComplete(() => _importDialogOpen = false),
+    );
   }
 
   void _onRevision() {
@@ -271,10 +270,20 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
       _status = status;
       _loading = false;
     });
-    if (_isAndroid) {
-      final granted = await _checkAllFilesAccess();
-      if (!mounted) return;
-      setState(() => _allFilesAccessGranted = granted);
+    if (status.externalNeedsPermission) {
+      if (_suppressNextBindPermissionPrompt) {
+        _suppressNextBindPermissionPrompt = false;
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(
+            AllFilesAccessPromptCoordinator.instance.maybeShow(
+              context,
+              scene: AllFilesAccessPromptScene.mytvBind,
+            ),
+          );
+        });
+      }
     }
     for (final slot in ActressDbSlot.values) {
       final count = await _source.countWorks(status.infoOf(slot));
@@ -304,7 +313,41 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     if (picker != null) {
       picked = await picker();
     } else {
-      picked = await _pickMountFileViaSaf();
+      // SAF 原生选文件＋流式拷贝（导入加固批）：file_selector
+      // 的 openFile 在安卓上选文件时就把整份文件读进内存再过
+      // 通道，GB 级 .db 点选即爆。改走 ActressStoragePlugin
+      // 的 pickFile 拿授权、copyDocument 原生分块拷进挂载区
+      // （选择器路径在容器里不一定耐久，拷进私有目录登记路
+      // 径长期有效），临时授权拷完即释放。
+      final access = ActressStorageAccess.instance;
+      final pickedMap = await access.pickFile();
+      final uri = pickedMap?['uri']?.toString() ?? '';
+      if (uri.isEmpty) return; // 没选/选择器打不开：按没选处理。
+      final name = pickedMap?['name']?.toString() ?? '';
+      if (!name.toLowerCase().endsWith('.db')) {
+        await ActressMytvBind.instance.releaseTemporaryGrants();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')),
+        );
+        return;
+      }
+      try {
+        final support = await getApplicationSupportDirectory();
+        final dir = Directory(path.join(support.path, 'mounted_dbs'));
+        await dir.create(recursive: true);
+        final dest = File(path.join(dir.path, name));
+        await access.copyDocument(uri, dest.path);
+        picked = dest.path;
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('没能读取所选文件：${importFailureZh(e)}')),
+        );
+        return;
+      } finally {
+        await ActressMytvBind.instance.releaseTemporaryGrants();
+      }
     }
     if (picked == null || !mounted) return;
     if (!picked.toLowerCase().endsWith('.db')) {
@@ -320,46 +363,6 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
       if (mounted) setState(() => _mountBusy = false);
     }
     await _refreshMounts();
-  }
-
-  /// 挂载选文件（2026-12-01 导入闪退修复批）：走 SAF 原生流
-  /// 式拷贝进挂载区，不再用 file_selector——它的安卓实现把
-  /// 所选文件整本读进进程内存（openFile 的 byte[] 全量读），
-  /// GB 级 .db 点选即爆，进程当场死亡。拷完这份单文件授权
-  /// 就没用了，随手释放（防持久授权配额攒满）。
-  Future<String?> _pickMountFileViaSaf() async {
-    final access = ActressStorageAccess.instance;
-    final pickedMap = await access.pickFile();
-    final uri = pickedMap?['uri']?.toString() ?? '';
-    final name = pickedMap?['name']?.toString() ?? '';
-    if (uri.isEmpty || name.isEmpty) return null;
-    if (!name.toLowerCase().endsWith('.db')) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')),
-        );
-      }
-      return null;
-    }
-    try {
-      final support = await getApplicationSupportDirectory();
-      final dir = Directory(path.join(support.path, 'mounted_dbs'));
-      await dir.create(recursive: true);
-      final dest = File(path.join(dir.path, name));
-      await access.copyDocument(uri, dest.path);
-      if (!await dest.exists() || await dest.length() == 0) return null;
-      return dest.path;
-    } catch (_) {
-      return null;
-    } finally {
-      try {
-        final grants = await ActressDbGrantStore.load();
-        await access.prunePersistedGrants([
-          if (grants.treeUri != null) grants.treeUri!,
-          if (grants.fileUri != null) grants.fileUri!,
-        ]);
-      } catch (_) {}
-    }
   }
 
   Future<void> _unmountEntry(MountedLibraryEntry entry) async {
@@ -524,14 +527,24 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
         _externalImporting = false;
         if (outcome.ok) {
           _localMessage = outcome.videos > 0
-              ? '外置库导入成功：${outcome.videos} 部作品'
-              : '外置库导入成功';
+              ? '外置库导入成功，已激活：${outcome.videos} 部作品'
+              : '外置库导入成功，已激活';
           _localError = null;
         } else {
           _localError = outcome.error ?? '导入失败';
         }
       });
       if (outcome.needsReload) await _notifyLibraryChanged();
+      if (!outcome.ok &&
+          (_status?.externalNeedsPermission == true ||
+              ActressMytvBind.instance.current?.needsPermission == true)) {
+        _suppressNextBindPermissionPrompt = true;
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.externalLibrary,
+        );
+        if (!mounted) return;
+      }
       await _refresh();
     } catch (e) {
       if (!mounted) return;
@@ -539,17 +552,23 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
         _externalImporting = false;
         _localError = '导入失败：${importFailureZh(e)}';
       });
+      if (isAllFilesAccessDeniedError(e)) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.externalLibrary,
+        );
+      }
     }
   }
 
   Future<void> _deleteImported() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => XpAlertDialog(
         backgroundColor: Neon.surface,
         title: const Text('删除导入库', style: TextStyle(color: Neon.text)),
         content: const Text(
-          '删除后演员库回到未导入状态，要重新导入才能用。外置库不受影响（它只是导入来源）。',
+          '删除后演员库回到未激活状态，要重新导入才能用。外置库不受影响（它只是导入来源）。',
           style: TextStyle(color: Neon.textDim),
         ),
         actions: [
@@ -570,7 +589,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     await _notifyLibraryChanged();
     if (!mounted) return;
     setState(() {
-      _localMessage = '导入库已删除，演员库已回到未导入状态';
+      _localMessage = '导入库已删除，演员库已回到未激活状态';
       _localError = null;
     });
     await _refresh();
@@ -588,15 +607,29 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     try {
       files = await _importService.listMytvDbImportFiles();
     } catch (e) {
-      // 列目录本身失败（授权失效/绑定异常）也要给中文提示，
-      // 不许静默没反应（2026-12-01 导入闪退修复批）。
       if (!mounted) return;
+      if (isAllFilesAccessDeniedError(e)) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.mytvBind,
+        );
+        return;
+      }
       setState(() {
-        _localUnifiedError = '读取 MYTV/db 失败：${importFailureZh(e)}';
+        _localUnifiedError = '导入失败：${importFailureZh(e)}';
       });
       return;
     }
     if (!mounted) return;
+    // 目录能打开但列表为空、且绑定已明确说是权限问题时，不再
+    // 只把用户送进空列表猜原因：先主动提醒，授权后重新点导入。
+    if (files.isEmpty && _status?.externalNeedsPermission == true) {
+      await AllFilesAccessPromptCoordinator.instance.maybeShow(
+        context,
+        scene: AllFilesAccessPromptScene.mytvBind,
+      );
+      return;
+    }
     final result = await Navigator.of(context).push<Object?>(
       MaterialPageRoute<Object?>(
         builder: (_) => UnifiedImportListPage(files: files),
@@ -615,70 +648,41 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     );
   }
 
-  /// 统一口里的次要方式：系统选择器选其他位置的文件。走
-  /// SAF 拿授权后原生流式镜像到私有目录再认库分发，导完删
-  /// 镜像副本（2026-12-01 导入闪退修复批：原 file_selector
-  /// 路安卓实现把所选文件整本读进内存，GB 级点选即爆——
-  /// 用户在平板上第二次授权后 App 死亡就是这一口）。镜像
-  /// 用 picked/ 前缀与目录授权的主库镜像分开，且不许清掉
-  /// 目录授权的其它镜像（cleanStaleMirrors=false）；这份临
-  /// 时单文件授权拷完即释放。
+  /// 统一口里的次要方式：系统选择器选其他位置的文件。选中先
+  /// 拷进收件文件再认库分发，导完删收件副本。
+  ///
+  /// 导入加固批（2026-12-01）：原先走 file_selector 的
+  /// openFile——安卓实现选文件时整本读进内存，只适合小文件、
+  /// GB 级点选即爆；改走 SAF 原生 pickFile＋copyDocument 流
+  /// 式拷贝，大文件与 MYTV/db 直读同级，临时授权拷完即放。
+  /// 选择器不再按扩展名预筛（.sql 没有公认 MIME、按类型筛
+  /// 会把文件藏掉），认库本来就按内容嗅探，选错当场给中文
+  /// 结果。
   Future<void> _pickOtherFileForUnifiedImport() async {
     if (_anyImporting) return;
     final access = ActressStorageAccess.instance;
-    final picked = await access.pickFile();
-    final uri = picked?['uri']?.toString() ?? '';
-    final name = picked?['name']?.toString() ?? '';
-    if (uri.isEmpty || name.isEmpty || !mounted) return;
-    final lower = name.toLowerCase();
-    if (!(lower.endsWith('.db') ||
-        lower.endsWith('.sql') ||
-        lower.endsWith('.gz'))) {
-      setState(() {
-        _localUnifiedError = '导入失败：只认 .db / .sql / .sql.gz 数据库文件';
-      });
-      return;
-    }
-    final String mirroredPath;
+    final pickedMap = await access.pickFile();
+    final uri = pickedMap?['uri']?.toString() ?? '';
+    if (uri.isEmpty) return; // 没选/选择器打不开：按没选处理。
+    final name = pickedMap?['name']?.toString() ?? '';
+    File inbox;
     try {
-      final docs = await getApplicationDocumentsDirectory();
-      final mirror = await ActressDbMirror(access: access).sync(
-        documentsDir: docs,
-        fileDoc: ActressDbDocument(
-          uri: uri,
-          name: name,
-          relPath: 'picked/$name',
-          size: -1,
-          lastModifiedMs: 0,
-        ),
-        cleanStaleMirrors: false,
+      inbox = await _importService.inboxFileFor(
+        name.isEmpty ? 'picked_file' : name,
       );
-      if (!mirror.ok) {
-        if (!mounted) return;
-        setState(() {
-          _localUnifiedError =
-              '导入失败：${mirror.error ?? '读取所选文件失败，请重试'}';
-        });
-        return;
-      }
-      mirroredPath = mirror.mainDbPath;
+      await access.copyDocument(uri, inbox.path);
     } catch (e) {
+      await ActressMytvBind.instance.releaseTemporaryGrants();
       if (!mounted) return;
       setState(() {
         _localUnifiedError = '导入失败：${importFailureZh(e)}';
       });
       return;
-    } finally {
-      try {
-        final grants = await ActressDbGrantStore.load();
-        await access.prunePersistedGrants([
-          if (grants.treeUri != null) grants.treeUri!,
-          if (grants.fileUri != null) grants.fileUri!,
-        ]);
-      } catch (_) {}
     }
+    await ActressMytvBind.instance.releaseTemporaryGrants();
+    if (!mounted) return;
     await _runUnifiedImport(
-      path: mirroredPath,
+      path: inbox.path,
       sourceName: name,
       deleteAfter: true,
     );
@@ -701,11 +705,11 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     final dispatch = UnifiedImportDispatch(
       source: _source,
       importService: _importService,
+      siteLibrary: _siteLibrary,
       onLibraryChanged: _notifyLibraryChanged,
-      // 管理页发起的导入认库放单独 isolate：GB 级 .sql 流式
-      // 扫全程在主 isolate 里会把界面卡死（2026-12-01 批）。
-      runSniffInIsolate: true,
     );
+    // 新一轮导入：上一轮按过的取消不许带到这一次来。
+    _jobService.clearCancel();
     await _jobService.start(
       sourceName: sourceName,
       runner: (onProgress, isCancelled) => dispatch.run(
@@ -716,6 +720,176 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
         isCancelled: isCancelled,
       ),
     );
+  }
+
+  /// 一键处理 MYTV/db（2026-12-13 用户令，2026-12-15 改格式分流）：
+  /// 自动挂载目录、自动扫文件，然后按后缀分两路走——
+  /// `.sql` / `.sql.gz` 才是导入件，逐份认库导入；
+  /// `.db` / `.db.gz` 是现成库，只登记路径挂载直读，不搬数据。
+  /// 成功失败都逐份记账，一份失败不挡后面。文件路径固定走手机根的
+  /// MYTV/db，不经系统选择器，GB 级文件一字节不先进内存。
+  Future<void> _startOneTapImportAll() async {
+    if (_anyImporting) return;
+    setState(() {
+      _localUnifiedError = null;
+      _localMessage = null;
+      _localError = null;
+      _oneTapResult = null;
+      _oneTapLabel = '正在挂载 MYTV/db…';
+    });
+    // ① 自动挂载：建目录＋拿目录读授权（没授权会弹一次系统提示，
+    //    授权回来再点一次即可）。
+    var needsPermission = false;
+    try {
+      final bind = await ActressMytvBind.instance.ensureBound(refresh: true);
+      needsPermission = bind.needsPermission;
+    } catch (_) {
+      // 绑定失败也继续试一次列目录：有权限的话照样能导。
+    }
+    if (!mounted) return;
+    // ② 自动扫目录：按后缀分成两组——.sql 是「导入件」，.db 是
+    //    「现成库」，只挂载直读，不再当导入件搬一遍数据
+    //    （2026-12-15 用户令：格式按 sql / db 分开，db 别当导入）。
+    List<({String name, String path, int sizeBytes})> sqlFiles;
+    List<({String name, String path, int sizeBytes})> dbFiles;
+    try {
+      sqlFiles = await _importService.listMytvDbImportFiles();
+      dbFiles = await _importService.listMytvDbMountFiles();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _oneTapLabel = null);
+      if (isAllFilesAccessDeniedError(e)) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.mytvBind,
+        );
+        return;
+      }
+      setState(() => _localUnifiedError = '导入失败：${importFailureZh(e)}');
+      return;
+    }
+    if (!mounted) return;
+    if (sqlFiles.isEmpty && dbFiles.isEmpty) {
+      setState(() => _oneTapLabel = null);
+      if (needsPermission) {
+        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+          context,
+          scene: AllFilesAccessPromptScene.mytvBind,
+        );
+        return;
+      }
+      setState(
+        () => _oneTapResult =
+            'MYTV/db 里没有可处理的文件：'
+            '放 .sql(或 .sql.gz)会导入，放 .db 会挂载直读',
+      );
+      return;
+    }
+    // 整批开头清一次取消痕迹：上一轮按过的取消不许带到这一轮。
+    _jobService.clearCancel();
+
+    // ③ 先挂载 .db：只登记路径、直读原库，一字节不拷、一秒不搬。
+    var mountedCount = 0;
+    var alreadyMounted = 0;
+    final mountFailed = <String>[];
+    for (var i = 0; i < dbFiles.length; i++) {
+      if (!mounted) return;
+      final f = dbFiles[i];
+      setState(
+        () => _oneTapLabel =
+            '正在挂载 ${i + 1}/${dbFiles.length}：${f.name}',
+      );
+      try {
+        final before = _mountEntries.length;
+        final next = await _mountStore.mount(f.path);
+        if (next.length > before) {
+          mountedCount++;
+        } else {
+          alreadyMounted++;
+        }
+      } catch (e) {
+        mountFailed.add('${f.name}（${importFailureZh(e)}）');
+      }
+    }
+    await _refreshMounts();
+    if (!mounted) return;
+
+    // ④ 再导 .sql：逐份认库导入，合并库 / 女优库 / 磁力库按内容
+    //    自动分路，站点库按原口径跳过（已内置）。
+    var ok = 0;
+    var skipped = 0;
+    var cancelled = false;
+    final failed = <String>[];
+    for (var i = 0; i < sqlFiles.length; i++) {
+      final f = sqlFiles[i];
+      if (!mounted) return;
+      if (_jobService.cancelRequested) {
+        cancelled = true;
+        break;
+      }
+      setState(
+        () => _oneTapLabel = '正在导入 ${i + 1}/${sqlFiles.length}：${f.name}',
+      );
+      final dispatch = UnifiedImportDispatch(
+        source: _source,
+        importService: _importService,
+        siteLibrary: _siteLibrary,
+        onLibraryChanged: _notifyLibraryChanged,
+      );
+      await _jobService.start(
+        sourceName: f.name,
+        runner: (onProgress, isCancelled) => dispatch.run(
+          path: f.path,
+          sourceName: f.name,
+          deleteAfter: false,
+          onProgress: onProgress,
+          isCancelled: isCancelled,
+        ),
+      );
+      if (_jobService.cancelRequested) {
+        cancelled = true;
+        break;
+      }
+      final st = _jobService.state.value;
+      if (st.phase == ImportJobPhase.succeeded) {
+        if ((st.message ?? '').contains('不用单独导入')) {
+          skipped++;
+        } else {
+          ok++;
+        }
+      } else {
+        failed.add('${f.name}（${st.error ?? '未知原因'}）');
+      }
+      if (mounted) await _refresh();
+    }
+    if (!mounted) return;
+    // 汇总：挂载与导入分开报，用户一眼看得出 db 没被当导入件搬。
+    final head = StringBuffer('一键处理完成：');
+    head.write(sqlFiles.isEmpty ? '' : '导入 SQL $ok 个');
+    if (dbFiles.isNotEmpty) {
+      if (sqlFiles.isNotEmpty) head.write('，');
+      head.write('挂载库 $mountedCount 个（直读原库，没搬数据）');
+    }
+    if (alreadyMounted > 0) head.write('，$alreadyMounted 个库本来就在挂载里');
+    if (skipped > 0) head.write('，跳过 $skipped 个（站点库已内置）');
+    final problems = <String>[...failed, ...mountFailed];
+    if (cancelled) {
+      final remaining = sqlFiles.length - ok - skipped - failed.length;
+      setState(() {
+        _oneTapLabel = null;
+        _oneTapResult = '已取消：$head'
+            '${remaining > 0 ? '，剩 $remaining 份 SQL 没导' : ''}'
+            '（没导的原数据库没有改动，随时可以再点一次）';
+      });
+      return;
+    }
+    if (problems.isNotEmpty) {
+      head.write('，失败 ${problems.length} 个：${problems.join('；')}');
+    }
+    setState(() {
+      _oneTapLabel = null;
+      _oneTapResult = head.toString();
+    });
   }
 
   @override
@@ -733,8 +907,6 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             _importSection(),
-            const SizedBox(height: 10),
-            _whosCrawlEntry(),
             if (_lastFailure != null) ...[
               const SizedBox(height: 10),
               _failureCard(_lastFailure!),
@@ -782,16 +954,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
                     border: Border.all(color: Neon.pink.withValues(alpha: .55)),
                   ),
                   child: Text(
-                    // 【2026-11-30 真机三报修复批·话术清理】外置
-                    // 兜底早已整套摘除（2026-11-28 取消激活令＋
-                    // 2026-11-29 只认导入版定版），旧文案还在宣
-                    // 传「未导入时外置库自动兜底出数据」，与现行
-                    // 口径冲突、误导用户以为放着文件就能用。现
-                    // 统一口径：没导入就是没导入，外置文件只是
-                    // 导入来源，点「导入」拷进导入库才生效。
-                    '演员库还没导入数据库：导入一个女优库'
-                    '（.db / .sql）后才能用；也可以在'
-                    '下面外置库卡上点「导入」。',
+                    status.fallbackActive
+                        ? '导入未成功，当前使用外置库兜底（只读）：'
+                              '演员库数据来自 MYTV/db/女优库.db，列表、'
+                              '详情、播放照常可用；导入成功后导入库会'
+                              '自动接管，兜底退场。'
+                        : '演员库还没激活：导入一个女优库'
+                              '（.db / .sql）完成激活后才能用；也可以在'
+                              '下面外置库卡上点「导入激活」。',
                     style: const TextStyle(color: Neon.textDim, fontSize: 12),
                   ),
                 ),
@@ -800,14 +970,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
               _slotCard(
                 slot: ActressDbSlot.external,
                 title: '外置库（导入来源）',
-                subtitle: 'MYTV/db/女优库.db（只是导入来源，放着不会自动生效；点「导入」校验结构后拷进导入库才算数；只读，不会被改动）',
+                subtitle: 'MYTV/db/女优库.db（导入来源；未激活时结构过关会自动兜底出数据，点导入激活可正式收编；只读，不会被改动）',
                 status: status,
               ),
               const SizedBox(height: 12),
               _slotCard(
                 slot: ActressDbSlot.imported,
-                title: '导入库（当前使用）',
-                subtitle: '通过本页导入的 .db / .sql 落成的库',
+                title: '导入库（已激活）',
+                subtitle: '通过本页导入激活的 .db / .sql 落成的库',
                 status: status,
               ),
             ],
@@ -893,73 +1063,6 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
     );
   }
 
-  /// whos 一键爬取入口（2026-12-03 用户令）：点开就是 XP
-  /// 爬取窗口（设置/进度/日志全在窗里），本页只摆入口与当
-  /// 前保存路径（与窗口里同一个持久化值、两处同账）。
-  Widget _whosCrawlEntry() {
-    return Container(
-      key: const ValueKey('whos-oneclick-section'),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Neon.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Neon.violet.withValues(alpha: .45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            '一键爬取',
-            style: TextStyle(
-              color: Neon.text,
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            '在窗口里选一家已有爬法的站（whos 全站，或苹果CMS 资源站），'
-            '爬下来攒进同一个越爬越全的库文件。whos 是翻墙线，爬的时候要开梯子。',
-            style: TextStyle(color: Neon.textDim, fontSize: 12),
-          ),
-          FutureBuilder<WhosCrawlSettings>(
-            future: WhosCrawlSettingsStore.load(),
-            builder: (context, snapshot) {
-              final settings = snapshot.data;
-              if (settings == null) return const SizedBox.shrink();
-              return FutureBuilder<String>(
-                future: WhosCrawlSettingsStore.effectiveSaveDir(settings),
-                builder: (context, dirSnapshot) {
-                  final dir = dirSnapshot.data;
-                  if (dir == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      '保存到：$dir',
-                      style: const TextStyle(
-                        color: Neon.textDim,
-                        fontSize: 12,
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              key: const ValueKey('whos-oneclick-button'),
-              onPressed: () => showWhosCrawlWindow(context),
-              icon: const Icon(Icons.cloud_download_rounded, size: 18),
-              label: const Text('一键爬取'),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// 统一导入区（2026-11-28 统一导入口批）：全页唯一的导入
   /// 入口区块。一个按钮点开选文件页，认库分发在软件里完成；
   /// 三个库的导入进度与汇总结果都显示在这一个口里。
@@ -987,7 +1090,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
           const Text(
             '所有数据都从这一个口导入：把文件放进 MYTV/db，点下面按钮选文件，'
             '软件会按文件内容自动认库。三库合并文件就是一整份数据库，'
-            '一次导入，演员库、磁力一起生效'
+            '一次导入、一次激活，演员库、磁力一起生效'
             '（会先做结构校验，导入失败时现有库原样不动）。'
             '站点已经内置在软件里，不用单独导入。'
             '文件不在 MYTV/db 里的小文件，在选文件页里点「选择其他文件」。',
@@ -1106,6 +1209,51 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
                   child: const Text('关闭提示'),
                 ),
               ),
+            if (_oneTapLabel != null) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Neon.cyan,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _oneTapLabel!,
+                      key: const ValueKey('one-tap-import-label'),
+                      style: const TextStyle(color: Neon.cyan, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (_oneTapResult != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _oneTapResult!,
+                key: const ValueKey('one-tap-import-result'),
+                style: const TextStyle(color: Neon.cyan, fontSize: 13),
+              ),
+            ],
+            const SizedBox(height: 4),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const ValueKey('one-tap-import-button'),
+                onPressed: _anyImporting ? null : _startOneTapImportAll,
+                icon: const Icon(Icons.flash_on_rounded, size: 18),
+                label: const Text('一键导入 SQL（.db 自动挂载直读）'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Neon.cyan.withValues(alpha: .22),
+                  foregroundColor: Neon.cyan,
+                ),
+              ),
+            ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
@@ -1194,8 +1342,10 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
             const SizedBox(height: 4),
             Text(
               status.activated
-                  ? '状态：已导入 · ${status.activation!.describe}'
-                  : '状态：未导入（导入成功后这里会显示已导入）',
+                  ? '激活：已激活 · ${status.activation!.describe}'
+                  : status.fallbackActive
+                  ? '激活：未激活（当前由外置库兜底出数据，导入成功后自动接管）'
+                  : '激活：未激活（导入成功后自动激活）',
               key: const ValueKey('dual-activation-line'),
               style: TextStyle(
                 color: status.activated ? Neon.cyan : Neon.textDim,
@@ -1206,8 +1356,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
           if (slot == ActressDbSlot.external && info.exists) ...[
             const SizedBox(height: 4),
             const Text(
-              '这个文件是导入来源：点下面「导入」会校验结构并拷进导入库正式生效；'
-              '放着不点导入不会自动生效。'
+              '这个文件是导入来源：点下面「导入激活」会校验结构并拷进导入库正式生效；'
+              '未激活时只要它结构过关，演员库会自动拿它只读兜底出数据。'
               '它显示的作品数和修改时间是这份文件本身的；'
               '老库也能直接导入，不用换文件。',
               style: TextStyle(color: Neon.textFaint, fontSize: 11),
@@ -1228,7 +1378,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
                 OutlinedButton(
                   key: const ValueKey('dual-import-external'),
                   onPressed: _anyImporting ? null : _importExternal,
-                  child: const Text('导入'),
+                  child: const Text('导入激活'),
                 ),
               if (slot == ActressDbSlot.imported && info.exists)
                 OutlinedButton(
@@ -1239,7 +1389,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
                     style: TextStyle(color: Neon.pink),
                   ),
                 ),
-              if (slot == ActressDbSlot.external && _isAndroid) ...[
+              if (slot == ActressDbSlot.external && Platform.isAndroid) ...[
                 OutlinedButton(
                   key: const ValueKey('dual-grant-folder'),
                   onPressed: () async {
@@ -1282,34 +1432,23 @@ class _ActressDbManagePageState extends State<ActressDbManagePage>
                 ),
                 OutlinedButton(
                   key: const ValueKey('dual-grant-all-files'),
-                  onPressed: _allFilesAccessGranted
-                      ? null
-                      : () async {
-                          final opened = await _requestAllFilesAccess();
-                          if (!mounted) return;
-                          setState(() {
-                            _localMessage = opened
-                                ? '已打开系统设置：给凡人影视开启「所有文件访问权限」后返回本页，会自动重新读取'
-                                : '系统设置页打不开：请手动到 系统设置 → 应用 → 凡人影视 → 权限 里打开「所有文件访问权限」，再返回本页';
-                            _localError = null;
-                          });
-                          if (opened) {
-                            // 设置页在前台，用户开完返回时由
-                            // didChangeAppLifecycleState 再刷一轮
-                            // 绑定；这里先按现行绑定刷一次本页。
-                            _awaitingAllFilesReturn = true;
-                            await ActressMytvBind.instance.ensureBound(
-                              refresh: true,
-                            );
-                            await _notifyLibraryChanged();
-                          }
-                          await _refresh();
-                        },
-                  child: Text(
-                    _allFilesAccessGranted
-                        ? '所有文件访问权限已开启'
-                        : '开启所有文件访问权限',
-                  ),
+                  onPressed: () async {
+                    final opened = await ActressMytvBind.instance
+                        .requestPermission();
+                    if (!mounted) return;
+                    setState(() {
+                      _localMessage = allFilesAccessFeedback(opened: opened);
+                      _localError = null;
+                    });
+                    if (opened) {
+                      await ActressMytvBind.instance.ensureBound(
+                        refresh: true,
+                      );
+                      await _notifyLibraryChanged();
+                    }
+                    await _refresh();
+                  },
+                  child: const Text('开启所有文件访问权限'),
                 ),
               ],
             ],

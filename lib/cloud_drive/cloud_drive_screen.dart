@@ -34,6 +34,7 @@ import 'cloud_drive_settings.dart';
 import 'cloud_drive_stations.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_providers.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 各家验证到哪一步（诚实口径，界面上直接展示，不夸大）。
 const _verifyNotes = <String, String>{
@@ -252,7 +253,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     if (store == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: Text('清除${provider.displayName}登录？'),
         content: const Text('清除后该网盘会从站源列表里消失，文件本身不受影响。'),
         actions: [
@@ -634,7 +635,7 @@ class _Pan115UploadDialogState extends State<_Pan115UploadDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return XpAlertDialog(
       title: const Text('上传到 115 网盘'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

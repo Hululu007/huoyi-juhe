@@ -35,47 +35,6 @@ void main() {
       expect(second.headers['Referer'], 'https://example.invalid/');
     });
 
-    test('播放失败逐出后重新解析（死地址不被重试原样还回）', () async {
-      var calls = 0;
-      final cache = DramaPlaySourceCache.forTest(now: () => Duration.zero);
-      Future<DramaPlaySource> loader() async {
-        calls++;
-        return DramaPlaySource(
-          url: 'https://example.invalid/s1/v1/e1-$calls.m3u8',
-          keyHex: '',
-          headers: const {},
-        );
-      }
-
-      final first = await cache.resolve(
-        siteId: 'site-a',
-        seriesId: 'v1',
-        videoId: 'e1',
-        loader: loader,
-      );
-      expect(first.url, endsWith('e1-1.m3u8'));
-      // 逐出别的集不动本集。
-      cache.invalidate(siteId: 'site-a', seriesId: 'v1', videoId: 'e2');
-      final cached = await cache.resolve(
-        siteId: 'site-a',
-        seriesId: 'v1',
-        videoId: 'e1',
-        loader: loader,
-      );
-      expect(calls, 1);
-      expect(cached.url, first.url);
-      // 逐出本集后下一次解析真跑 loader，拿到新地址。
-      cache.invalidate(siteId: 'site-a', seriesId: 'v1', videoId: 'e1');
-      final refreshed = await cache.resolve(
-        siteId: 'site-a',
-        seriesId: 'v1',
-        videoId: 'e1',
-        loader: loader,
-      );
-      expect(calls, 2);
-      expect(refreshed.url, endsWith('e1-2.m3u8'));
-    });
-
     test('并发请求同键只解析一次', () async {
       var calls = 0;
       final cache = DramaPlaySourceCache.forTest(now: () => Duration.zero);

@@ -3,12 +3,12 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import 'comic_chrome_button.dart';
 
-/// 漫画阅读器顶栏（AppBar actions）：条漫/翻页、刷新、书架、换源、目录。
+/// 漫画阅读器顶栏（AppBar actions）：条漫/翻页、刷新、书架、（换源）、目录。
 ///
 /// 与全局 chrome 同语言：Lucide 图标 + [ComicChromeButton]（内部走
 /// HomePressable）。书架的图标与状态由调用方通过 [shelfAction] 注入，
-/// 这样本组件不依赖 ShelfStore。换源与站源链 PicsViewerPage 同款：调用方
-/// 不传 [onSwitchSource] 时不显示按钮。
+/// 这样本组件不依赖 ShelfStore。换源钮与 ReaderPage 同款（箭头图标、
+/// tooltip「换源」）：[onSwitchSource] 为空时不挂钮。
 class ComicReaderToolbar extends StatelessWidget {
   const ComicReaderToolbar({
     super.key,
@@ -27,8 +27,6 @@ class ComicReaderToolbar extends StatelessWidget {
   final VoidCallback onReload;
   final Widget shelfAction;
   final VoidCallback onDirectory;
-
-  /// 换源回调：非空时顶栏显示换源按钮，点后由调用方打开本区换源面。
   final VoidCallback? onSwitchSource;
 
   @override
@@ -52,9 +50,10 @@ class ComicReaderToolbar extends StatelessWidget {
         shelfAction,
         if (onSwitchSource != null)
           ComicChromeButton(
+            key: const Key('comic_reader_switch_source_button'),
             tooltip: '换源',
             icon: LucideIcons.arrow_left_right,
-            onPressed: enabled ? onSwitchSource : null,
+            onPressed: onSwitchSource,
           ),
         ComicChromeButton(
           tooltip: '目录',

@@ -64,11 +64,20 @@ void main() {
     expect(videoZoneDisplayName('seed_new_site', '新站原名'), '新站原名');
   });
 
-  test('统一表为空：internal 行不入表（2026-11-30 改版）', () {
+  test('统一表 377 行全走短名，去重后 301 个站名', () {
     final sites = unifiedVideoZoneSites(embeddedTestEntries());
-    // 内置站整体删除后，manifest 行全是 internal、不入统一表；
-    // 第一路工厂核心站都是短剧站被摘掉，故统一表为空。
-    // 短名表本身的覆盖与宽度断言在上方用例（短名表未动）。
-    expect(sites, isEmpty);
+    expect(sites.length, 377);
+    final names = sites.map((site) => site.name).toSet();
+    // 站点库批（2026-11-27）：行数 386 → 377、去重站名 308 → 301，
+    // 随站集变化（工具行 3 剔除、zy360 未进库、legado 按真实分区
+    // 计入、重复 canon 同名合并），逐项与生成器 ACCOUNT 对过。
+    expect(names.length, 301);
+    for (final site in sites) {
+      expect(
+        _displayWidth(site.name),
+        lessThanOrEqualTo(130),
+        reason: '${site.id} 仍超宽：${site.name}',
+      );
+    }
   });
 }

@@ -15,10 +15,6 @@ class HomeCategory {
 /// 不写死下标）。
 const panHomeCategoryLabel = '网盘';
 
-/// 首页「短篇」档的标签（番茄 UGC 短故事，2026-12-03 接入）：
-/// 与网盘同法按标签对位，不写死下标。
-const ugcHomeCategoryLabel = '短篇';
-
 const homeCategories = [
   HomeCategory('推荐', Icons.circle),
   HomeCategory('小说', Icons.circle),
@@ -27,10 +23,7 @@ const homeCategories = [
   HomeCategory('漫剧', Icons.circle),
   HomeCategory('漫画', Icons.circle),
   HomeCategory('听书', Icons.circle),
-  // 短篇档（番茄 UGC 短故事）：本体内容不依赖站表，恒显（与推荐/
-  // 小说/漫剧同列）；内容走独立的短故事流，不拉书城流。
-  HomeCategory(ugcHomeCategoryLabel, Icons.circle),
-  // 网盘档：其余项都用 Icons.circle 占位，这项给贴切的云盘图标
+  // 网盘档：其余七项都用 Icons.circle 占位，这项给贴切的云盘图标
   // Icons.cloud_outlined（条带实际只画文字，图标是分类元数据）。
   HomeCategory(panHomeCategoryLabel, Icons.cloud_outlined),
 ];
@@ -86,13 +79,6 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
 
   /// 顶栏分类。服务端下发 `tab_item` 时用服务端的，否则用 [homeCategories]。
   final List<HomeCategory> categories;
-
-  /// 可见分类的下标集（下标口径与 [categories] 全表一致）：不在集
-  /// 里的分类不画。null = 全显（缺省，旧行为）。首页按登记表分区
-  /// 显隐传它（影视/短剧/漫画/听书无站时不出现），下标不重排——
-  /// 选中与点击仍走全表下标，provider 的 identityOf 口径不变。
-  final Set<int>? visibleIndices;
-
   final double extent;
   final bool dark;
 
@@ -106,7 +92,6 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
     required this.selectedIndex,
     required this.onSelect,
     this.categories = homeCategories,
-    this.visibleIndices,
     this.extent = barHeight + bottomPadding,
     this.dark = false,
     this.eink = false,
@@ -158,15 +143,12 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
                 // 它是第八档，手机上被挤出右缘只露半个字）。下标与
                 // 选中语义仍按全表走（home_provider 按标签对位），
                 // 滚动区只是不再画它，行里不会出现两个网盘入口。
-                final visible = visibleIndices;
-                bool isVisible(int i) => visible == null || visible.contains(i);
-                var panIndex = categories.indexWhere(
+                final panIndex = categories.indexWhere(
                   (c) => c.label == panHomeCategoryLabel,
                 );
-                if (panIndex >= 0 && !isVisible(panIndex)) panIndex = -1;
                 final scrollIndices = [
                   for (var i = 0; i < categories.length; i++)
-                    if (i != panIndex && isVisible(i)) i,
+                    if (i != panIndex) i,
                 ];
                 // 固定钮占的宽度：网盘两字在未选中字号下的宽 + 左右
                 // 留白与分隔线，让滚动区的间隔平摊只算剩下的空间。
@@ -361,14 +343,7 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
       extent != oldDelegate.extent ||
       onSelect != oldDelegate.onSelect ||
       categories != oldDelegate.categories ||
-      !_sameIndices(visibleIndices, oldDelegate.visibleIndices) ||
       dark != oldDelegate.dark ||
       eink != oldDelegate.eink ||
       oled != oldDelegate.oled;
-
-  static bool _sameIndices(Set<int>? a, Set<int>? b) {
-    if (identical(a, b)) return true;
-    if (a == null || b == null) return false;
-    return a.length == b.length && a.containsAll(b);
-  }
 }

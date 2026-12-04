@@ -9,7 +9,6 @@ import 'package:video_player/video_player.dart';
 
 import '../models/media_item.dart';
 import '../services/api_client.dart';
-import '../services/bytevc2_transcode.dart';
 import '../services/app_log.dart';
 import '../services/drama_download_store.dart';
 import '../services/episode_source_cache.dart';
@@ -19,10 +18,10 @@ import '../services/mdk_subtitle_overlay.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
 import '../services/player_kernel.dart';
-import '../services/player_panel_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../services/subtitle_sub_convert.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// MDK 内核的全屏播放页（第三内核批）：经 [KernelPlayerPage] 在
 /// 用户选了 MDK 内核时构建，与 EXO 的 PlayerPage、MPV 的
@@ -39,10 +38,8 @@ import '../services/subtitle_sub_convert.dart';
 ///   ＋5 秒心跳。
 /// - 回环预热：起播前同样过 LoopbackPreheat.ensureForUrl。
 /// - 自动连播：完播后按 PlayerPreferences 的自动连播偏好进下一集。
-/// - 画面填充：默认完整显示（整幅入框不裁边、留带底色为黑，
-///   2026-11-30 18:52 用户更正定版），菜单可切铺满；与另两页
-///   共用同一份落盘偏好（PlayerPanelPreferences 的 is_fill_screen，
-///   三核同口径、切了记住）。
+/// - 画面填充：默认铺满画框（放大裁边、三核同口径），菜单可切
+///   回完整显示、留带底色为黑。
 /// - 切核：失败或用户在内核对话框里改选时，带当前集与位置经
 ///   回调回门面重建（切 EXO 走 forceExo、切 MPV 走偏好路由）。
 ///
@@ -63,10 +60,10 @@ class MdkPlayerPage extends StatefulWidget {
     this.contentLoader,
     this.historyStore,
     this.store,
-    this.sourceScopeId,
     this.shortSeries = false,
     required this.onFallbackToExo,
     required this.onSwitchKernel,
+    this.onSourceFailed,
   });
 
   final String bookId;
@@ -79,10 +76,6 @@ class MdkPlayerPage extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(Chapter)? contentLoader;
   final ReaderStore? historyStore;
   final DramaDownloadStore? store;
-
-  /// 引擎站作用域 id（站点 id）：播放失败逐出站点链进程级取址缓存
-  /// 时拼键用，与 PlayerPage 同口径（站内入口传、其余不传）。
-  final String? sourceScopeId;
   final bool shortSeries;
 
   /// 切回 EXO：参数为当前集下标与当前播放位置，门面据此以全量
@@ -92,6 +85,11 @@ class MdkPlayerPage extends StatefulWidget {
   /// 改选其它偏好内核（如 MPV）：调用方先把偏好落盘，本回调让
   /// 门面以全量原始参数、不带 forceExo 重建，路由按新偏好走。
   final void Function(int episodeIndex, Duration? position) onSwitchKernel;
+
+  /// 本集地址播放失败时回调（见 PlayerPage.onSourceFailed）：
+  /// 本页在失败点先逐出自己的 [_sources] 条目，再经此逐出页外
+  /// 解析缓存，保证手动重试重新取址。
+  final void Function(Chapter episode)? onSourceFailed;
 
   @override
   State<MdkPlayerPage> createState() => _MdkPlayerPageState();
@@ -132,12 +130,9 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   String _overlayText = '';
   double _rate = 1.0;
 
-  /// 画面填充（2026-11-30 18:52 用户更正定版、三核同口径）：
-  /// 默认完整显示（整幅入框、不裁边，留带底色为黑），菜单里可
-  /// 切铺满；initState 独立异步读三核共享的 is_fill_screen 落盘
-  /// 值（用户此前在任一核切过就按存值，不挡起播链），切换时
-  /// 同步落盘。
-  bool _fillFrame = false;
+  /// 画面填充（2026-11-30 用户定版、三核同口径）：默认铺满画框
+  /// （放大裁边），菜单里可切回完整显示（留带时底色为黑）。
+  bool _fillFrame = true;
   bool _controlsVisible = true;
   Map<String, dynamic>? _saved;
   double _watchedSeconds = 0;
@@ -158,8 +153,6 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
               episode.itemId,
               tab: '短剧',
               mode: 'stream',
-              // 装了内置转码器就声明自己吃 bytevc2；否则核心维持原拒绝结论。
-              transcode: await Bytevc2TranscodeService.instance.available(),
             )),
       ),
     );
@@ -170,20 +163,6 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
       _onProgressTick();
     });
     unawaited(_bootstrap());
-    unawaited(_loadFillPreference());
-  }
-
-  /// 画面填充读三核共享落盘值：独立异步、落地才应用，不挡
-  /// 起播链（_bootstrap）；读不到保持默认完整显示。
-  Future<void> _loadFillPreference() async {
-    try {
-      final fill = await PlayerPanelPreferences.loadFillScreen();
-      if (!_disposed && fill != _fillFrame) {
-        setState(() => _fillFrame = fill);
-      }
-    } catch (_) {
-      // 偏好读不到：保持默认完整显示。
-    }
   }
 
   Future<void> _bootstrap() async {
@@ -303,21 +282,6 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
     return !_fvpRegisterFailed;
   }
 
-  /// 播放失败后逐出两层取址缓存（页内 [_sources] 与站点链进程级
-  /// DramaPlaySourceCache）：不逐出，错误面的「重试」只是把同一条
-  /// 已证失效的地址原样再播一遍（2026-12-01 播放诊断批）。
-  void _evictFailedSource(Chapter episode) {
-    _sources.invalidate(episode.itemId);
-    final scopeId = widget.sourceScopeId;
-    if (scopeId != null && scopeId.isNotEmpty) {
-      DramaPlaySourceCache.instance.invalidate(
-        siteId: scopeId,
-        seriesId: widget.bookId,
-        videoId: episode.itemId,
-      );
-    }
-  }
-
   Future<void> _loadEpisode(int index) async {
     if (index < 0 || index >= widget.eps.length) return;
     final generation = ++_loadGeneration;
@@ -345,12 +309,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
     final episode = widget.eps[index];
     try {
       final offline = await _offlineSource(episode);
-      final source =
-          offline ??
-          await Bytevc2TranscodeService.playable(
-            episode,
-            await _sources.request(episode).future,
-          );
+      final source = offline ?? await _sources.request(episode).future;
       if (_disposed || generation != _loadGeneration) return;
       if (offline != null && source.keyHex.isNotEmpty) {
         // 离线缓存是加密字节，解密在 EXO 宿主里，libmdk 读不了。
@@ -425,6 +384,14 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
         _errorSuggestsExo = true;
       });
     }
+  }
+
+  /// 失败逐出：页内取址缓存与页外解析缓存（站源）一起逐出本集，
+  /// 否则手动重试会原样命中同一条死地址（本页没有 EXO 页的
+  /// 静默回退阶梯，重试重新取址是唯一的自动备路）。
+  void _evictFailedSource(Chapter episode) {
+    _sources.invalidate(episode.itemId);
+    widget.onSourceFailed?.call(episode);
   }
 
   /// 续播起点：显式入口位置只对入页那一集生效；其余按统一判定
@@ -632,7 +599,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   Future<void> _showKernelDialog() async {
     final selected = await showDialog<PlaybackKernel>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => XpAlertDialog(
         title: const Text('播放器内核'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1075,11 +1042,6 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
                         unawaited(_showEpisodeSheet());
                       } else if (value == 'fit') {
                         setState(() => _fillFrame = !_fillFrame);
-                        // 与另两页同口径落盘：切了记住，换核再进
-                        // 仍按这次选择（三核共享 is_fill_screen）。
-                        unawaited(
-                          PlayerPanelPreferences.saveFillScreen(_fillFrame),
-                        );
                         _pokeControls();
                       }
                     },

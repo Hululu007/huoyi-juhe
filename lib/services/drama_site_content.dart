@@ -29,17 +29,11 @@ class DramaSiteItem {
   final String cover;
   final String remark;
 
-  /// 目录项（TVBox 的 `vod_tag=folder`）：点开不是详情，而是把
-  /// 本项 id 当分类 id 再走一次 catalog 出卡片列表——演员索引
-  /// （演员→她的作品）就是这个形态。普通作品恒为 false。
-  final bool isFolder;
-
   const DramaSiteItem({
     required this.id,
     required this.title,
     required this.cover,
     this.remark = '',
-    this.isFolder = false,
   });
 }
 
@@ -4383,11 +4377,11 @@ class CoreReadingContentClient implements DramaSiteContentClient {
 }
 
 /// 核心阅读站 id（与 Rust 阅读区路由的 site_id 一一对应）。
-/// 小说 14、漫画 11、听书 13，共 38 个。听书后 7 个（bilibili、
-/// yuntu、bookan、lrts、tingshuwang、asmrmoon、asmrhoney）为
-/// 2026-12-02 按镜像总规自火蚁听书区补入（火蚁听书区共 14 源：
-/// 本表 13 个核心站＋飞卢听书 jar 站，jar 站依赖 jar 运行时、
-/// 无源码可移植，未落核心，见本批报告）。
+/// 小说 14、漫画 11、听书 13，共 38 个（火蚁TV 内置全部；
+/// 听书 13 = 原 6 站＋2026-12-02 自火蚁TV 补齐的 7 站：
+/// tingshuwang、lrts、bilibili、yuntu、bookan、asmrmoon、
+/// asmrhoney，新站一律追加在听书段末尾，不动既有站序——
+/// 成人分档按本表下标算，挪序会改既有站档位）。
 const Set<String> coreReadingSiteIds = {
   // 小说
   '1000novel', '69story', 'aabook', 'buliang', 'canovel', 'cheniyo',
@@ -4397,7 +4391,7 @@ const Set<String> coreReadingSiteIds = {
   'kxmanhua', 'mhbl', 'modu18', 'nnhanman', 'tencent',
   // 听书
   'tingyou', 'hsvoice31', 'hysxs', 'ximalaya', 'hongguo', 'shuyinfm',
-  'bilibili', 'yuntu', 'bookan', 'lrts', 'tingshuwang', 'asmrmoon',
+  'tingshuwang', 'lrts', 'bilibili', 'yuntu', 'bookan', 'asmrmoon',
   'asmrhoney',
 };
 
@@ -4413,10 +4407,33 @@ const Map<String, String> coreReadingKinds = {
   'nnhanman': 'comic', 'tencent': 'comic',
   'tingyou': 'audio', 'hsvoice31': 'audio', 'hysxs': 'audio',
   'ximalaya': 'audio', 'hongguo': 'audio', 'shuyinfm': 'audio',
-  'bilibili': 'audio', 'yuntu': 'audio', 'bookan': 'audio',
-  'lrts': 'audio', 'tingshuwang': 'audio', 'asmrmoon': 'audio',
+  'tingshuwang': 'audio', 'lrts': 'audio', 'bilibili': 'audio',
+  'yuntu': 'audio', 'bookan': 'audio', 'asmrmoon': 'audio',
   'asmrhoney': 'audio',
 };
+
+/// 把历史数据里存下的站 id 归一到现行站 id。
+///
+/// 书架上老条目可能按旧拼写落过盘（听书网曾存成 `tinqshuwang`），这种
+/// id 拿去查站点表查不到，会一路落回番茄详情页，最后报「该书不存在」。
+/// 这里只在核心阅读站表里按「只差一个字符且唯一命中」归一，其余原样
+/// 返回：自建源、影视站、网盘站都不会被改写。
+String normalizeReadingSiteId(String siteId) {
+  final id = siteId.trim();
+  if (id.isEmpty || coreReadingSiteIds.contains(id)) return id;
+  String? hit;
+  for (final candidate in coreReadingSiteIds) {
+    if (candidate.length != id.length) continue;
+    var diff = 0;
+    for (var i = 0; i < id.length && diff <= 1; i++) {
+      if (id.codeUnitAt(i) != candidate.codeUnitAt(i)) diff++;
+    }
+    if (diff > 1) continue;
+    if (hit != null) return id; // 命中不唯一，不猜
+    hit = candidate;
+  }
+  return hit ?? id;
+}
 
 /// 核心阅读站的显示名（站名取 Rust 模块头里的站名；成人站按规则
 /// 带 🔞 前缀）。只做显示标签：站表本身仍以 coreReadingSiteIds
@@ -4436,8 +4453,8 @@ const Map<String, String> coreReadingSiteNames = {
   // 听书
   'tingyou': '听友听书', 'hsvoice31': '🔞黄色有声小说',
   'hysxs': '🔞H有声小说', 'ximalaya': '喜马拉雅', 'hongguo': '红果听书',
-  'shuyinfm': '书音FM', 'bilibili': '哔哩哔哩听书', 'yuntu': '云图听书',
-  'bookan': '博看听书', 'lrts': '懒人听书', 'tingshuwang': '听书网',
+  'shuyinfm': '书音FM', 'tingshuwang': '听书网', 'lrts': '懒人听书',
+  'bilibili': '哔哩哔哩听书', 'yuntu': '云图听书', 'bookan': '博看听书',
   'asmrmoon': '🔞ASMR MOON', 'asmrhoney': '🔞ASMRHoney',
 };
 

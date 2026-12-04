@@ -435,23 +435,20 @@ impl UpstreamClient {
 }
 
 pub fn substitute_device(raw_url: &str, dev: &Device) -> String {
-    let openudid = match dev.openudid.as_str() {
-        "" => dev.device_id.as_str(),
-        value => value,
+    // Pools written before `openudid` was tracked have an empty value, so fall
+    // back to this device's own id rather than emitting an empty query
+    // parameter, which upstream would read as a malformed request.
+    let openudid = if dev.openudid.is_empty() {
+        &dev.device_id
+    } else {
+        &dev.openudid
     };
-
-    // Each stage also expands later tokens introduced by an earlier value.
-    [
-        ("{device_id}", dev.device_id.as_str()),
-        ("{install_id}", dev.install_id.as_str()),
-        ("{secret_key}", dev.secret_key.as_str()),
-        ("{cdid}", dev.cdid.as_str()),
-        ("{openudid}", openudid),
-    ]
-    .into_iter()
-    .fold(raw_url.to_owned(), |url, (token, value)| {
-        url.replace(token, value)
-    })
+    raw_url
+        .replace("{device_id}", &dev.device_id)
+        .replace("{install_id}", &dev.install_id)
+        .replace("{secret_key}", &dev.secret_key)
+        .replace("{cdid}", &dev.cdid)
+        .replace("{openudid}", openudid)
 }
 
 #[cfg(test)]
@@ -460,91 +457,62 @@ mod tests {
     use crate::device::Device;
     use std::time::Duration;
 
-    fn pooled_device(openudid: &str) -> Device {
+    fn device(openudid: &str) -> Device {
         Device {
-            device_id: "pool-device".into(),
-            install_id: "pool-install".into(),
-            secret_key: "pool-secret".into(),
+            device_id: "0123456789abcdef".to_string(),
+            install_id: "9876543210".to_string(),
+            secret_key: "abcd".to_string(),
             platform: "android".to_string(),
             status: "active".to_string(),
             created_time: "2026-01-01 00:00:00".to_string(),
             last_used: "2026-01-01 00:00:00".to_string(),
             use_count: 0,
-            cdid: "pool-cdid".into(),
-            openudid: openudid.into(),
+            cdid: "cdid-from-pool".to_string(),
+            openudid: openudid.to_string(),
         }
     }
 
+    // Every device scoped identifier has to come from the pool entry the
+    // request layer picked. A literal left in a URL template would pin every
+    // install of the app to the same value, so these tests pin the
+    // substitution behaviour rather than any particular identifier format.
     #[test]
-    fn expands_the_selected_identity_in_token_order() {
-        let template = "https://example.invalid/?device_id={device_id}&iid={install_id}\
-&key={secret_key}&cdid={cdid}&openudid={openudid}&again={openudid}&unknown={other}";
-
-        let mut selected = pooled_device("pool-open");
-        assert_eq!(
-            substitute_device(template, &selected),
-            "https://example.invalid/?device_id=pool-device&iid=pool-install\
-&key=pool-secret&cdid=pool-cdid&openudid=pool-open&again=pool-open&unknown={other}"
+    fn substitutes_every_device_scoped_placeholder() {
+        let url = substitute_device(
+            "https://example.invalid/?iid={install_id}&device_id={device_id}\
+&cdid={cdid}&openudid={openudid}&secret_key={secret_key}",
+            &device("openudid-from-pool"),
         );
-
-        // A value can introduce a later token; the next stage must expand it.
-        selected.device_id = "{install_id}".into();
-        selected.install_id = "{secret_key}".into();
-        selected.secret_key = "{cdid}".into();
-        selected.cdid = "{openudid}".into();
-
         assert_eq!(
-            substitute_device(template, &selected),
-            "https://example.invalid/?device_id=pool-open&iid=pool-open\
-&key=pool-open&cdid=pool-open&openudid=pool-open&again=pool-open&unknown={other}"
+            url,
+            "https://example.invalid/?iid=9876543210&device_id=0123456789abcdef\
+&cdid=cdid-from-pool&openudid=openudid-from-pool&secret_key=abcd"
         );
-
-        // Tokens introduced by the final stage are not revisited.
-        selected.openudid = "{device_id}".into();
-        assert_eq!(
-            substitute_device("{device_id}|{openudid}", &selected),
-            "{device_id}|{device_id}"
+        assert!(
+            !url.contains('{'),
+            "no placeholder may survive substitution"
         );
     }
 
     #[test]
     fn a_pool_entry_without_openudid_falls_back_to_its_own_device_id() {
-        let mut legacy = pooled_device("");
-
-        legacy.cdid.clear();
-
-        assert_eq!(
-            substitute_device("openudid={openudid}&cdid={cdid}", &legacy),
-            "openudid=pool-device&cdid="
-        );
-
-        legacy.device_id = "{install_id}".into();
-
-        assert_eq!(
-            substitute_device("device_id={device_id}&openudid={openudid}", &legacy),
-            "device_id=pool-install&openudid={install_id}"
-        );
+        // Pools written before `openudid` was recorded deserialize with an
+        // empty value. Substituting that empty string would send upstream a
+        // malformed empty parameter, so the device's own id stands in.
+        let url = substitute_device("https://example.invalid/?openudid={openudid}", &device(""));
+        assert_eq!(url, "https://example.invalid/?openudid=0123456789abcdef");
     }
 
     #[test]
     fn a_pool_entry_without_openudid_does_not_leak_another_devices_identifier() {
-        let template = "device_id={device_id}&openudid={openudid}";
-
-        let legacy = pooled_device("");
-
-        let mut fresh = pooled_device("fresh-open");
-
-        fresh.device_id = "fresh-device".into();
-
-        assert_eq!(
-            substitute_device(template, &fresh),
-            "device_id=fresh-device&openudid=fresh-open"
+        let legacy_url =
+            substitute_device("https://example.invalid/?openudid={openudid}", &device(""));
+        let fresh_url = substitute_device(
+            "https://example.invalid/?openudid={openudid}",
+            &device("openudid-from-pool"),
         );
-
-        assert_eq!(
-            substitute_device(template, &legacy),
-            "device_id=pool-device&openudid=pool-device"
-        );
+        assert_ne!(legacy_url, fresh_url);
+        assert!(!legacy_url.contains("openudid-from-pool"));
     }
 
     // `Retry-After` must shorten a backoff, never stall a request behind a

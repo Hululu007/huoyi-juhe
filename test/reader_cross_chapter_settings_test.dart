@@ -71,7 +71,6 @@ void main() {
         'reader-turn-curl',
         'reader-mode-paged',
         'reader-turn-slide',
-        'reader-turn-none',
       ]) {
         await tester.tap(find.byKey(ValueKey(key)));
         await tester.pumpAndSettle();

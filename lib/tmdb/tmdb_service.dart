@@ -261,12 +261,6 @@ class TmdbService {
       year: yearFromText(_text(show['premiered'])) ?? '',
       overview: _stripHtml(_text(show['summary'])),
       posterPath: poster,
-      // TVMaze 回包自带 genres（源站分类原样带回，
-      // 2026-12-02 分类口径批；此前整组丢弃）。
-      genres: [
-        for (final row in show['genres'] as List? ?? const [])
-          if (row != null && row.toString().isNotEmpty) row.toString(),
-      ],
       voteAverage: parseTmdbDouble(ratingMap['average']),
       runtime:
           parseTmdbNumber(show['runtime']) ??

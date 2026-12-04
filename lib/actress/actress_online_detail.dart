@@ -1,12 +1,9 @@
-import 'dart:async';
-
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_models.dart';
 import 'actress_models.dart';
 import 'actress_online_parse.dart';
 import 'actress_online_sources.dart';
 import 'javdb_api.dart';
-import 'magnet_web_sources.dart';
 
 /// 演员库各入口共用：从仓库取 115 网关（生产仓库
 /// XiuxianAppRepository 有真实现；适配层抽象缺省回 null，
@@ -83,59 +80,26 @@ Pan115Gateway? actressPan115GatewayOf(AppRepository repository) =>
 /// - 搜索与详情各一份超时（与 JavDB 入口开页的补充拉取同
 ///   口径，默认 6 秒）；搜不到、对不上、拉不到、超时，一律
 ///   原样返回（保持空），不抛错——补图永远不挡开页。
-/// - 接口路拿不到（2026-11-30 加网页路兜底）：接口搜索现
-///   要登录、内置账号被封后接口路恒失败（见 javdb_api 文
-///   件头复探），同一套补图链落 JavDB 网页镜像（免登录）：
-///   网页搜片→网页详情取预告图，命中口径与接口路一致（番
-///   号等价、正番号补搜）；两条路的真失败都记落盘日志
-///   （javdbEnrichFailureLog），不再静默。
-/// - JavDB 路（接口+网页兜底）也空时，尾部再走 1wk 剧照
-///   补位（2026-11-30 接入）：1wk 详情页「预览图片」区的
-///   DMM 真剧照，只补缺失、排在 JavDB 之后，不乱既有优先
-///   序；[onewkStills] 可注入（测试），缺省走生产入口。
 Future<List<String>> actressJavdbStillsSupplement({
   required List<String> current,
   required String code,
   required JavdbApiClient client,
   Duration timeout = const Duration(seconds: 6),
-  Future<List<String>> Function(String code)? onewkStills,
 }) async {
   if (current.isNotEmpty) return current;
   if (canonicalAvCodeKey(code).isEmpty) return current;
-  final fromJavdb = await _javdbStillsOnly(
-    current: current,
-    code: code,
-    client: client,
-    timeout: timeout,
-  );
-  if (fromJavdb.isNotEmpty) return fromJavdb;
   try {
-    final stills = await (onewkStills ?? onewkStillsSupplement)(code);
-    if (stills.isNotEmpty) return stills;
-  } catch (_) {
-    // 1wk 补位失败保持空：补图永不挡页。
-  }
-  return current;
-}
-
-Future<List<String>> _javdbStillsOnly({
-  required List<String> current,
-  required String code,
-  required JavdbApiClient client,
-  required Duration timeout,
-}) async {
-  JavdbMovie? pick(List<JavdbMovie> results) {
-    for (final movie in results) {
-      // 序号前缀兼容（2026-11-29）：命中校验用等价键集合交集，
-      // 不再要求裸键全等。
-      if (movie.id.isNotEmpty && avCodeKeysOverlap(movie.number, code)) {
-        return movie;
+    JavdbMovie? pick(List<JavdbMovie> results) {
+      for (final movie in results) {
+        // 序号前缀兼容（2026-11-29）：命中校验用等价键集合交集，
+        // 不再要求裸键全等。
+        if (movie.id.isNotEmpty && avCodeKeysOverlap(movie.number, code)) {
+          return movie;
+        }
       }
+      return null;
     }
-    return null;
-  }
 
-  try {
     var hit = pick(await client.searchMovies(code).timeout(timeout));
     if (hit == null) {
       // 序号前缀补搜：带前缀的番号在 JavDB 按正番号建索引、原形
@@ -145,34 +109,11 @@ Future<List<String>> _javdbStillsOnly({
         hit = pick(await client.searchMovies(bare).timeout(timeout));
       }
     }
-    if (hit != null) {
-      final extra = await client.movieExtra(hit.id).timeout(timeout);
-      if (extra.stills.isNotEmpty) return extra.stills;
-    }
-  } catch (error) {
-    unawaited(javdbEnrichFailureLog('stills api code=$code err=$error'));
+    if (hit == null) return current;
+    final extra = await client.movieExtra(hit.id).timeout(timeout);
+    if (extra.stills.isEmpty) return current;
+    return extra.stills;
+  } catch (_) {
+    return current;
   }
-  // 网页路兜底：接口路没给剧照（失败/没命中/详情无图）时
-  // 走网页镜像。网页步给宽一点的超时（镜像轮换+整页拉取）。
-  const webTimeout = Duration(seconds: 15);
-  try {
-    var hit = await client.searchMovieOnWeb(code).timeout(webTimeout);
-    if (hit == null) {
-      final bare = avCodeBareForm(code);
-      if (bare != null) {
-        hit = await client.searchMovieOnWeb(bare).timeout(webTimeout);
-      }
-    }
-    if (hit == null) {
-      // 网页路无命中（镜像全灭或站上真没有）：也留痕，
-      // 与接口路的失败日志凑成完整一条链可查。
-      unawaited(javdbEnrichFailureLog('stills web code=$code miss'));
-    } else {
-      final extra = await client.movieExtraOnWeb(hit.id).timeout(webTimeout);
-      if (extra.stills.isNotEmpty) return extra.stills;
-    }
-  } catch (error) {
-    unawaited(javdbEnrichFailureLog('stills web code=$code err=$error'));
-  }
-  return current;
 }

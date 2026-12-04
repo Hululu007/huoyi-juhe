@@ -20,6 +20,7 @@ import '../../services/player_sleep_timer.dart';
 import 'playlet_danmaku_settings.dart';
 import 'player_side_panel.dart';
 import 'player_track_picker.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 播放页供给菜单的页面级数据与动作（播放页组装，控制层透传）。
 class PlayerEmbedPageActions {
@@ -47,6 +48,8 @@ class PlayerEmbedPageActions {
     required this.onMutedDefaultChanged,
     required this.adBlockEnabled,
     required this.onAdBlockChanged,
+    this.fixAdEnabled = false,
+    this.onFixAdChanged,
     required this.fallbackMode,
     required this.onFallbackModeChanged,
     required this.layoutMode,
@@ -114,6 +117,13 @@ class PlayerEmbedPageActions {
   final ValueChanged<bool> onMutedDefaultChanged;
   final bool adBlockEnabled;
   final ValueChanged<bool> onAdBlockChanged;
+
+  /// 智能去广告（FIXAD，m3u8 清单级清洗）。回调为空 = 当前形态
+  /// 不摆这一行（与 pipAutoEnter/kernel 同口径：只有接线的宿主
+  /// ——EXO 全屏播放页——摆）。与上方「去广告」（代理内指纹过滤，
+  /// B1）是两套独立机制、两个开关，互不影响。
+  final bool fixAdEnabled;
+  final ValueChanged<bool>? onFixAdChanged;
   final PlaybackFallbackMode fallbackMode;
   final ValueChanged<PlaybackFallbackMode> onFallbackModeChanged;
   final PlayerLayoutMode layoutMode;
@@ -337,6 +347,7 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
   late PlayerRenderMode? _renderMode = widget.pageActions.renderMode;
   late bool _mutedDefault = widget.pageActions.mutedDefault;
   late bool _adBlock = widget.pageActions.adBlockEnabled;
+  late bool _fixAd = widget.pageActions.fixAdEnabled;
   late bool? _danmakuEnabled = widget.danmakuEnabled;
   late VideoDecoderPreference _decoder = widget.pageActions.decoder;
   late PlaybackFallbackMode _fallbackMode = widget.pageActions.fallbackMode;
@@ -653,6 +664,17 @@ class _PlayerEmbedMenuBodyState extends State<PlayerEmbedMenuBody> {
             _actions.onAdBlockChanged(value);
           },
         ),
+        if (_actions.onFixAdChanged != null)
+          _switchRow(
+            key: const ValueKey('embed-menu-fixad'),
+            icon: Icons.auto_fix_high_outlined,
+            label: '智能去广告',
+            value: _fixAd,
+            onChanged: (value) {
+              setState(() => _fixAd = value);
+              _actions.onFixAdChanged!(value);
+            },
+          ),
         _switchRow(
           key: const ValueKey('embed-menu-background-play'),
           icon: Icons.picture_in_picture_alt_outlined,
@@ -1103,7 +1125,7 @@ Future<int?> _askMinutes(
   );
   final value = await showDialog<int>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => XpAlertDialog(
       backgroundColor: _menuBg,
       title: Text(
         title,
@@ -1150,7 +1172,7 @@ Future<void> showPlayerAddressDialog(
       : source.headers.entries.map((e) => '${e.key}: ${e.value}').join('\n');
   return showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => XpAlertDialog(
       backgroundColor: _menuBg,
       title: const Text(
         '播放地址',
@@ -1256,7 +1278,7 @@ Future<void> showPlayerInfoDialog(
 }) {
   return showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => XpAlertDialog(
       backgroundColor: _menuBg,
       title: const Text(
         '播放信息',
@@ -1562,7 +1584,7 @@ class _SkipSettingsDialogState extends State<_SkipSettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return XpAlertDialog(
       backgroundColor: _menuBg,
       title: const Text(
         '跳过片头片尾',
@@ -1778,6 +1800,16 @@ class _OsdSettingsSheetBody extends StatelessWidget {
                 '时间',
                 osd.showTime,
                 (v) => update(osd.copyWith(showTime: v)),
+              ),
+              switchLine(
+                '网速',
+                osd.showSpeed,
+                (v) => update(osd.copyWith(showSpeed: v)),
+              ),
+              switchLine(
+                '分辨率',
+                osd.showResolution,
+                (v) => update(osd.copyWith(showResolution: v)),
               ),
               switchLine(
                 '标题',

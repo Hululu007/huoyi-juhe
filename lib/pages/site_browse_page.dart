@@ -1,11 +1,8 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../services/drama_site_content.dart';
 import '../services/drama_sites.dart';
 import '../services/m3u_export_db.dart';
-import '../services/site_open_debug_log.dart';
 import '../services/source_registry.dart';
 import '../widgets/home/drama_site_grid.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -95,64 +92,6 @@ class SiteBrowsePage extends StatefulWidget {
   State<SiteBrowsePage> createState() => _SiteBrowsePageState();
 }
 
-/// 目录项下钻页：点开一个 folder 条目（如演员索引里的演员）后，
-/// 以该条目的 id 为分类 id 复用 DramaSiteGrid 出卡片列表
-/// （演员→她的作品卡），标题用条目名。条目本身不在站的分类表
-/// 里，所以不走 SiteBrowsePage 的分类片那套，只出网格；
-/// 网格里点普通作品照旧走 openDramaSiteItem 进详情。
-class SiteFolderPage extends StatelessWidget {
-  const SiteFolderPage({
-    super.key,
-    required this.siteId,
-    required this.folderId,
-    required this.title,
-    this.client,
-  });
-
-  final String siteId;
-
-  /// 目录条目的 id，下钻时当分类 id 传给 catalog。
-  final String folderId;
-
-  /// 页标题（条目名，如演员名）。
-  final String title;
-
-  /// 测试注入的客户端；为空时网格走登记表取客户端。
-  final DramaSiteContentClient? client;
-
-  @override
-  Widget build(BuildContext context) {
-    return MoyiPageBackground(
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          foregroundColor: Colors.white,
-          title: Text(title),
-        ),
-        body: LayoutBuilder(
-          builder: (context, constraints) {
-            return CustomScrollView(
-              slivers: [
-                DramaSiteGrid(
-                  siteId: siteId,
-                  categoryId: folderId,
-                  gridWidth: constraints.maxWidth,
-                  client: client,
-                  browseCategory: DramaSiteCategory(folderId, title),
-                  // 呈现对齐演员库女优作品网格（用户 2026-12-02
-                  // 点名）：3:4 封面卡＋一行标题＋强调色副行。
-                  cardStyle: DramaSiteCardStyle.actressWorks,
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
 class _SiteBrowsePageState extends State<SiteBrowsePage> {
   bool _loading = true;
   DramaSiteContentClient? _client;
@@ -171,24 +110,9 @@ class _SiteBrowsePageState extends State<SiteBrowsePage> {
     client ??= await SourceRegistry.instance.clientFor(widget.siteId);
     if (!mounted) return;
     if (client == null) {
-      // 失败原因上屏＋落盘（2026-11-30 真机三报修复批，与
-      // DramaSiteGrid 同口径）：显示具体拒绝原因，不再只有
-      // 「该站源当前不可用」一句兜底话。
-      final reason = await SourceRegistry.instance.clientUnavailableReasonZh(
-        widget.siteId,
-      );
-      unawaited(
-        SiteOpenDebugLog.record(
-          siteId: widget.siteId,
-          siteName:
-              SourceRegistry.instance.customById(widget.siteId)?.name ?? '',
-          reasonZh: reason,
-        ),
-      );
-      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = reason;
+        _error = '该站源当前不可用';
       });
       return;
     }

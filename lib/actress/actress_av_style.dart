@@ -1,43 +1,46 @@
 import 'package:flutter/material.dart';
 
-import 'actress_javdb_image.dart';
+import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'actress_magnet_enrich.dart';
 import 'actress_models.dart';
 
-/// AvPlay 式浅色样式（2026-11-26 用户发四张真机截图 + 反编
-/// 译源码规格表 UI_SPEC.md 定版）：白底、近黑字、红色点缀、
-/// 圆角卡。演员库模块的作品列表 / 演员列表 / 女优详情 / 作
-/// 品详情照这套走。要点：选中页签红粗体 + 底部红线；选中胶
-/// 囊浅粉底红字；作品卡番号红色、徽标（有资源绿字 / 字幕橙
-/// 字 / 高清蓝字）、日期灰字；演员卡方形圆角照片 + 名字居
-/// 中加粗。主色取规格表证实的 highlightRed 基色 #D81B60
-/// （AvPlay 是动态取色，此为其红色高亮基色）；绿/蓝同理取
-/// highlightGreen/highlightBlue 基色。间距梯队照规格表：
-/// 页边距 16、区块距 20、条目间距 10；圆角梯队 4/8/12/16。
+/// 演员库模块样式：版式照 AvPlay（2026-11-26 用户发四张真
+/// 机截图 + 反编译源码规格表 UI_SPEC.md 定版：选中页签粗
+/// 体 + 底部色线；选中胶囊色底；作品卡番号强调色、徽标
+/// （有资源绿字 / 字幕橙字 / 高清蓝字）、日期次字；演员卡
+/// 方形圆角照片 + 名字居中加粗；间距梯队：页边距 16、区
+/// 块距 20、条目间距 10；圆角梯队 4/8/12/16）。
+///
+/// 配色 2026-12-01 用户令改走 App 同款魔蚁深紫蓝主题：原
+/// AvPlay 浅色值（白底 #FFFFFF 等）与 App 其余页面深色底
+/// 不一致，整套令牌改指 lib/widgets/series_detail/
+/// moyi_detail_theme.dart 的现成常量，不新发明色值：底 =
+/// moyiSheetFill（实色深紫，页面渐变底由 MoyiPageBackground
+/// 另行铺）、卡面/输入填充 = moyiSheetCardFill / moyiDark-
+/// CardFill（深底上的白 18%）、正文 = 纯白（魔蚁口径标题
+/// 白字）、次字 = moyiMutedOnDark、描边 = moyiDarkCard-
+/// Border、强调 = moyiPink、选中胶囊底 = moyiSheetCardFill
+/// （与频道页未选胶囊同为白 alpha 填充，选中靠强调色字 +
+/// 边区分）。绿 / 橙 / 蓝是徽标语义色（有资源 / 字幕 /
+/// 高清与来源角标），不是背景面，本次不动。
 abstract final class AvStyle {
-  // 【2026-11-30 用户令·主题随凡人 UI】配色不再用 AvPlay 的
-  // 白底粉色：整套令牌改随凡人主 UI 的深紫暗色（与
-  // actress_adapter_neon.dart 的 Neon 同值：底 #120B20、卡
-  // 面 #191029、卡面高亮 #22143A、强调粉 #FF4FA3、字白、
-  // 次字 #B4A5CE）。只改色值、不动版式结构与组件摆法；各
-  // 页面凡经 AvStyle 取色的地方自动跟随，页面里写死的浅
-  // 色另行清点替换。
-  static const bg = Color(0xFF120B20);
-  static const softBg = Color(0xFF191029);
-  static const fieldFill = Color(0xFF22143A);
-  static const text = Color(0xFFFFFFFF);
-  static const dim = Color(0xFFB4A5CE);
-  static const warm = Color(0xFF7E6E9C);
-  static const accent = Color(0xFFFF4FA3);
-  static const accentSoft = Color(0xFF2E1A47);
-  static const border = Color(0xFF2E2148);
+  static const bg = moyiSheetFill;
+  static const softBg = moyiDarkCardFill;
+  static const fieldFill = moyiSheetCardFill;
+  static const text = Colors.white;
+  static const dim = moyiMutedOnDark;
+  static const warm = moyiBodyOnDark;
+  static const accent = moyiPink;
+  static const accentSoft = moyiSheetCardFill;
+  static const border = moyiDarkCardBorder;
   static const green = Color(0xFF55B16C);
   static const orange = Color(0xFFF08C00);
-  static const blue = Color(0xFF5B8CFF);
+  static const blue = Color(0xFF2B91AF);
 }
 
-/// 浅色胶囊（源切换 / 分类 / 标签共用）：选中 = 浅粉底 +
-/// 酒红字，未选 = 白底浅边 + 深灰字。
+/// 胶囊（源切换 / 分类 / 标签共用）：选中 = 白 alpha 底 +
+/// 强调粉字，未选 = 实色深紫底 + 白 alpha 边 + 白字
+/// （配色口径见 [AvStyle] 头注）。
 class AvPill extends StatelessWidget {
   const AvPill({
     super.key,
@@ -82,8 +85,8 @@ class AvPill extends StatelessWidget {
   }
 }
 
-/// 页签式文字（演员列表分类行，照 AvPlay 页签）：选中 =
-/// 酒红粗体 + 底部 2px 红线，未选 = 灰字。
+/// 页签式文字（演员列表分类行，照 AvPlay 页签版式）：选中 =
+/// 强调粉粗体 + 底部 2px 粉线，未选 = 次字色。
 class AvTabText extends StatelessWidget {
   const AvTabText({
     super.key,
@@ -234,15 +237,12 @@ class AvWorkCard extends StatelessWidget {
                               ),
                             ),
                           )
-                        // 封面走演员库共用网络图（2026-11-30
-                        // 真机三报修复批）：JavDB 图床的图字节
-                        // 带 XOR 加密，普通 Image.network 解不
-                        // 出、失败又被旧写法吞成无声空白（真机
-                        // 列表封面全白的断点）。ActressNetImage
-                        // 对 JavDB 图先取字节解密再显示，其余
-                        // 图带 Referer/超时/失败占位重试，与详
-                        // 情页海报同一条路。
-                        : ActressNetImage(url: cover, fit: BoxFit.cover),
+                        : Image.network(
+                            cover,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                const SizedBox.shrink(),
+                          ),
                   ),
                   if (duration.isNotEmpty)
                     Positioned(

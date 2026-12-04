@@ -7,6 +7,7 @@ import '../services/local_file_import.dart';
 import '../services/source_registry.dart';
 import '../services/sql_text_stream.dart' show importFailureZh;
 import 'series_detail/moyi_detail_theme.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 切站弹窗 + 钮的导入分流（2026-11-29 用户令，照魔蚁站点列表
 /// 同位钮的形态）：点 + 先关切站弹窗 → 本框选路（本地多选 /
@@ -38,7 +39,7 @@ class SiteImportFlowResult {
 Future<SiteImportFlowResult> runSiteImportFlow(BuildContext context) async {
   final route = await showDialog<String>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => XpAlertDialog(
       key: const ValueKey('site-import-route-dialog'),
       backgroundColor: moyiSheetFill,
       title: const Text(
@@ -105,7 +106,7 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(
   try {
     files = await pickTextFiles(
       label: '本地源文件',
-      extensions: const ['py', 'json', 'html', 'htm', 'js'],
+      extensions: const ['py', 'json', 'html', 'htm', 'js', 'xbpq'],
     );
   } catch (e) {
     if (context.mounted) {
@@ -128,7 +129,7 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
+      builder: (_) => XpAlertDialog(
         key: const ValueKey('site-import-progress-dialog'),
         backgroundColor: moyiSheetFill,
         content: Row(
@@ -191,7 +192,7 @@ Future<void> _showImportMessageDialog(
 ) {
   return showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => XpAlertDialog(
       key: const ValueKey('site-import-message-dialog'),
       backgroundColor: moyiSheetFill,
       title: Text(
@@ -309,7 +310,7 @@ class _RemoteConfigDialogState extends State<_RemoteConfigDialog> {
   @override
   Widget build(BuildContext context) {
     final picked = _pickedFile;
-    return AlertDialog(
+    return XpAlertDialog(
       key: const ValueKey('site-import-remote-dialog'),
       backgroundColor: moyiSheetFill,
       title: const Text(

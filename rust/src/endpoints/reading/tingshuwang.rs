@@ -1,24 +1,41 @@
-//! 听书网（m.tingshuwang.cc，HTML 抓取）。
+//! 听书网（tingshuwang，host=https://m.tingshuwang.cc，手机站纯 HTML）。
 //!
-//! 照搬火蚁 Dart 实现 lib/content_audio.dart（TingshuwangSource 及
-//! parseTingshuwang* 系列函数）：分类从 /book/ 页按
-//! href="/book/<slug>/" + data-cid + title 正则解析、按 slug 去重；
-//! 目录页 /book/<slug>/，分页 /book/<slug>/index_N.html，has_more
-//! 看当页 HTML 是否含 index_{page+1}.html 且条目非空；卡片按 <li>
-//! 切块取 full-link/封面（须含 d/file/cover）/最新集/状态/作者；
-//! 详情页标题取 <title>…有声小说、作者取「作者：」、简介取
-//! div.book-intr，章节链接收集后整体倒序（站方正序、页面倒序展示
-//! 的原文口径）；取流打开章节页取 videourl:'...'，相对地址补
-//! https://www.tingshuwang.cc（注意是 www 主机，与移动站不同，
-//! 原文如此）；搜索走 /so/<url编码词>/，只一页。
+//! 对应火蚁TV Dart 原生源：`lib/content_audio.dart` 里的
+//! `TingshuwangSource` 与 `parseTingshuwang*` 系列解析函数（本文件逐
+//! 函数对照移植，解析正则、去重顺序、章节倒序、报错文案均照 Dart
+//! 原样，不改写）。请求头照 Dart 侧 `lib/content_http.dart` 的
+//! `ContentHttp` 默认口径：UA 用 `contentUserAgent`（Chrome/124），
+//! 无其它特殊头。
 //!
-//! 与 Dart 原版的差异：
-//! - Dart ContentBook 卡片的 author/intro 核心卡片形状没有对应
-//!   位，目录卡只保留 remarks（最新集 · 状态）进 remark；详情的
-//!   author 进 extra、intro 进 synopsis。
-//! - Dart audioTrack 不带任何头，核心 play 的 header 回空对象。
-//! - Dart detail 无章节时抛「该书暂无章节」、取流无地址时抛「该
-//!   章节未找到音频地址」；核心错误文案按全线口径带站名。
+//! 对应关系：
+//! - `categories()` ← Dart `categories()`：GET `{host}/book/`，
+//!   `parseTingshuwangCategories` 抓分类；为空报错「听书网未返回分类」。
+//! - `catalog(slug, page)` ← Dart `catalog()`：page<=1 取
+//!   `{host}/book/{slug}/`，否则 `{host}/book/{slug}/index_{page}.html`；
+//!   卡片走 `parseTingshuwangCards`，`has_more` 照
+//!   `parseTingshuwangCatalog`（本页有卡且 HTML 含下一页文件名）。
+//! - `search(key)` ← Dart `search()`：Dart 口径 page>1 回空、核心
+//!   search 无页码，固定取第 1 页 GET `{host}/so/{urlencode(key)}/`，
+//!   卡片解析同目录。
+//! - `detail(slug)` ← Dart `detail()`：GET `{host}/book/{slug}/`，
+//!   `parseTingshuwangDetail`；章节为空报错「该书暂无章节」；章节
+//!   列表照 Dart 最后整体倒序（`chapters.reversed`）。
+//! - `play(chapterUrl)` ← Dart `audioTrack()`：GET 章节页，
+//!   `parseTingshuwangAudioUrl` 取 `videourl:'...'`；取不到报错
+//!   「该章节未找到音频地址」。
+//!
+//! 字段取舍（核心契约）：Dart 卡片还带 author/intro，核心卡片契约
+//! 只有 id/title/cover/remark，故 catalog/search 只出这四项；author
+//! 只在 detail 的 extra 里出，intro 只作 detail 的 synopsis。
+//!
+//! 实体解码覆盖登记：本地 `html_unescape` 处理具名实体
+//! `&amp;`、`&lt;`、`&gt;`、`&quot;`、`&#39;`、`&apos;`、`&nbsp;`
+//! （与 Dart `htmlUnescape` 的清单一致，`&nbsp;` 解为空格）外加
+//! 十进制数字实体 `&#NNN;`；十六进制实体与其它具名实体不解、原样
+//! 保留。单趟扫描，不做二次解码（`&amp;lt;` 解成 `&lt;` 为止，
+//! 与 Dart 多趟 replaceAll 的结果一致）。
+
+use std::collections::HashSet;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -28,22 +45,21 @@ use crate::endpoints::drama::{category_json, client, episode_json, item_json};
 use crate::error::{ApiError, ApiResult};
 
 const HOST: &str = "https://m.tingshuwang.cc";
+/// 照 Dart `contentUserAgent`（content_http.dart）。
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
+// Dart 的 \d 只认 ASCII 数字，下面正则里一律写 [0-9] 对齐。
 static CATEGORY_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"href="/book/([a-z]+)/"[^>]*data-cid="\d+"[^>]*title="([^"]+)""#).unwrap()
+    Regex::new(r#"href="/book/([a-z]+)/"[^>]*data-cid="[0-9]+"[^>]*title="([^"]+)""#).unwrap()
 });
 static CARD_LINK_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"href="/book/([A-Za-z0-9]+)/" class="full-link" title="([^"]+)""#).unwrap()
 });
-static IMG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"<img src="([^"]+)""#).unwrap());
-static LATEST_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<em>([^<]*第\d+集[^<]*)</em>").unwrap());
+static CARD_IMG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"<img src="([^"]+)""#).unwrap());
+static LATEST_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"<em>([^<]*第[0-9]+集[^<]*)</em>").unwrap());
 static STATUS_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"<em class="(?:finished|serial)">([^<]+)</em>"#).unwrap());
-static CARD_AUTHOR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?s)class="author">.*?<a[^>]*>([^<]+)</a>"#).unwrap());
-static CARD_INTRO_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?s)<p class="intro">(.*?)</p>"#).unwrap());
 static DETAIL_TITLE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<title>([^<]+)有声小说").unwrap());
 static DETAIL_AUTHOR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"作者：([^-<]+)").unwrap());
 static DETAIL_COVER_RE: Lazy<Regex> =
@@ -51,51 +67,18 @@ static DETAIL_COVER_RE: Lazy<Regex> =
 static DETAIL_INTRO_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?s)<div class="book-intr[^"]*">(.*?)</div>"#).unwrap());
 static CHAPTER_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"<a href="/book/[A-Za-z0-9]+/(\d+)\.html"[^>]*>([^<]+)</a>"#).unwrap()
+    Regex::new(r#"<a href="/book/[A-Za-z0-9]+/([0-9]+)\.html"[^>]*>([^<]+)</a>"#).unwrap()
 });
 static AUDIO_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"videourl:'([^']+)'").unwrap());
 static TAG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
 static WS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
 
-/// Dart content_crypto.dart 的 htmlUnescape 等价实现（&amp; 最后替
-/// 换，顺序与原文一致）。
-fn html_unescape(text: &str) -> String {
-    text.replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
-
-/// Dart _stripTingshuwangTags：去标签成空格 → 反转义 → 折叠空白 →
-/// 去首尾空白。
-fn strip_tags(s: &str) -> String {
-    let no_tags = TAG_RE.replace_all(s, " ");
-    let unescaped = html_unescape(&no_tags);
-    WS_RE.replace_all(&unescaped, " ").trim().to_string()
-}
-
-/// Dart Uri.encodeComponent：保留 A-Za-z0-9 与 -_.!~*'()，其余按
-/// UTF-8 字节 %XX 大写编码。
-fn encode_component(s: &str) -> String {
-    let mut out = String::new();
-    for &b in s.as_bytes() {
-        let c = b as char;
-        if c.is_ascii_alphanumeric() || "-_.!~*'()".contains(c) {
-            out.push(c);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-async fn request_text(url: &str) -> ApiResult<String> {
+async fn get_text(url: &str) -> ApiResult<String> {
     let resp = client()?
         .get(url)
         .header("User-Agent", UA)
+        .header("Accept", "text/html,application/xhtml+xml,*/*")
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
         .send()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -108,20 +91,125 @@ async fn request_text(url: &str) -> ApiResult<String> {
         .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
-/// Dart parseTingshuwangCards：按 <li> 切块逐块解析，slug 去重，
-/// 封面必须含 d/file/cover。
-fn parse_cards(html: &str) -> Vec<Value> {
+/// 实体解码（覆盖范围见文件头登记）：单趟扫描，识别 `&...;` 段，
+/// 具名实体与十进制数字实体才解，其余原样保留。
+fn html_unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        // 实体段最长不过十来个字符，`;` 离得太远就不认。
+        // 只按 ';' 的字节位置判远近，不按字节切串——'&' 后紧跟
+        // 汉字时按字节切会落在字符中间 panic（2026-12-02 测试
+        // 实证后修）。
+        let semi = tail.find(';').filter(|&end| end <= 12);
+        let decoded: Option<String> = match semi {
+            Some(end) => {
+                let entity = &tail[1..end];
+                match entity {
+                    "nbsp" => Some(" ".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" => Some("'".to_string()),
+                    "amp" => Some("&".to_string()),
+                    _ => entity
+                        .strip_prefix('#')
+                        .filter(|digits| {
+                            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                        })
+                        .and_then(|digits| digits.parse::<u32>().ok())
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string()),
+                }
+            }
+            None => None,
+        };
+        match decoded {
+            Some(s) => {
+                out.push_str(&s);
+                rest = &tail[semi.unwrap() + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 照 Dart `_stripTingshuwangTags`：去标签（换空格）→ 实体解码 →
+/// 空白折叠成单个空格 → 去首尾空白。
+fn strip_tags(raw: &str) -> String {
+    let no_tag = TAG_RE.replace_all(raw, " ");
+    let decoded = html_unescape(&no_tag);
+    WS_RE.replace_all(&decoded, " ").trim().to_string()
+}
+
+/// 照 Dart `Uri.encodeComponent`：字母数字与 `-_.!~*'()` 不编码，
+/// 其余按 UTF-8 字节百分号编码（空格成 %20，不是 `+`）。
+fn encode_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 照 Dart `parseTingshuwangCategories`：按 slug 去重保序。
+fn parse_categories(html: &str) -> Vec<(String, String)> {
+    let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    for cap in CATEGORY_RE.captures_iter(html) {
+        let slug = cap[1].to_string();
+        let name = cap[2].trim().to_string();
+        if name.is_empty() || !seen.insert(slug.clone()) {
+            continue;
+        }
+        out.push((slug, name));
+    }
+    out
+}
+
+/// 一张卡片的原始字段（核心契约只用 id/title/cover/remark）。
+struct Card {
+    id: String,
+    title: String,
+    cover: String,
+    remark: String,
+}
+
+/// 照 Dart `parseTingshuwangCards`：以 `<li>` 切块，块内须有
+/// full-link 链接且 img src 含 `d/file/cover` 才收；按 slug 去重
+/// （去重登记在标题判空之前，与 Dart 的顺序一致）。
+fn parse_cards(html: &str) -> Vec<Card> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
     for block in html.split("<li>") {
         let Some(link) = CARD_LINK_RE.captures(block) else {
             continue;
         };
-        let Some(cover) = IMG_RE.captures(block) else {
+        let Some(cover) = CARD_IMG_RE.captures(block) else {
             continue;
         };
-        let cover = cover[1].to_string();
-        if !cover.contains("d/file/cover") {
+        if !cover[1].contains("d/file/cover") {
             continue;
         }
         let slug = link[1].to_string();
@@ -140,132 +228,166 @@ fn parse_cards(html: &str) -> Vec<Value> {
             .captures(block)
             .map(|c| c[1].trim().to_string())
             .unwrap_or_default();
-        // Dart 还解析 author 与 intro，核心卡片形状无对应位，不落卡。
-        let _ = CARD_AUTHOR_RE.captures(block);
-        let _ = CARD_INTRO_RE.captures(block);
         let remark = [latest, status]
             .into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        out.push(item_json(&slug, &title, &cover, &remark));
+        out.push(Card {
+            id: slug,
+            title,
+            cover: cover[1].to_string(),
+            remark,
+        });
     }
     out
 }
 
-/// Dart parseTingshuwangAudioUrl 的地址补全：http 直用、// 补
-/// https:、其余相对地址补 www 主机。
-fn resolve_audio_url(raw: &str) -> String {
-    let url = raw.trim();
-    if url.starts_with("http") {
-        url.to_string()
-    } else if url.starts_with("//") {
-        // 照 Dart 原文 'https:$url'：// 保留，只补协议头。
-        format!("https:{url}")
-    } else {
-        format!("https://www.tingshuwang.cc{url}")
+fn cards_json(html: &str) -> Vec<Value> {
+    parse_cards(html)
+        .iter()
+        .map(|c| item_json(&c.id, &c.title, &c.cover, &c.remark))
+        .collect()
+}
+
+/// 详情解析结果（章节已按 Dart 口径整体倒序）。
+struct Detail {
+    title: String,
+    author: String,
+    cover: String,
+    synopsis: String,
+    episodes: Vec<(String, String)>,
+}
+
+/// 照 Dart `parseTingshuwangDetail`：章节 video_id 为完整章节页
+/// 地址，按 URL 去重，最后整体倒序。
+fn parse_detail(html: &str, slug: &str) -> Detail {
+    let title = DETAIL_TITLE_RE
+        .captures(html)
+        .map(|c| c[1].trim().to_string())
+        .unwrap_or_default();
+    let author = DETAIL_AUTHOR_RE
+        .captures(html)
+        .map(|c| c[1].trim().to_string())
+        .unwrap_or_default();
+    let cover = DETAIL_COVER_RE
+        .captures(html)
+        .map(|c| c[1].to_string())
+        .unwrap_or_default();
+    let synopsis = DETAIL_INTRO_RE
+        .captures(html)
+        .map(|c| strip_tags(&c[1]))
+        .unwrap_or_default();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut episodes: Vec<(String, String)> = Vec::new();
+    for cap in CHAPTER_RE.captures_iter(html) {
+        let chapter_title = cap[2].trim().to_string();
+        if chapter_title.is_empty() {
+            continue;
+        }
+        let url = format!("{HOST}/book/{slug}/{}.html", &cap[1]);
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        episodes.push((url, chapter_title));
+    }
+    episodes.reverse();
+    Detail {
+        title,
+        author,
+        cover,
+        synopsis,
+        episodes,
     }
 }
 
+/// 照 Dart `parseTingshuwangAudioUrl`：http 开头原样、`//` 开头补
+/// `https:`、其余拼 `https://www.tingshuwang.cc`（注意是 www 主机，
+/// 不是取页用的 m 主机，照 Dart 原样）。
 fn parse_audio_url(html: &str) -> ApiResult<String> {
     let url = AUDIO_RE
         .captures(html)
         .map(|c| c[1].trim().to_string())
         .unwrap_or_default();
     if url.is_empty() {
-        return Err(ApiError::Internal("听书网该章节未找到音频地址".into()));
+        return Err(ApiError::Internal("该章节未找到音频地址".into()));
     }
-    Ok(resolve_audio_url(&url))
+    if url.starts_with("http") {
+        return Ok(url);
+    }
+    if let Some(rest) = url.strip_prefix("//") {
+        return Ok(format!("https://{rest}"));
+    }
+    Ok(format!("https://www.tingshuwang.cc{url}"))
 }
 
 pub(crate) async fn categories() -> ApiResult<Value> {
-    let html = request_text(&format!("{HOST}/book/")).await?;
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for cap in CATEGORY_RE.captures_iter(&html) {
-        let slug = cap[1].to_string();
-        let name = cap[2].trim().to_string();
-        if name.is_empty() || !seen.insert(slug.clone()) {
-            continue;
-        }
-        out.push(category_json(&slug, &name));
-    }
-    if out.is_empty() {
+    let html = get_text(&format!("{HOST}/book/")).await?;
+    let cats = parse_categories(&html);
+    if cats.is_empty() {
         return Err(ApiError::Internal("听书网未返回分类".into()));
     }
-    Ok(json!({"categories": out}))
+    Ok(
+        json!({"categories": cats.iter().map(|(id, name)| category_json(id, name)).collect::<Vec<_>>()}),
+    )
 }
 
 pub(crate) async fn catalog(category_id: &str, page: i64) -> ApiResult<Value> {
+    let page = if page < 1 { 1 } else { page };
     let url = if page <= 1 {
         format!("{HOST}/book/{category_id}/")
     } else {
         format!("{HOST}/book/{category_id}/index_{page}.html")
     };
-    let html = request_text(&url).await?;
-    let items = parse_cards(&html);
+    let html = get_text(&url).await?;
+    let items = cards_json(&html);
+    // 照 Dart parseTingshuwangCatalog：有卡且 HTML 含下一页文件名。
     let has_more = !items.is_empty() && html.contains(&format!("index_{}.html", page + 1));
     Ok(json!({"items": items, "has_more": has_more}))
 }
 
-pub(crate) async fn detail(series_id: &str) -> ApiResult<Value> {
-    let html = request_text(&format!("{HOST}/book/{series_id}/")).await?;
-    let title = DETAIL_TITLE_RE
-        .captures(&html)
-        .map(|c| c[1].trim().to_string())
-        .unwrap_or_default();
-    let author = DETAIL_AUTHOR_RE
-        .captures(&html)
-        .map(|c| c[1].trim().to_string())
-        .unwrap_or_default();
-    let cover = DETAIL_COVER_RE
-        .captures(&html)
-        .map(|c| c[1].to_string())
-        .unwrap_or_default();
-    let synopsis = DETAIL_INTRO_RE
-        .captures(&html)
-        .map(|c| strip_tags(&c[1]))
-        .unwrap_or_default();
-    // 章节：收集全部链接、按完整 URL 去重，最后整体倒序（原文口径）。
-    let mut episodes: Vec<Value> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for cap in CHAPTER_RE.captures_iter(&html) {
-        let num = &cap[1];
-        let chapter_title = cap[2].trim().to_string();
-        let url = format!("{HOST}/book/{series_id}/{num}.html");
-        if chapter_title.is_empty() || !seen.insert(url.clone()) {
-            continue;
-        }
-        episodes.push(episode_json(&url, &chapter_title, series_id));
+pub(crate) async fn detail(id: &str) -> ApiResult<Value> {
+    let html = get_text(&format!("{HOST}/book/{id}/")).await?;
+    let parsed = parse_detail(&html, id);
+    if parsed.episodes.is_empty() {
+        return Err(ApiError::Internal("该书暂无章节".into()));
     }
-    episodes.reverse();
-    if episodes.is_empty() {
-        return Err(ApiError::Internal("听书网该书暂无章节".into()));
-    }
+    let count = parsed.episodes.len();
+    let episodes: Vec<Value> = parsed
+        .episodes
+        .iter()
+        .map(|(video_id, title)| episode_json(video_id, title, id))
+        .collect();
+    let extra = json!({
+        "author": parsed.author,
+        "remarks": format!("{count}集"),
+    });
     Ok(json!({
-        "id": series_id,
-        "title": title,
-        "cover": cover,
-        "synopsis": synopsis,
-        "extra": {"author": author},
+        "id": id,
+        "title": parsed.title,
+        "cover": parsed.cover,
+        "synopsis": parsed.synopsis,
+        "extra": extra,
         "episodes": episodes,
     }))
 }
 
 pub(crate) async fn search(query: &str) -> ApiResult<Value> {
-    // Dart 原文只取一页（page>1 直接回空），核心 search 无页码参数。
-    let encoded = encode_component(query);
-    let html = request_text(&format!("{HOST}/so/{encoded}/")).await?;
-    Ok(json!({"items": parse_cards(&html)}))
+    // Dart search 的 page>1 回空，核心 search 无页码，固定取第 1 页。
+    let url = format!("{HOST}/so/{}/", encode_component(query));
+    let html = get_text(&url).await?;
+    Ok(json!({"items": cards_json(&html)}))
 }
 
 pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
-    // 分集 id 就是章节页完整 URL，打开取 videourl 现取直链。
-    let html = request_text(video_id).await?;
+    // video_id 即 detail 给出的完整章节页地址，照 Dart 直接 GET。
+    let html = get_text(video_id).await?;
     let url = parse_audio_url(&html)?;
+    // Dart audioTrack 只回裸地址、无特殊头；核心按契约附 UA 与
+    // Referer（本站 host），方便播放器直连时带上。
     Ok(json!({
         "url": url,
-        "header": {},
+        "header": {"User-Agent": UA, "Referer": format!("{HOST}/")},
     }))
 }
 
@@ -273,68 +395,102 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
 mod tests {
     use super::*;
 
+    const CATEGORY_HTML: &str = r#"<div class="nav"><a href="/book/xuanhuan/" data-cid="1" title="玄幻">玄幻</a><a href="/book/yanqing/" data-cid="2" title="言情">言情</a><a href="/book/xuanhuan/" data-cid="1" title="玄幻">玄幻</a></div>"#;
+
+    const CARD_HTML: &str = r#"<ul><li><a href="/book/abc123/" class="full-link" title=" 斗破苍穹 "></a><img src="https://m.tingshuwang.cc/d/file/cover/abc.jpg"><em>更新至第120集</em><em class="serial">连载中</em></li><li><a href="/book/def456/" class="full-link" title="无封面书"></a><img src="https://m.tingshuwang.cc/img/ad.png"></li><li><a href="/book/abc123/" class="full-link" title="重复书"></a><img src="https://m.tingshuwang.cc/d/file/cover/dup.jpg"></li></ul><a href="/book/xuanhuan/index_2.html">下一页</a>"#;
+
+    const DETAIL_HTML: &str = r#"<html><head><title>斗破苍穹有声小说_听书网</title></head><body><p>作者：天蚕土豆-著</p><img src="https://m.tingshuwang.cc/d/file/cover/abc.jpg"><div class="book-intro"><p>少年 &amp; 崛起&#65292;逆袭。</p></div><a href="/book/abc123/1.html">第1集</a><a href="/book/abc123/2.html">第2集</a><a href="/book/abc123/1.html">第1集</a></body></html>"#;
+
     #[test]
-    fn strip_tags_and_unescape() {
+    fn categories_dedup_keep_order() {
+        let cats = parse_categories(CATEGORY_HTML);
         assert_eq!(
-            strip_tags("<p>你好&nbsp;<b>世界</b> &amp; 大家</p>"),
-            "你好 世界 & 大家"
+            cats,
+            vec![
+                ("xuanhuan".to_string(), "玄幻".to_string()),
+                ("yanqing".to_string(), "言情".to_string()),
+            ]
         );
-        assert_eq!(strip_tags("  多\n  空格  "), "多 空格");
-        assert_eq!(html_unescape("&lt;a&gt;&quot;&#39;&apos;"), "<a>\"''");
-        // &amp; 最后替换：&amp;lt; 应还原成 &lt; 而非 <。
-        assert_eq!(html_unescape("&amp;lt;"), "&lt;");
+        assert!(parse_categories("<html></html>").is_empty());
     }
 
     #[test]
-    fn encode_component_rules() {
-        assert_eq!(
-            encode_component("斗破苍穹"),
-            "%E6%96%97%E7%A0%B4%E8%8B%8D%E7%A9%B9"
-        );
-        assert_eq!(encode_component("a b-c_d.e!~*'()"), "a%20b-c_d.e!~*'()");
+    fn cards_filter_cover_and_remark() {
+        let cards = parse_cards(CARD_HTML);
+        // 无 d/file/cover 的块被弃、重复 slug 只留第一条。
+        assert_eq!(cards.len(), 1);
+        let c = &cards[0];
+        assert_eq!(c.id, "abc123");
+        assert_eq!(c.title, "斗破苍穹");
+        assert_eq!(c.cover, "https://m.tingshuwang.cc/d/file/cover/abc.jpg");
+        assert_eq!(c.remark, "更新至第120集 · 连载中");
     }
 
     #[test]
-    fn audio_url_resolution() {
+    fn catalog_has_more_by_next_page_name() {
+        let items = cards_json(CARD_HTML);
+        assert_eq!(items.len(), 1);
+        assert!(CARD_HTML.contains("index_2.html"));
+        assert!(!CARD_HTML.contains("index_3.html"));
+    }
+
+    #[test]
+    fn detail_fields_and_chapters_reversed() {
+        let d = parse_detail(DETAIL_HTML, "abc123");
+        assert_eq!(d.title, "斗破苍穹");
+        assert_eq!(d.author, "天蚕土豆");
+        assert_eq!(d.cover, "https://m.tingshuwang.cc/d/file/cover/abc.jpg");
+        assert_eq!(d.synopsis, "少年 & 崛起，逆袭。");
+        // 去重后整体倒序：第2集在前。
+        assert_eq!(d.episodes.len(), 2);
         assert_eq!(
-            resolve_audio_url("https://cdn.example.com/a.mp3"),
+            d.episodes[0],
+            (
+                "https://m.tingshuwang.cc/book/abc123/2.html".to_string(),
+                "第2集".to_string()
+            )
+        );
+        assert_eq!(
+            d.episodes[1].0,
+            "https://m.tingshuwang.cc/book/abc123/1.html"
+        );
+    }
+
+    #[test]
+    fn audio_url_forms() {
+        assert_eq!(
+            parse_audio_url("videourl:'https://cdn.example.com/a.mp3'").unwrap(),
             "https://cdn.example.com/a.mp3"
         );
         assert_eq!(
-            resolve_audio_url("//cdn.example.com/a.mp3"),
+            parse_audio_url("videourl:'//cdn.example.com/a.mp3'").unwrap(),
             "https://cdn.example.com/a.mp3"
         );
         assert_eq!(
-            resolve_audio_url("/mp3/a.mp3"),
+            parse_audio_url("videourl:'/mp3/a.mp3'").unwrap(),
             "https://www.tingshuwang.cc/mp3/a.mp3"
         );
+        let err = parse_audio_url("<html></html>").unwrap_err();
+        assert!(format!("{err}").contains("该章节未找到音频地址"));
+    }
+
+    #[test]
+    fn unescape_named_and_decimal() {
+        assert_eq!(html_unescape("a&amp;b&lt;c&gt;"), "a&b<c>");
+        assert_eq!(html_unescape("&quot;x&quot;&#39;y&apos;"), "\"x\"'y'");
+        assert_eq!(html_unescape("a&nbsp;b"), "a b");
+        assert_eq!(html_unescape("&#65;&#65292;"), "A，");
+        // 不在覆盖范围内的实体原样保留、不二次解码。
+        assert_eq!(html_unescape("&copy;&amp;lt;"), "&copy;&lt;");
+        assert_eq!(strip_tags("<p>甲</p>  乙"), "甲 乙");
+    }
+
+    #[test]
+    fn encode_component_matches_dart() {
         assert_eq!(
-            parse_audio_url("videourl:'//cdn.example.com/x.mp3'").unwrap(),
-            "https://cdn.example.com/x.mp3"
+            encode_component("斗破 苍穹"),
+            "%E6%96%97%E7%A0%B4%20%E8%8B%8D%E7%A9%B9"
         );
-        assert!(parse_audio_url("no audio here").is_err());
-    }
-
-    #[test]
-    fn card_parsing() {
-        let html = r#"<ul><li><a href="/book/abc123/" class="full-link" title="斗破苍穹"><img src="https://m.tingshuwang.cc/d/file/cover/1.jpg"></a><em>更新到第1200集</em><em class="serial">连载中</em></li><li><a href="/book/nope/" class="full-link" title="无封面"><img src="https://x/other.jpg"></a></li></ul>"#;
-        let items = parse_cards(html);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["id"], "abc123");
-        assert_eq!(items[0]["title"], "斗破苍穹");
-        assert_eq!(items[0]["remark"], "更新到第1200集 · 连载中");
-    }
-
-    #[test]
-    fn category_parsing() {
-        let html = r#"<a href="/book/xuanhuan/" data-cid="1" title="玄幻小说">x</a><a href="/book/xuanhuan/" data-cid="1" title="玄幻小说">y</a><a href="/book/dushi/" data-cid="2" title="都市小说">z</a>"#;
-        let mut slugs = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for cap in CATEGORY_RE.captures_iter(html) {
-            if seen.insert(cap[1].to_string()) {
-                slugs.push(cap[1].to_string());
-            }
-        }
-        assert_eq!(slugs, vec!["xuanhuan".to_string(), "dushi".to_string()]);
+        assert_eq!(encode_component("a-b_c.d"), "a-b_c.d");
     }
 }

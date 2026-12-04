@@ -387,7 +387,11 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
     if imgs.is_empty() {
         return Err(ApiError::Internal("ho5ho未返回图片".into()));
     }
-    Ok(json!({"url": format!("pics://{}", imgs.join("&&"))}))
+    // hhmg2.b-cdn.net 图片有防盗链：裸请求 403（实测），必须带站点头。
+    Ok(json!({
+        "url": format!("pics://{}", imgs.join("&&")),
+        "header": {"User-Agent": UA, "Referer": format!("{BASE_URL}/")},
+    }))
 }
 
 #[cfg(test)]
