@@ -114,6 +114,8 @@ class PanAutoJob {
     this.nextAtMs = 0,
     this.forceFirst = false,
     this.ranChain = false,
+    this.sizeBytes = 0,
+    this.modifiedMs = 0,
   });
 
   final String providerId;
@@ -147,6 +149,13 @@ class PanAutoJob {
   /// 本任务历史上链是否真跑过（终局处置的附加凭据）。
   bool ranChain;
 
+  /// 发现时源文件的大小/修改时间（2026-12-04 刮削记
+  /// 录不认修复批）：跑任务时传给服务落进刮削记录作指
+  /// 纹，下次判定认指纹不认时间。老存档缺省 0（未知，
+  /// 服务按未知不误杀处理）。
+  int sizeBytes;
+  int modifiedMs;
+
   String get itemKey => panAutoItemKey(providerId, fileId);
 
   Map<String, dynamic> toJson() => {
@@ -164,6 +173,8 @@ class PanAutoJob {
     'next': nextAtMs,
     if (forceFirst) 'ff': 1,
     if (ranChain) 'rc': 1,
+    if (sizeBytes > 0) 'sz': sizeBytes,
+    if (modifiedMs > 0) 'mt': modifiedMs,
   };
 
   factory PanAutoJob.fromJson(Map<String, dynamic> json) {
@@ -182,6 +193,8 @@ class PanAutoJob {
       nextAtMs: (json['next'] as num?)?.toInt() ?? 0,
       forceFirst: json['ff'] == 1,
       ranChain: json['rc'] == 1,
+      sizeBytes: (json['sz'] as num?)?.toInt() ?? 0,
+      modifiedMs: (json['mt'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -1353,6 +1366,8 @@ class PanScrapeAutoQueue {
         job.folderName = folderName;
         job.folderPath = folderPath;
         job.fingerprint = fingerprint;
+        job.sizeBytes = file.sizeBytes;
+        job.modifiedMs = file.modifiedMs;
         job.forceFirst = true;
         job.attempts = 0;
         job.errorStreak = 0;
@@ -1376,6 +1391,8 @@ class PanScrapeAutoQueue {
         // 首跑强制绕缓存——刮削钥匙是文件名，旧结果作废。
         forceFirst:
             _doneFp.containsKey(itemKey) && _doneFp[itemKey] != fingerprint,
+        sizeBytes: file.sizeBytes,
+        modifiedMs: file.modifiedMs,
       ),
     );
     return true;
@@ -1420,6 +1437,10 @@ class PanScrapeAutoQueue {
         // 的负缓存只说明「上次没刮到」，队列的终局判定要
         // 的是链真跑的次数，不能被负缓存顶成无限等待。
         force: job.forceFirst || job.ranChain,
+        // 源文件指纹随任务落进刮削记录：服务判定改认指
+        // 纹不认时间（2026-12-04 修复批）。
+        fileSizeBytes: job.sizeBytes,
+        fileModifiedMs: job.modifiedMs,
       );
       _handleOutcome(job, outcome);
     } catch (_) {

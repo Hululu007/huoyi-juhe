@@ -181,6 +181,9 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
 
   /// 后台队列上一帧是否在跑（由活转闲＝一轮刮完，重组墙）。
   var _queueWasActive = false;
+
+  /// 刮削记录损坏提示是否已弹过（本页只弹一次）。
+  var _scrapeRecordWarned = false;
   final _pageCache = <String, ({List<_PanEntry> entries, String warning})>{};
   var _generation = 0;
   var _tmdbConfig = const TmdbConfig();
@@ -269,9 +272,32 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       await _reloadVirtualDisposed();
       queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
       if (mounted) setState(() {});
+      _warnIfScrapeRecordsCorrupt();
     } catch (_) {
       // 后台队列是补数设施，装配失败静默、页面照常浏览。
     }
+  }
+
+  /// 刮削记录落盘损坏时给一次中文提示（2026-12-04 修
+  /// 复批）：坏记录已由缓存层备份留证，这里只负责让用
+  /// 户知道「个别条目会重新刮、网盘文件不受影响」，不
+  /// 许静默当空表把整库重刮还不吭声。检查本身失败静
+  /// 默，不挡浏览。
+  Future<void> _warnIfScrapeRecordsCorrupt() async {
+    if (_fakePipeline || _scrapeRecordWarned) return;
+    try {
+      final cache = _service.cache;
+      await cache.allRecords(); // 确保首载已完成再读标记
+      if (cache.loadError == null || !mounted || _scrapeRecordWarned) {
+        return;
+      }
+      _scrapeRecordWarned = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('刮削记录读取失败，已自动备份坏记录；个别条目会重新刮削，网盘文件不受影响'),
+        ),
+      );
+    } catch (_) {}
   }
 
   void _onDisposalChanged() {
