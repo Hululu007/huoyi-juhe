@@ -25,6 +25,10 @@ import 'actress_neon.dart';
 import 'all_files_access_prompt.dart';
 import 'actress_storage_access.dart';
 import 'unified_import_page.dart';
+import 'whos_crawl.dart';
+import 'whos_crawl_service.dart';
+import '../widgets/whos_crawl_face.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 import 'package:fqapp/widgets/xp/xp_import_progress_dialog.dart';
 
@@ -127,7 +131,6 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   late final ActressDbImportService _importService =
       widget.importService ?? ActressDbImportService(source: _source);
 
-
   ActressDbSourceStatus? _status;
 
   // ── 在线数据库（换底段3 R5 回贴）：插件仓库里的官方数据
@@ -188,8 +191,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
 
   String? get _message => _localMessage ?? _job.detailMessage;
   String? get _error => _localError ?? _job.detailError;
-  String? get _unifiedMessage =>
-      _cancelNotice ?? _job.message;
+  String? get _unifiedMessage => _cancelNotice ?? _job.message;
   String? get _unifiedError =>
       _cancelNotice != null ? null : (_localUnifiedError ?? _job.error);
 
@@ -198,9 +200,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   String? get _cancelNotice {
     final text = '${_job.error ?? ''}${_job.detailError ?? ''}';
     if (!text.contains('已取消') && !text.contains('已中断')) return null;
-    return text.contains('已中断')
-        ? '上次导入被中断，原数据库没有改动'
-        : '已取消，原数据库没有改动';
+    return text.contains('已中断') ? '上次导入被中断，原数据库没有改动' : '已取消，原数据库没有改动';
   }
 
   bool get _anyImporting => _job.running || _externalImporting;
@@ -339,9 +339,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       if (!name.toLowerCase().endsWith('.db')) {
         await ActressMytvBind.instance.releaseTemporaryGrants();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')));
         return;
       }
       try {
@@ -363,9 +362,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     }
     if (picked == null || !mounted) return;
     if (!picked.toLowerCase().endsWith('.db')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('挂载只认 .db 数据库文件，请重新选')));
       return;
     }
     setState(() => _mountBusy = true);
@@ -708,9 +706,10 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       _onlineFailed = false;
     });
     try {
-      final entry = await (widget.dbOnlineEntryLoader ??
-              ActressDbMarketImport.loadOnlineEntry)
-          .call();
+      final entry =
+          await (widget.dbOnlineEntryLoader ??
+                  ActressDbMarketImport.loadOnlineEntry)
+              .call();
       if (!mounted) return;
       setState(() {
         _onlineEntry = entry;
@@ -736,8 +735,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     if (entry == null) return;
     if (_job.running) {
       setState(() {
-        _localUnifiedError =
-            '已经有导入在进行了，等它导完再导入（进度就在上面，现有数据库不受影响）';
+        _localUnifiedError = '已经有导入在进行了，等它导完再导入（进度就在上面，现有数据库不受影响）';
       });
       return;
     }
@@ -770,8 +768,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     }
     if (!started && mounted) {
       setState(() {
-        _localUnifiedError =
-            '已经有导入在进行了，等它导完再导入（进度就在上面，现有数据库不受影响）';
+        _localUnifiedError = '已经有导入在进行了，等它导完再导入（进度就在上面，现有数据库不受影响）';
       });
     }
   }
@@ -883,8 +880,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       if (!mounted) return;
       final f = dbFiles[i];
       setState(
-        () => _oneTapLabel =
-            '正在挂载 ${i + 1}/${dbFiles.length}：${f.name}',
+        () => _oneTapLabel = '正在挂载 ${i + 1}/${dbFiles.length}：${f.name}',
       );
       try {
         final before = _mountEntries.length;
@@ -920,7 +916,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       final dispatch = UnifiedImportDispatch(
         source: _source,
         importService: _importService,
-          onLibraryChanged: _notifyLibraryChanged,
+        onLibraryChanged: _notifyLibraryChanged,
       );
       await _jobService.start(
         sourceName: f.name,
@@ -963,7 +959,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       final remaining = sqlFiles.length - ok - skipped - failed.length;
       setState(() {
         _oneTapLabel = null;
-        _oneTapResult = '已取消：$head'
+        _oneTapResult =
+            '已取消：$head'
             '${remaining > 0 ? '，剩 $remaining 份 SQL 没导' : ''}'
             '（没导的原数据库没有改动，随时可以再点一次）';
       });
@@ -994,6 +991,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
           children: [
             _importSection(),
             _onlineDbBlock(),
+            const SizedBox(height: 10),
+            _whosCrawlEntry(),
             if (_lastFailure != null) ...[
               const SizedBox(height: 10),
               _failureCard(_lastFailure!),
@@ -1057,7 +1056,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
               _slotCard(
                 slot: ActressDbSlot.external,
                 title: '外置库（导入来源）',
-                subtitle: 'MYTV/db/女优库.db（导入来源；未激活时结构过关会自动兜底出数据，点导入激活可正式收编；只读，不会被改动）',
+                subtitle:
+                    'MYTV/db/女优库.db（导入来源；未激活时结构过关会自动兜底出数据，点导入激活可正式收编；只读，不会被改动）',
                 status: status,
               ),
               const SizedBox(height: 12),
@@ -1153,6 +1153,70 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   /// 统一导入区（2026-11-28 统一导入口批）：全页唯一的导入
   /// 入口区块。一个按钮点开选文件页，认库分发在软件里完成；
   /// 三个库的导入进度与汇总结果都显示在这一个口里。
+  /// whos 一键爬取入口（2026-12-03 用户令）：点开就是 XP
+  /// 爬取窗口（设置/进度/日志全在窗里），本页只摆入口与当
+  /// 前保存路径（与窗口里同一个持久化值、两处同账）。
+  Widget _whosCrawlEntry() {
+    return Container(
+      key: const ValueKey('whos-oneclick-section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Neon.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Neon.violet.withValues(alpha: .45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '一键爬取',
+            style: TextStyle(
+              color: Neon.text,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '在窗口里选一家已有爬法的站（whos 全站，或苹果CMS 资源站），'
+            '爬下来攒进同一个越爬越全的库文件。whos 是翻墙线，爬的时候要开梯子。',
+            style: TextStyle(color: Neon.textDim, fontSize: 12),
+          ),
+          FutureBuilder<WhosCrawlSettings>(
+            future: WhosCrawlSettingsStore.load(),
+            builder: (context, snapshot) {
+              final settings = snapshot.data;
+              if (settings == null) return const SizedBox.shrink();
+              return FutureBuilder<String>(
+                future: WhosCrawlSettingsStore.effectiveSaveDir(settings),
+                builder: (context, dirSnapshot) {
+                  final dir = dirSnapshot.data;
+                  if (dir == null) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '保存到：$dir',
+                      style: const TextStyle(color: Neon.textDim, fontSize: 12),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const ValueKey('whos-oneclick-button'),
+              onPressed: () => showWhosCrawlWindow(context),
+              icon: const Icon(Icons.cloud_download_rounded, size: 18),
+              label: const Text('一键爬取'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _importSection() {
     return Container(
       key: const ValueKey('unified-import-section'),
@@ -1225,16 +1289,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
           if (_job.running) ...[
             const SizedBox(height: 10),
             LinearProgressIndicator(
-              value: _job.progress == null ||
-                      _job.progress!.kind == 'sniff'
+              value: _job.progress == null || _job.progress!.kind == 'sniff'
                   ? null
                   : (_job.progress!.fraction).clamp(0, 1),
               color: Neon.cyan,
               backgroundColor: Neon.surfaceHigh,
             ),
             const SizedBox(height: 6),
-            if (_job.progress == null ||
-                _job.progress!.kind == 'sniff') ...[
+            if (_job.progress == null || _job.progress!.kind == 'sniff') ...[
               const Text(
                 '正在认这份文件是什么库…',
                 key: ValueKey('unified-import-sniffing'),
@@ -1257,10 +1319,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                               _job.progress!.statements == 0
                           ? '正在导入数据库…'
                           : '${_job.progress!.phaseLabel}…已处理 ${_job.progress!.statements} 条',
-                      style: const TextStyle(
-                        color: Neon.textDim,
-                        fontSize: 12,
-                      ),
+                      style: const TextStyle(color: Neon.textDim, fontSize: 12),
                     ),
                   ),
                   TextButton(
@@ -1607,9 +1666,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                       _localError = null;
                     });
                     if (opened) {
-                      await ActressMytvBind.instance.ensureBound(
-                        refresh: true,
-                      );
+                      await ActressMytvBind.instance.ensureBound(refresh: true);
                       await _notifyLibraryChanged();
                     }
                     await _refresh();

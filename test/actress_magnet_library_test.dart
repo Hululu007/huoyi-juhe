@@ -483,6 +483,66 @@ class _FfiBatch implements Batch {
     _ops.add((sql, arguments));
   }
 
+  // insert/update/delete 按 sqflite 同语义翻成带占位符的
+  // SQL 入队（2026-12-03 whos 并入批用到 batch.insert 等，
+  // 替身缺这三件会让整批真跑在宿主上断链）。
+  String _conflictClause(ConflictAlgorithm? algorithm) => switch (algorithm) {
+    ConflictAlgorithm.replace => ' OR REPLACE',
+    ConflictAlgorithm.ignore => ' OR IGNORE',
+    ConflictAlgorithm.fail => ' OR FAIL',
+    ConflictAlgorithm.abort => ' OR ABORT',
+    ConflictAlgorithm.rollback => ' OR ROLLBACK',
+    null => '',
+  };
+
+  @override
+  void insert(
+    String table,
+    Map<String, Object?> values, {
+    String? nullColumnHack,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) {
+    final cols = values.keys.toList();
+    if (cols.isEmpty) {
+      _ops.add((
+        'INSERT${_conflictClause(conflictAlgorithm)} INTO $table '
+            '($nullColumnHack) VALUES (NULL)',
+        const [],
+      ));
+      return;
+    }
+    _ops.add((
+      'INSERT${_conflictClause(conflictAlgorithm)} INTO $table '
+          '(${cols.join(', ')}) '
+          'VALUES (${List.filled(cols.length, '?').join(', ')})',
+      values.values.toList(),
+    ));
+  }
+
+  @override
+  void update(
+    String table,
+    Map<String, Object?> values, {
+    String? where,
+    List<Object?>? whereArgs,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) {
+    final sets = values.keys.map((c) => '$c = ?').join(', ');
+    _ops.add((
+      'UPDATE${_conflictClause(conflictAlgorithm)} $table SET $sets'
+          '${where == null ? '' : ' WHERE $where'}',
+      [...values.values, ...?whereArgs],
+    ));
+  }
+
+  @override
+  void delete(String table, {String? where, List<Object?>? whereArgs}) {
+    _ops.add((
+      'DELETE FROM $table${where == null ? '' : ' WHERE $where'}',
+      whereArgs,
+    ));
+  }
+
   @override
   Future<List<Object?>> commit({
     bool? exclusive,
@@ -545,20 +605,20 @@ Future<void> _addVideo(
   String typeName = '有码',
 }) async {
   await db.insert('videos', {
-      'vod_id': vodId,
-      'title': title,
-      'pic_url': pic,
-      'm3u8_url': '',
-      'vod_remarks': '备注$vodId',
-      'vod_pubdate': '2024-01-01',
-      'vod_area': '日本',
-      'vod_year': '2024',
-      'vod_content': '简介$vodId',
-      'vod_play_from': playFrom,
-      'vod_play_url': '',
-      'type_name': typeName,
-      'created_at': '2024-01-01 00:00:00',
-    });
+    'vod_id': vodId,
+    'title': title,
+    'pic_url': pic,
+    'm3u8_url': '',
+    'vod_remarks': '备注$vodId',
+    'vod_pubdate': '2024-01-01',
+    'vod_area': '日本',
+    'vod_year': '2024',
+    'vod_content': '简介$vodId',
+    'vod_play_from': playFrom,
+    'vod_play_url': '',
+    'type_name': typeName,
+    'created_at': '2024-01-01 00:00:00',
+  });
 }
 
 Future<void> _addUrl(
@@ -710,10 +770,7 @@ void main() {
       });
       expect(await _videoIds(target), {'ipz-999', 'new-001'});
       // 演员只新增不覆盖。
-      expect(
-        await _count(target, 'SELECT COUNT(*) AS c FROM actresses'),
-        2,
-      );
+      expect(await _count(target, 'SELECT COUNT(*) AS c FROM actresses'), 2);
       final libraries = await _store.listLibraries(target);
       expect(libraries, hasLength(1));
       expect(libraries.single.category, '4K原版');
@@ -754,12 +811,7 @@ void main() {
     test('标记尺兜底：地址不是 magnet: 但 play_from=magnet 也认', () async {
       final staging = await _newDb('staging');
       await _addVideo(staging, 'abc-001');
-      await _addUrl(
-        staging,
-        'abc-001',
-        'https://cdn/weird',
-        from: 'magnet',
-      );
+      await _addUrl(staging, 'abc-001', 'https://cdn/weird', from: 'magnet');
       await staging.close();
       expect(
         await ActressMagnetLibraryStore.stagingIsMagnetLibrary(
@@ -980,7 +1032,9 @@ void main() {
       );
       // 演员：新演员随独有作品删，老演员留。
       final actresses = {
-        for (final row in await target.rawQuery('SELECT cate_id FROM actresses'))
+        for (final row in await target.rawQuery(
+          'SELECT cate_id FROM actresses',
+        ))
           row['cate_id'].toString(),
       };
       expect(actresses, {'a-old'});
@@ -1076,17 +1130,11 @@ INSERT INTO video_category VALUES ('aaa-001', '4K原版');
         dbValidator: (dbPath) async {
           final file = File(dbPath);
           if (!await file.exists() || await file.length() == 0) {
-            return const ActressDbValidation(
-              ok: false,
-              error: '选中的文件读不到',
-            );
+            return const ActressDbValidation(ok: false, error: '选中的文件读不到');
           }
           final head = await file.openRead(0, 16).first;
           if (!String.fromCharCodes(head).startsWith('SQLite format 3')) {
-            return const ActressDbValidation(
-              ok: false,
-              error: '这个文件不是数据库文件',
-            );
+            return const ActressDbValidation(ok: false, error: '这个文件不是数据库文件');
           }
           final probe = await FfiDatabase.open(dbPath);
           try {
@@ -1218,9 +1266,21 @@ INSERT INTO video_category VALUES ('aaa-001', '4K原版');
         confirmInDrive: (_) async => false,
       );
       final states = await resolver.snapshotForWorks(const [
-        MagnetWorkRef(vodId: 'ipz-999', code: 'IPZ-999', magnetUrls: [_magnet1]),
-        MagnetWorkRef(vodId: 'abc-001', code: 'ABC-001', magnetUrls: [_magnet2]),
-        MagnetWorkRef(vodId: 'zzz-003', code: 'ZZZ-003', magnetUrls: [_magnet3]),
+        MagnetWorkRef(
+          vodId: 'ipz-999',
+          code: 'IPZ-999',
+          magnetUrls: [_magnet1],
+        ),
+        MagnetWorkRef(
+          vodId: 'abc-001',
+          code: 'ABC-001',
+          magnetUrls: [_magnet2],
+        ),
+        MagnetWorkRef(
+          vodId: 'zzz-003',
+          code: 'ZZZ-003',
+          magnetUrls: [_magnet3],
+        ),
         MagnetWorkRef(
           vodId: 'none-004',
           code: 'NONE-004',
