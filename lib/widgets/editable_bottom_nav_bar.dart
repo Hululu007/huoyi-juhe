@@ -22,11 +22,6 @@ class BottomNavTabDef {
 /// 门禁只管图标与页面内容，不管页签显隐）。
 BottomNavTabDef bottomNavTabDef(String id, {required bool actressUnlocked}) {
   return switch (id) {
-    'game' => const BottomNavTabDef(
-      id: 'game',
-      icon: LucideIcons.gamepad,
-      label: '游戏',
-    ),
     'home' => const BottomNavTabDef(
       id: 'home',
       icon: LucideIcons.house,

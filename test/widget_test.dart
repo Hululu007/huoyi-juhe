@@ -10,7 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/main.dart';
 import 'package:fqapp/services/cultivation.dart';
-import 'package:fqapp/services/game_service.dart';
 
 /// 硬门槛：RootShell 未建档时只显示全屏创建人物界面。壳层用例要看到
 /// 主界面/后端启动屏，得先建一个道友档案（直接调服务，不走创建页）。
@@ -33,11 +32,6 @@ Future<void> _createTestProfile(WidgetTester tester) async {
 }
 
 void main() {
-  // RootShell 一挂就起 GameService 的 5 秒挂机计时器：测试结束时表还
-  // 挂着会报 “A Timer is still pending”；long-startup 用例的
-  // pumpAndSettle 也会被它拖住永远等不到安静，收尾统一停表。
-  tearDown(() => GameService.instance.stopTimerForTest());
-
   testWidgets('long startup failures stay scrollable and retryable', (
     tester,
   ) async {
@@ -46,17 +40,18 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var attempts = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: RootShell(
-          backendStarter: () async {
-            attempts++;
-            throw StateError(List.filled(80, '本地服务启动失败的详细信息').join('\n'));
-          },
+      ProviderScope(
+        child: MaterialApp(
+          home: RootShell(
+            backendStarter: () async {
+              attempts++;
+              throw StateError(List.filled(80, '本地服务启动失败的详细信息').join('\n'));
+            },
+          ),
         ),
       ),
     );
-    // 有界 pump，不用 pumpAndSettle：GameService 的 5 秒计时器一起表，
-    // pumpAndSettle 会被它拖住永远等不到安静；启动失败屏本身没有无限
+    // 有界 pump，不用 pumpAndSettle：启动失败屏本身没有无限
     // 动画，几帧 pump 足够让异步的 backendStarter 抛错并画出错屏。
     // 另：RootShell 的 _checkProfile 在 FakeAsync 区里等不到
     // ensureInitialized 的 continuation，pump 刷不掉加载屏，须先从
@@ -67,7 +62,6 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pump(const Duration(milliseconds: 200));
-    GameService.instance.stopTimerForTest();
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.ensureVisible(find.text('重试'));
@@ -76,6 +70,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pump(const Duration(milliseconds: 200));
     expect(attempts, 2);
+    // 壳主界面在失败屏后面已挂载，首页首屏加载的 10 秒取消计时器
+    // 还挂着：把假时间推进过 10 秒烧掉，免得体末 invariant 报
+    // Timer 仍挂起（游戏在时首页懒挂载、轮不到这一步）。
+    await tester.pump(const Duration(seconds: 11));
     expect(tester.takeException(), isNull);
   });
 

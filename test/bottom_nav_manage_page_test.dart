@@ -35,7 +35,7 @@ void main() {
     expect(find.text('直播'), findsOneWidget);
     expect(find.text('演员库'), findsOneWidget);
     expect(find.text('恢复'), findsOneWidget);
-    expect(find.text('隐藏'), findsNWidgets(6));
+    expect(find.text('隐藏'), findsNWidgets(5));
   });
 
   testWidgets('点恢复后页签回可见区', (tester) async {
@@ -62,7 +62,6 @@ void main() {
   testWidgets('只剩 1 个可见时点隐藏弹提示且状态不变', (tester) async {
     final prefs = await seededPrefs(<String, Object>{
       kBottomNavHiddenKey: [
-        'game',
         'drama',
         'actress',
         'live',
@@ -80,13 +79,18 @@ void main() {
 
     expect(find.text('至少保留一个页签'), findsOneWidget);
     expect(prefs.visibleIds, ['home']);
-    expect(prefs.state.hidden, hasLength(6));
+    expect(prefs.state.hidden, hasLength(5));
   });
 
   testWidgets('恢复默认布局后回默认顺序且隐藏清空', (tester) async {
+    // 页签摘掉游戏后行数变少、布局位置变了，默认视口下恢复默认布局钮
+    // 点不中（同文件首个用例同款问题），放大视口让整页落在屏内。
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     final prefs = await seededPrefs(<String, Object>{
-      kBottomNavOrderKey: ['mine', 'home', 'game', 'drama', 'actress', 'live', 'library'],
-      kBottomNavHiddenKey: ['live', 'game'],
+      kBottomNavOrderKey: ['mine', 'home', 'drama', 'actress', 'live', 'library'],
+      kBottomNavHiddenKey: ['live'],
     });
     await tester.pumpWidget(harness(prefs));
     await tester.pump();

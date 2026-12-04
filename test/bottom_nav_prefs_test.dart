@@ -38,7 +38,6 @@ void main() {
     await prefs.load();
     expect(await prefs.hide('drama'), isTrue);
     expect(prefs.visibleIds, [
-      'game',
       'home',
       'actress',
       'live',
@@ -66,14 +65,14 @@ void main() {
   test('hide 最后一个可见页签被守卫拦住且不落盘', () async {
     final prefs = BottomNavPrefs();
     await prefs.load();
-    for (final id in ['game', 'drama', 'actress', 'live', 'library', 'mine']) {
+    for (final id in ['drama', 'actress', 'live', 'library', 'mine']) {
       expect(await prefs.hide(id), isTrue);
     }
     expect(prefs.visibleIds, ['home']);
     expect(await prefs.hide('home'), isFalse);
     expect(prefs.visibleIds, ['home']);
     final raw = await SharedPreferences.getInstance();
-    expect(raw.getStringList(kBottomNavHiddenKey), hasLength(6));
+    expect(raw.getStringList(kBottomNavHiddenKey), hasLength(5));
   });
 
   test('resolve 合并：缺失 id 补末尾、未知 id 丢弃', () async {
@@ -85,7 +84,6 @@ void main() {
     final state = await prefs.load();
     expect(state.order, [
       'home',
-      'game',
       'drama',
       'actress',
       'live',
@@ -95,7 +93,6 @@ void main() {
     expect(state.hidden, {'live'});
     expect(prefs.visibleIds, [
       'home',
-      'game',
       'drama',
       'actress',
       'library',
@@ -108,21 +105,19 @@ void main() {
     await prefs.load();
     await prefs.hide('drama');
     await prefs.move('mine', 0);
-    // 可见序列 [game, home, actress, live, library, mine] 把 mine
-    // 移到首位后按旧槽位填回，drama 仍占第 3 个槽位。
+    // 可见序列 [home, actress, live, library, mine] 把 mine
+    // 移到首位后按旧槽位填回，drama 仍占第 2 个槽位。
     expect(prefs.state.order, [
       'mine',
-      'game',
       'drama',
       'home',
       'actress',
       'live',
       'library',
     ]);
-    expect(prefs.state.order.indexOf('drama'), 2);
+    expect(prefs.state.order.indexOf('drama'), 1);
     expect(prefs.visibleIds, [
       'mine',
-      'game',
       'home',
       'actress',
       'live',
@@ -133,9 +128,9 @@ void main() {
   test('move 到末尾与越界下标夹紧', () async {
     final prefs = BottomNavPrefs();
     await prefs.load();
-    await prefs.move('game', 99);
-    expect(prefs.visibleIds.last, 'game');
-    await prefs.move('game', -5);
-    expect(prefs.visibleIds.first, 'game');
+    await prefs.move('home', 99);
+    expect(prefs.visibleIds.last, 'home');
+    await prefs.move('home', -5);
+    expect(prefs.visibleIds.first, 'home');
   });
 }

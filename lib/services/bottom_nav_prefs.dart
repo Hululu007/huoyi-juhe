@@ -2,13 +2,14 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 底部导航页签偏好（顺序 + 隐藏集）：与修仙体系的键互不相关，
-/// 只管移动壳底栏 7 个页签的排列与显隐。页索引语义在 main.dart
+/// 只管移动壳底栏 6 个页签的排列与显隐。存量偏好里若有已退役的页签 id
+/// （如 2026-12-04 换底摘除的 'game'），resolveBottomNavState 会按未知 id
+/// 丢弃、自动补位。页索引语义在 main.dart
 /// 里由「页签 id ↔ 页索引」映射承担，本服务只认 id。
 
 /// 页签 id 全集与默认顺序，下标与 LazyIndexedStack 子页一一对应：
-/// 0 游戏、1 首页、2 短剧、3 演员库、4 直播、5 书架、6 我的。
+/// 0 首页、1 短剧、2 演员库、3 直播、4 书架、5 我的。
 const List<String> kBottomNavDefaultOrder = <String>[
-  'game',
   'home',
   'drama',
   'actress',

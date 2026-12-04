@@ -6,8 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/main.dart';
 import 'package:fqapp/pages/cultivation_create_page.dart';
 import 'package:fqapp/services/cultivation.dart';
-import 'package:fqapp/services/game_service.dart';
 import 'package:fqapp/widgets/cultivation_level_up_dialog.dart';
+import 'package:fqapp/widgets/editable_bottom_nav_bar.dart';
 
 /// 硬门槛与升境弹窗：首次启动未建档时只显示全屏创建人物界面
 /// （无跳过、无关闭、返回键绕不过去），建档后进主界面；修为跨过
@@ -34,13 +34,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byType(CultivationCreatePage), findsOneWidget);
-    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(EditableBottomNavBar), findsNothing);
 
-    // RootShell 启动挂机服务 GameService（5 秒周期定时器）：体结束
-    // 时若还挂着，_verifyInvariants 报 Timer 仍挂起；tearDown 在
-    // invariant 检查之后才跑，来不及，只能在体末显式清掉
-    // （resetForTest 开头同步取消定时器）。
-    await tester.runAsync(() => GameService.instance.resetForTest());
   });
 
   testWidgets('建档后进主界面，底部栏正常显示', (tester) async {
@@ -73,15 +68,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byType(CultivationCreatePage), findsNothing);
-    // 默认进游戏 tab（index 0），底部导航在游戏页是藏掉的；
-    // 点顶栏「离开」切到首页 tab 后底部栏才出现。
-    await tester.tap(find.text('离开'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // 游戏 tab 已摘除：建档后默认进首页 tab，底部栏直接在。
+    expect(find.byType(EditableBottomNavBar), findsOneWidget);
+    // 首页挂载即起首屏加载（ApiClient 10 秒取消计时器）：把假时间
+    // 推进过 10 秒让计时器烧掉，否则体末 Timer 仍挂起的 invariant
+    // 校验会红（游戏在时首页懒挂载、轮不到这一步）。
+    await tester.pump(const Duration(seconds: 11));
 
-    expect(find.byType(NavigationBar), findsOneWidget);
-
-    await tester.runAsync(() => GameService.instance.resetForTest());
   });
 
   testWidgets('创建页里点开始修仙后落盘进主界面', (tester) async {
@@ -103,22 +96,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byType(CultivationCreatePage), findsNothing);
-    // 同建档后：默认进游戏 tab（index 0），底部导航藏着；
-    // 点顶栏「离开」切到首页 tab 后底部栏才出现。
-    await tester.tap(find.text('离开'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-
-    expect(find.byType(NavigationBar), findsOneWidget);
+    // 同建档后：游戏 tab 已摘除，默认进首页 tab，底部栏直接在。
+    expect(find.byType(EditableBottomNavBar), findsOneWidget);
     expect(
       CultivationService.instance.snapshot.hasProfile,
       isTrue,
     );
 
-    await tester.runAsync(() => GameService.instance.resetForTest());
   });
 
-  testWidgets('升境弹窗：跨过元婴期列出影视区第 1 档与直播成人源', (tester) async {
+  testWidgets('升境弹窗：跨过元婴期列出影视区第 2 档与直播成人源', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
@@ -153,7 +140,7 @@ void main() {
 
     expect(find.text('元婴已成，影视区开！'), findsOneWidget);
     expect(find.text('元婴出窍，天地任逍遥。'), findsOneWidget);
-    expect(find.textContaining('影视区（第 1 档站）'), findsOneWidget);
+    expect(find.textContaining('影视区（第 2 档站）'), findsOneWidget);
     expect(find.textContaining('直播成人源'), findsOneWidget);
     expect(find.textContaining('当前修为 3000'), findsOneWidget);
     expect(

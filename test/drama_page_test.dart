@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/main.dart';
+import 'package:fqapp/widgets/editable_bottom_nav_bar.dart';
 import 'package:fqapp/models/channel_tab.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
@@ -24,7 +25,6 @@ import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/desktop_platform.dart';
-import 'package:fqapp/services/game_service.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
@@ -973,6 +973,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('暂无符合条件的短剧'), findsOneWidget);
     expect(find.text('网络异常，请稍后再试'), findsNothing);
+    // HomeNotifier.load 收尾挂着 1.5 秒的一次性计时器，pumpAndSettle
+    // 不会替它推进：手动烧掉，免得体末 invariant 报 Timer 仍挂起。
+    await tester.pump(const Duration(seconds: 2));
 
     expect(tester.takeException(), isNull);
   });
@@ -1116,9 +1119,9 @@ void main() {
     // 先建一个道友档案再泵壳。裸 await createProfile 会挂死在
     // FakeAsync 区里（_persist 的链式调用等不到回包），须先设 mock
     // 再走 tester.runAsync 的真异步区。
-    // 另：同文件前面的用例会触发 GameService tick → CultivationService
-    // 的 _persist 回调挂在 FakeAsync 区里、把 _persistChain 毒掉，
-    // 后面的 createProfile 再走 runAsync 也会排在毒链后面永不返回；
+    // 另：同文件前面的用例可能触发 CultivationService 的 _persist
+    // 回调挂在 FakeAsync 区里、把 _persistChain 毒掉，后面的
+    // createProfile 再走 runAsync 也会排在毒链后面永不返回；
     // 先 resetForTest 把链与 _loadFuture 清掉再建档。
     SharedPreferences.setMockInitialValues({});
     await tester.runAsync(() async {
@@ -1141,17 +1144,11 @@ void main() {
       () async => CultivationService.instance.ensureInitialized(),
     );
     await _pumpFrames(tester);
-    // RootShell 一挂就起 GameService 的 5 秒挂机计时器：测试结束时还
-    // 挂着会报 Timer 仍挂起；先停掉，后面 25 秒那次 pump 不会再起 tick。
-    GameService.instance.stopTimerForTest();
-    // 默认进游戏 tab（index 0），底部导航在游戏页是藏掉的；点顶栏
-    // 「离开」切到首页 tab 后底部栏才出现（cultivation_gate 同款）。
-    await tester.tap(find.text('离开'));
-    await _pumpFrames(tester);
+    // 游戏 tab 已摘除：进壳默认就在首页 tab，底部栏直接在。
 
     // Scoped to the bar: the home page's own category strip also has a 短剧 entry.
     Finder navLabel(String label) => find.descendant(
-      of: find.byType(NavigationBar),
+      of: find.byType(EditableBottomNavBar),
       matching: find.text(label),
     );
 
@@ -1179,7 +1176,7 @@ void main() {
       final container = tester.widget<Container>(
         find
             .ancestor(
-              of: find.byType(NavigationBar),
+              of: find.byType(EditableBottomNavBar),
               matching: find.byType(Container),
             )
             .first,
@@ -1201,7 +1198,6 @@ void main() {
     await tester.pump();
     // _load 若在首停之后才完成、计时器后起，这里再停一次，免得收尾
     // 报 Timer 仍挂起。
-    GameService.instance.stopTimerForTest();
     expect(tester.takeException(), isNull);
   });
 

@@ -19,11 +19,10 @@ import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
+
 import 'dart:ui' show ImageFilter;
 
 import 'pages/home_page.dart';
-import 'pages/game_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_books_page.dart';
 import 'pages/cultivation_create_page.dart';
@@ -57,7 +56,6 @@ import 'services/home_feed_cache.dart';
 import 'services/hongguo_identity.dart';
 import 'services/library_store.dart';
 import 'services/cultivation.dart';
-import 'services/game_service.dart';
 import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
 import 'services/site_library.dart';
@@ -664,8 +662,7 @@ class RootShell extends StatefulWidget {
   State<RootShell> createState() => _RootShellState();
 }
 
-class _RootShellState extends State<RootShell>
-    with SingleTickerProviderStateMixin {
+class _RootShellState extends State<RootShell> {
   int _index = 0;
 
   /// 页签 id ↔ 页索引映射：下标即 LazyIndexedStack 的页索引，
@@ -679,14 +676,6 @@ class _RootShellState extends State<RootShell>
   /// 底栏编辑态（长按页签进入）：拖动排序、点角标隐藏。
   bool _editingNav = false;
   bool _backendReady = false;
-
-  /// 游戏 / 观影 3D 翻转切换的控制器（0..1：前半段旧页转走，
-  /// 0.5 处换 tab，后半段新页转进来）。
-  late final AnimationController _flipController =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
-
-  /// 翻转进行中（防连点重复翻）。
-  bool _flipping = false;
 
   /// 创建道友档案是否已读盘核对过（未核对完先显示加载，不闪创建页）。
   bool _profileChecked = false;
@@ -779,7 +768,7 @@ class _RootShellState extends State<RootShell>
       setState(() => _index = index);
       return;
     }
-    if (index != 1) return; // 只有首页有 feed 需要回顶
+    if (index != 0) return; // 只有首页有 feed 需要回顶
     final now = DateTime.now();
     final last = _lastHomeTabRepeatAt;
     if (last != null && now.difference(last).inMilliseconds < 800) return;
@@ -804,9 +793,6 @@ class _RootShellState extends State<RootShell>
     _bottomNavPrefs.addListener(_onBottomNavChanged);
     unawaited(_bottomNavPrefs.load());
     _startBackend();
-    // 挂机游戏服务早启动：进游戏页之前定时器就跑起来，
-    // 切到影视区看视频时修为与元宝照涨。
-    unawaited(GameService.instance.ensureInitialized());
     // 硬门槛：先读盘核对有没有创建过道友档案；没建档时主界面不挂，
     // 只显示全屏创建人物界面（无跳过、无关闭、返回键也绕不过去），
     // 建档落盘后才进主界面。
@@ -1040,63 +1026,6 @@ class _RootShellState extends State<RootShell>
     );
   }
 
-  /// 游戏 / 观影切换钮：像 3D 换界面一样翻转切换——
-  /// 前半段旧界面转走（0→90 度），中点换 tab，
-  /// 后半段新界面转进来（90 度→0）。
-  /// 游戏切观影后游戏后台继续挂机（服务层定时器不停）；
-  /// 观影切游戏后正在播的视频暂停。
-  Future<void> _flipToTab(int index) async {
-    if (_flipping) return;
-    if (isWindowsDesktop) {
-      if (desktopTab.value == index) return;
-    } else if (_index == index) {
-      return;
-    }
-    _flipping = true;
-    if (index == 0) {
-      unawaited(NativePlayer.pauseOthers());
-    }
-    await _flipController.animateTo(
-      0.5,
-      duration: const Duration(milliseconds: 300),
-    );
-    if (!mounted) {
-      _flipping = false;
-      return;
-    }
-    if (isWindowsDesktop) {
-      desktopTab.value = index;
-    } else {
-      setState(() => _index = index);
-    }
-    await _flipController.animateTo(
-      1.0,
-      duration: const Duration(milliseconds: 300),
-    );
-    if (mounted) _flipController.value = 0;
-    _flipping = false;
-  }
-
-  /// 给翻转切换包一层 3D 旋转（带透视的 rotateY）。
-  Widget _flipWrap(Widget child) {
-    return AnimatedBuilder(
-      animation: _flipController,
-      builder: (context, child) {
-        final value = _flipController.value;
-        final angle =
-            value <= 0.5 ? value * math.pi : (1 - value) * math.pi;
-        return Transform(
-          transform: Matrix4.identity()
-            ..setEntry(3, 2, 0.0015)
-            ..rotateY(angle),
-          alignment: Alignment.center,
-          child: child,
-        );
-      },
-      child: child,
-    );
-  }
-
   @override
   void dispose() {
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
@@ -1105,7 +1034,6 @@ class _RootShellState extends State<RootShell>
     );
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
     _homeScroll.dispose();
-    _flipController.dispose();
     super.dispose();
   }
 
@@ -1148,37 +1076,28 @@ class _RootShellState extends State<RootShell>
       shell = ValueListenableBuilder<int>(
         valueListenable: desktopTab,
         builder: (context, index, _) {
-          AudioFloatingRouteScope.configure(context, hidden: index == 2);
-          return _flipWrap(
-            LazyIndexedStack(
-              index: index,
-              children: [
-                GamePage(
-                  active: index == 0,
-                  onExit: () => desktopTab.value = 1,
-                  onOpenFilmTab: () => desktopTab.value = 3,
-                  onOpenDramaTab: () => desktopTab.value = 2,
-                  onSwitchToVideo: () => _flipToTab(3),
-                ),
-                const HomePage(),
-                DramaPage(active: index == 2),
-                _actressLibraryTab(),
-                const LivePage(),
-                LibraryPage(
-                  onBrowse: () => desktopTab.value = 1,
-                  onFindDrama: () => desktopTab.value = 2,
-                ),
-                const MinePage(),
-              ],
-            ),
+          AudioFloatingRouteScope.configure(context, hidden: index == 1);
+          return LazyIndexedStack(
+            index: index,
+            children: [
+              const HomePage(),
+              DramaPage(active: index == 1),
+              _actressLibraryTab(),
+              const LivePage(),
+              LibraryPage(
+                onBrowse: () => desktopTab.value = 0,
+                onFindDrama: () => desktopTab.value = 1,
+              ),
+              const MinePage(),
+            ],
           );
         },
       );
     } else {
-    AudioFloatingRouteScope.configure(context, hidden: _index == 2);
+    AudioFloatingRouteScope.configure(context, hidden: _index == 1);
     final palette = HomePalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isDramaTab = _index == 2;
+    final isDramaTab = _index == 1;
     // 短剧的推荐频道压在全屏视频流上，dock 用深色玻璃。
     final dramaOnVideo = isDramaTab && !dramaLightPageNotifier.value;
     // 墨水屏模式：本 build 由 Theme 变化触发重建（上面读了 Theme.of），
@@ -1190,9 +1109,8 @@ class _RootShellState extends State<RootShell>
     final glassDark = !eink || isDark || dramaOnVideo;
     // OLED 纯黑只在深色外观下生效，浅色 / 墨水屏时该值为 false。
     final oled = oledActive();
-    // 底栏编辑态：游戏页签选中时整条底栏隐藏（见下方
-    // bottomNavigationBar），编辑态也随之不生效。
-    final editingNav = _editingNav && _index != 0;
+    // 底栏编辑态（长按页签进入）。
+    final editingNav = _editingNav;
     final actressUnlocked =
         CultivationService.instance.snapshot.unlockedActressLibrary;
     final navUnselectedColor = eink
@@ -1320,39 +1238,26 @@ class _RootShellState extends State<RootShell>
                       ? Brightness.light
                       : Brightness.dark,
                 ),
-        child: _flipWrap(
-          LazyIndexedStack(
-            index: _index,
-            children: [
-              GamePage(
-                active: _index == 0,
-                onExit: () => setState(() => _index = 1),
-                onOpenFilmTab: () => setState(() => _index = 3),
-                onOpenDramaTab: () => setState(() => _index = 2),
-                onSwitchToVideo: () => _flipToTab(3),
-              ),
-              HomePage(
-                scrollController: _homeScroll,
-              ),
-              DramaPage(active: _index == 2),
+        child: LazyIndexedStack(
+          index: _index,
+          children: [
+            HomePage(
+              scrollController: _homeScroll,
+            ),
+            DramaPage(active: _index == 1),
               _actressLibraryTab(),
               const LivePage(),
               // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
               // 切到短剧 tab。
-              LibraryPage(
-                onBrowse: () => setState(() => _index = 1),
-                onFindDrama: () => setState(() => _index = 2),
-              ),
-              const MinePage(),
-            ],
-          ),
+            LibraryPage(
+              onBrowse: () => setState(() => _index = 0),
+              onFindDrama: () => setState(() => _index = 1),
+            ),
+            const MinePage(),
+          ],
         ),
       ),
-      // 游戏 tab 全屏战场：底部导航藏掉，不遮战场；出游戏靠
-      // 游戏内「离开」钮或右上角「观影」切换钮。
-      bottomNavigationBar: _index == 0
-          ? null
-          : SafeArea(
+      bottomNavigationBar: SafeArea(
         top: false,
         left: false,
         right: false,
