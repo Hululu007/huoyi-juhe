@@ -28,11 +28,21 @@ class PanScrapeCacheRecord {
     this.folderId = '',
     this.folderPath = '',
     this.gen = 0,
+    this.sizeBytes = 0,
+    this.modifiedMs = 0,
   });
 
   final int atMs;
   final String identityKey;
   final PanScrapedMeta? meta;
+
+  /// 刮削时源文件的大小（字节）与修改时间（毫秒戳）
+  /// （2026-12-04 刮削记录不认修复批）：正记录的失效判
+  /// 定改认源文件指纹——指纹已知且与当前文件对不上才
+  /// 判「源文件变了」允许重刮；0 = 当时没拿到指纹（老
+  /// 记录/页面路径刮的），未知不误杀、照常认住。
+  final int sizeBytes;
+  final int modifiedMs;
 
   /// 本条记录产出时遵循的刮削规则代次（见
   /// [panScrapeRulesGeneration]）。
@@ -72,6 +82,8 @@ class PanScrapeCacheRecord {
         folderId: folderId,
         folderPath: folderPath,
         gen: gen,
+        sizeBytes: sizeBytes,
+        modifiedMs: modifiedMs,
       );
 
   PanScrapeCacheRecord withLocation(String folderId, String folderPath) =>
@@ -84,6 +96,8 @@ class PanScrapeCacheRecord {
         folderId: folderId,
         folderPath: folderPath,
         gen: gen,
+        sizeBytes: sizeBytes,
+        modifiedMs: modifiedMs,
       );
 
   /// 换元数据与代次（代次清扫用：清瞎猜字段时只换 meta、
@@ -98,6 +112,8 @@ class PanScrapeCacheRecord {
         folderId: folderId,
         folderPath: folderPath,
         gen: nextGen,
+        sizeBytes: sizeBytes,
+        modifiedMs: modifiedMs,
       );
 
   Map<String, dynamic> toJson() => {
@@ -109,6 +125,8 @@ class PanScrapeCacheRecord {
     if (folderId.isNotEmpty) 'fid': folderId,
     if (folderPath.isNotEmpty) 'fpath': folderPath,
     if (gen > 0) 'gen': gen,
+    if (sizeBytes > 0) 'sz': sizeBytes,
+    if (modifiedMs > 0) 'mt': modifiedMs,
   };
 
   factory PanScrapeCacheRecord.fromJson(Map<String, dynamic> json) {
@@ -124,6 +142,8 @@ class PanScrapeCacheRecord {
       folderId: json['fid']?.toString() ?? '',
       folderPath: json['fpath']?.toString() ?? '',
       gen: (json['gen'] as num?)?.toInt() ?? 0,
+      sizeBytes: (json['sz'] as num?)?.toInt() ?? 0,
+      modifiedMs: (json['mt'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -137,13 +157,24 @@ abstract class PanScrapeCache {
   /// 枚举刮削成果组墙用；不改任何既有读写语义。
   Future<Map<String, PanScrapeCacheRecord>> allRecords();
 
+  /// 上次加载落盘记录时的损坏说明（整表解码失败/个别
+  /// 记录损坏被跳过）；null = 读得干净。页面据此给中文
+  /// 提示，不许静默当空表把全库重刮（2026-12-04 修复
+  /// 批）。内存实现恒为 null。
+  String? get loadError => null;
+
   /// 写一条记录。[fileName] 是原始文件名（海报墙直达种子
   /// 用）；为空时保留旧记录已有的文件名，不冲掉。
+  /// [sizeBytes]/[modifiedMs] 是本次刮削时源文件的指纹
+  /// （0 = 没拿到）：新值已知才覆盖旧指纹，未知不冲掉
+  /// 已存的指纹。
   Future<void> put(
     String itemKey,
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
+    int sizeBytes = 0,
+    int modifiedMs = 0,
   });
 
   /// 给条目打归档标记（记录不存在时不动）。同一条目重复
@@ -164,16 +195,21 @@ abstract class PanScrapeCache {
   Future<void> remove(String itemKey);
 }
 
-/// SharedPreferences 实现：容量上限按最旧淘汰。
+/// SharedPreferences 实现：容量上限只作安全阀（先淘汰
+/// 负记录、正记录最后才动）。
 class PanScrapePrefsCache implements PanScrapeCache {
   PanScrapePrefsCache({
     Future<SharedPreferences> Function()? prefsProvider,
-    this.maxEntries = 800,
+    this.maxEntries = 50000,
     int Function()? nowMs,
   }) : _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   static const String storageKey = 'fanren_pan_scrape_cache_v1';
+
+  /// 落盘记录损坏时的备份键：坏串原样存这里留证，页面
+  /// 提示的数据来源也是它（见 [loadError]）。
+  static const String corruptBackupKey = '${storageKey}_corrupt_backup';
 
   final Future<SharedPreferences> Function() _prefsProvider;
   final int maxEntries;
@@ -181,33 +217,74 @@ class PanScrapePrefsCache implements PanScrapeCache {
 
   Map<String, PanScrapeCacheRecord>? _items;
   Map<String, String>? _identityIndex;
+  Future<void>? _loading;
+  String? _loadError;
 
-  Future<void> _ensureLoaded() async {
-    if (_items != null) return;
-    _items = {};
-    _identityIndex = {};
+  @override
+  String? get loadError => _loadError;
+
+  /// 首载单飞（2026-12-04 修复批）：旧实现在 await 读盘
+  /// 之前就把空表挂上 _items，并发读写会把「还没读完」
+  /// 的空表当全表落盘、把存量记录整表冲掉。改为所有调
+  /// 用共等同一条加载线，解码完成才发布 _items。
+  Future<void> _ensureLoaded() {
+    if (_items != null) return Future<void>.value();
+    return _loading ??= _load();
+  }
+
+  Future<void> _load() async {
+    final items = <String, PanScrapeCacheRecord>{};
+    final identityIndex = <String, String>{};
     try {
       final prefs = await _prefsProvider();
       final raw = prefs.getString(storageKey);
-      if (raw == null || raw.isEmpty) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return;
-      final items = decoded['items'];
-      if (items is Map) {
-        for (final entry in items.entries) {
-          final value = entry.value;
-          if (value is Map<String, dynamic>) {
-            final record = PanScrapeCacheRecord.fromJson(value);
-            _items![entry.key.toString()] = record;
-            if (record.identityKey.isNotEmpty) {
-              _identityIndex![record.identityKey] = entry.key.toString();
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map<String, dynamic>) {
+            throw const FormatException('刮削记录不是预期的表结构');
+          }
+          final rawItems = decoded['items'];
+          if (rawItems is Map) {
+            var skipped = 0;
+            for (final entry in rawItems.entries) {
+              final value = entry.value;
+              if (value is Map<String, dynamic>) {
+                final record = PanScrapeCacheRecord.fromJson(value);
+                items[entry.key.toString()] = record;
+                if (record.identityKey.isNotEmpty) {
+                  identityIndex[record.identityKey] = entry.key.toString();
+                }
+              } else {
+                skipped++;
+              }
+            }
+            if (skipped > 0) {
+              _loadError = '有 $skipped 条刮削记录损坏、已跳过';
+              await _backupCorrupt(prefs, raw);
             }
           }
+        } catch (e) {
+          // 整表读不出来：不静默当空表——坏串先备份留
+          // 证、损坏标记立起来给页面中文提示，本次按空
+          // 表起步（新记录照常累积，坏串在备份键里）。
+          _loadError = '刮削记录读取失败（$e）';
+          await _backupCorrupt(prefs, raw);
         }
       }
     } catch (_) {
-      _items = {};
-      _identityIndex = {};
+      // 读盘本身失败（prefs 拿不到）：按空表起步，不挡
+      // 刮削主流程（与旧口径一致，这不是记录损坏）。
+    }
+    _items = items;
+    _identityIndex = identityIndex;
+  }
+
+  Future<void> _backupCorrupt(SharedPreferences prefs, String raw) async {
+    try {
+      await prefs.setString(corruptBackupKey, raw);
+    } catch (_) {
+      // 备份写不进也不挡主流程：损坏标记已经立起来了。
     }
   }
 
@@ -254,6 +331,8 @@ class PanScrapePrefsCache implements PanScrapeCache {
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
+    int sizeBytes = 0,
+    int modifiedMs = 0,
   }) async {
     await _ensureLoaded();
     final previous = _items![itemKey];
@@ -277,18 +356,49 @@ class PanScrapePrefsCache implements PanScrapeCache {
       folderPath: previous != null && previous.identityKey == identityKey
           ? previous.folderPath
           : '',
+      // 指纹：本次已知才更新，未知保留旧指纹（页面路径
+      // 拿不到指纹，不许把队列存的指纹冲掉）。
+      sizeBytes: sizeBytes > 0 ? sizeBytes : (previous?.sizeBytes ?? 0),
+      modifiedMs: modifiedMs > 0 ? modifiedMs : (previous?.modifiedMs ?? 0),
     );
     if (identityKey.isNotEmpty) _identityIndex![identityKey] = itemKey;
     while (_items!.length > maxEntries) {
-      final oldest = _items!.entries.reduce(
-        (a, b) => a.value.atMs <= b.value.atMs ? a : b,
-      );
-      _items!.remove(oldest.key);
-      if (oldest.value.identityKey.isNotEmpty) {
-        _identityIndex!.remove(oldest.value.identityKey);
+      // 安全阀淘汰（2026-12-04 修复批改口径，与四端同
+      // 修定版一致）：按档丢最旧——负记录（没刮到不是
+      // 成果、6 小时后本就会重试）→ 未归档正记录 →
+      // 已归档正记录。旧口径不分正负按时间一刀切，正
+      // 记录（刮削成果、含已归档的）会被新条目滚动挤
+      // 没、打开即当未刮重刮。
+      final victim = _oldestEntry();
+      if (victim == null) break;
+      _items!.remove(victim.key);
+      if (victim.value.identityKey.isNotEmpty) {
+        _identityIndex!.remove(victim.value.identityKey);
       }
     }
     await _persist();
+  }
+
+  /// 按淘汰档位找最旧一条：负记录 → 未归档正记录 →
+  /// 已归档正记录，档内取落盘时间最旧的。
+  MapEntry<String, PanScrapeCacheRecord>? _oldestEntry() {
+    for (var tier = 0; tier < 3; tier++) {
+      MapEntry<String, PanScrapeCacheRecord>? oldest;
+      for (final entry in _items!.entries) {
+        final record = entry.value;
+        final inTier = switch (tier) {
+          0 => record.isNegative,
+          1 => !record.isNegative && record.archivedCategory.isEmpty,
+          _ => !record.isNegative && record.archivedCategory.isNotEmpty,
+        };
+        if (!inTier) continue;
+        if (oldest == null || record.atMs <= oldest.value.atMs) {
+          oldest = entry;
+        }
+      }
+      if (oldest != null) return oldest;
+    }
+    return null;
   }
 
   @override
@@ -356,6 +466,9 @@ class PanScrapeMemoryCache implements PanScrapeCache {
   final _identityIndex = <String, String>{};
 
   @override
+  String? get loadError => null;
+
+  @override
   Future<Map<String, PanScrapeCacheRecord>> allRecords() async =>
       Map.unmodifiable(_items);
 
@@ -374,6 +487,8 @@ class PanScrapeMemoryCache implements PanScrapeCache {
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
+    int sizeBytes = 0,
+    int modifiedMs = 0,
   }) async {
     final previous = _items[itemKey];
     _items[itemKey] = PanScrapeCacheRecord(
@@ -392,6 +507,8 @@ class PanScrapeMemoryCache implements PanScrapeCache {
       folderPath: previous != null && previous.identityKey == identityKey
           ? previous.folderPath
           : '',
+      sizeBytes: sizeBytes > 0 ? sizeBytes : (previous?.sizeBytes ?? 0),
+      modifiedMs: modifiedMs > 0 ? modifiedMs : (previous?.modifiedMs ?? 0),
     );
     if (identityKey.isNotEmpty) _identityIndex[identityKey] = itemKey;
   }

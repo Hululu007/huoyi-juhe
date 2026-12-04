@@ -81,14 +81,20 @@ class PanScrapeSettings {
   /// 竖版海报优先（海报墙卡片 5:7，调查 §4.4）。
   final bool preferVerticalPoster;
 
-  /// 正缓存时长：刮成结果落库缓存、增量刮不重复（§4.6）。
+  /// 正缓存时长（存档兼容字段）：2026-12-04 修复批起
+  /// 正记录不再按龄过期——刮到过就认住、只认源文件指
+  /// 纹变才重刮；本字段保留原值供存档/测试口径，不再
+  /// 参与正记录判定。
   final Duration cacheTtl;
 
   /// 负缓存时长：刮不到的条目隔这段时间才重试（§4.6
   /// 「失败负缓存」；取 6 小时兼顾新片入库节奏）。
   final Duration negativeCacheTtl;
 
-  /// 缓存条数上限（超出按最旧淘汰）。
+  /// 缓存条数上限（安全阀：超出按负→未归档正→已归
+  /// 档正的顺序淘汰；2026-12-04 四端同修定版由 800
+  /// 提至 50000，旧值在大媒体库里数天就顶满、老成果
+  /// 被滚动挤掉当未刮）。
   final int maxCacheEntries;
 
   /// 后台刮削并发数。
@@ -449,7 +455,7 @@ abstract final class PanScrapeDefaults {
     preferVerticalPoster: true,
     cacheTtl: Duration(days: 30),
     negativeCacheTtl: Duration(hours: 6),
-    maxCacheEntries: 800,
+    maxCacheEntries: 50000,
     concurrency: 3,
     perPageCap: 60,
     tmdbLanguage: 'zh-CN',

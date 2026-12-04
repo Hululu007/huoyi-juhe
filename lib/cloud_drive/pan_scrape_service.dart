@@ -5,8 +5,13 @@
 /// - 单站限速：同站两次请求间隔不低于设置档（JavDB 2 秒
 ///   防封 IP）；失败重试有上限（适配器抛错才重试，查不到
 ///   不重试、不空打站点）；
-/// - 增量刮：正缓存 30 天内不重刮；负缓存 6 小时内不重
-///   试；手动重刮（force）绕过缓存；
+/// - 增量刮：正记录认住不按龄过期（2026-12-04 修复
+///   批：旧口径正缓存满 30 天整链重刮，用户报「过段时
+///   间又被重新刮」）——只认源文件指纹：调用方给出指
+///   纹（大小＋修改时间）且与记录所存指纹对不上，才
+///   判源文件已变、允许重刮；指纹未知（页面路径）一
+///   律认住。负缓存仍 6 小时内不重试；手动重刮
+///   （force）绕过缓存；
 /// - 刮成即停：合并结果封面＋标题齐（成功门槛）立刻停链，
 ///   不再打扰后面的站；
 /// - 成人链总开关关时，番号/无码/FC2/cid/国产型直接落
@@ -100,10 +105,15 @@ class PanScrapeService {
 
   /// 刮一个条目。[itemKey] 是网盘条目唯一键（providerId|
   /// 条目 id），缓存按它与识别钥匙双索引。
+  /// [fileSizeBytes]/[fileModifiedMs] 是源文件当前指纹
+  /// （0 = 调用方拿不到）：与正记录所存指纹都已知且对
+  /// 不上时，才判源文件本体已变、放行重刮。
   Future<PanScrapeOutcome> scrape(
     PanScrapeIdentity identity, {
     required String itemKey,
     bool force = false,
+    int fileSizeBytes = 0,
+    int fileModifiedMs = 0,
   }) async {
     // 成人链总开关：关了就不刮成人型（不发请求、不写负
     // 缓存——开关重开后应能立即刮）。
@@ -119,21 +129,45 @@ class PanScrapeService {
     }
 
     if (!force) {
-      final cached =
-          await cache.byItem(itemKey) ??
-          await cache.byIdentity(identity.stableKey);
-      if (cached != null) {
-        final age = _nowMs() - cached.atMs;
-        if (!cached.isNegative && age < settings.cacheTtl.inMilliseconds) {
+      // 已刮判定（2026-12-04 修复批）：正记录不再按龄过
+      // 期。按条目键命中的正记录先过指纹关——记录指纹
+      // 与当前文件指纹都已知且对不上，才是源文件本体
+      // 变了、放行重刮；其余（相同/任一未知）一律认
+      // 住。按识别钥匙命中的是同作品在别处的记录，指
+      // 纹是那个文件的、不拿来比本文件，正记录直接认。
+      // 负记录不是成果，仍按 6 小时时限重试。
+      final itemRecord = await cache.byItem(itemKey);
+      if (itemRecord != null && !itemRecord.isNegative) {
+        if (!_fingerprintDiffers(
+          itemRecord,
+          fileSizeBytes: fileSizeBytes,
+          fileModifiedMs: fileModifiedMs,
+        )) {
           return _outcome(
             identity,
-            cached.meta,
+            itemRecord.meta,
             fromCache: true,
             visited: const [],
           );
         }
-        if (cached.isNegative &&
-            age < settings.negativeCacheTtl.inMilliseconds) {
+        // 指纹实锤变了：不认旧记录，往下走真链重刮。
+      } else {
+        final identityRecord = itemRecord == null
+            ? await cache.byIdentity(identity.stableKey)
+            : null;
+        if (identityRecord != null && !identityRecord.isNegative) {
+          return _outcome(
+            identity,
+            identityRecord.meta,
+            fromCache: true,
+            visited: const [],
+          );
+        }
+        final negative = itemRecord ?? identityRecord;
+        if (negative != null &&
+            negative.isNegative &&
+            _nowMs() - negative.atMs <
+                settings.negativeCacheTtl.inMilliseconds) {
           return _outcome(identity, null, fromCache: true, visited: const []);
         }
       }
@@ -205,11 +239,14 @@ class PanScrapeService {
     }
 
     // 正负结果都带上原始文件名：海报墙点卡直达靠它种条目。
+    // 源文件指纹一并落账，下次判定认指纹不认时间。
     await cache.put(
       itemKey,
       identity.stableKey,
       merged,
       fileName: identity.rawName,
+      sizeBytes: fileSizeBytes,
+      modifiedMs: fileModifiedMs,
     );
     return _outcome(
       identity,
@@ -222,6 +259,21 @@ class PanScrapeService {
 
   bool _isComplete(PanScrapedMeta meta) =>
       settings.successNeedsCoverAndTitle ? meta.isComplete : !meta.isEmpty;
+
+  /// 记录指纹与当前文件指纹是否实锤对不上：两边都已知
+  /// （大小、修改时间均 > 0）且任一不同才算变了；任一
+  /// 未知都判「没证据变」——未知不误杀（页面路径拿不
+  /// 到指纹、老记录没存指纹，都走认住）。
+  bool _fingerprintDiffers(
+    PanScrapeCacheRecord record, {
+    required int fileSizeBytes,
+    required int fileModifiedMs,
+  }) {
+    if (record.sizeBytes <= 0 || record.modifiedMs <= 0) return false;
+    if (fileSizeBytes <= 0 || fileModifiedMs <= 0) return false;
+    return record.sizeBytes != fileSizeBytes ||
+        record.modifiedMs != fileModifiedMs;
+  }
 
   PanScrapeOutcome _outcome(
     PanScrapeIdentity identity,
