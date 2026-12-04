@@ -12,14 +12,55 @@ class AudioSkipPointsRows extends StatelessWidget {
   final AudioSkipPoints points;
   final ValueChanged<AudioSkipPoints> onChanged;
 
+  /// 宿主接管「点行选秒数」时传入：点行走这两个回调，组件不再自行
+  /// 弹选择面。在底部面板里用时必须传——面板内直接叠开第二层 sheet，
+  /// 第二层会被错位布局到屏幕外（选项落在屏幕底边之下、点不到），
+  /// 这正是「跳过片头片尾无法设置」的断点；面板的既有口径是先关面板、
+  /// 再用页面 context 开子面（语速 / 定时 / 音色三行都这样）。
+  final VoidCallback? onPickIntro;
+  final VoidCallback? onPickOutro;
+
   const AudioSkipPointsRows({
     super.key,
     required this.points,
     required this.onChanged,
+    this.onPickIntro,
+    this.onPickOutro,
   });
 
   /// 可选秒数档位。
   static const options = <int>[0, 10, 15, 20, 30];
+
+  /// 秒数选择面（全 App 一份实现）：在 [context] 上打开底部选择面，
+  /// 返回选中的秒数；取消返回 null。调用方负责保证 [context] 不在
+  /// 另一层底部 sheet 里（见 [onPickIntro] 的说明）。
+  static Future<int?> pickSeconds(
+    BuildContext context, {
+    required String title,
+    required int current,
+  }) {
+    return showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(title: Text(title)),
+            for (final value in options)
+              ListTile(
+                title: Text(value == 0 ? '关闭（不跳过）' : '$value 秒'),
+                trailing: value == current
+                    ? const Icon(LucideIcons.check, color: HomePalette.accent)
+                    : null,
+                onTap: () => Navigator.pop(context, value),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -34,8 +75,15 @@ class AudioSkipPointsRows extends StatelessWidget {
           icon: LucideIcons.skip_forward,
           title: '跳过片头',
           seconds: points.introSeconds,
+          subtitle: points.introSeconds == 0
+              ? '不跳过'
+              : '开章跳 ${points.introSeconds} 秒',
+          onTapRow: onPickIntro,
           onPicked: (value) => onChanged(
-            AudioSkipPoints(introSeconds: value, outroSeconds: points.outroSeconds),
+            AudioSkipPoints(
+              introSeconds: value,
+              outroSeconds: points.outroSeconds,
+            ),
           ),
         ),
         _row(
@@ -45,8 +93,15 @@ class AudioSkipPointsRows extends StatelessWidget {
           icon: LucideIcons.skip_back,
           title: '跳过片尾',
           seconds: points.outroSeconds,
+          subtitle: points.outroSeconds == 0
+              ? '不跳过'
+              : '剩 ${points.outroSeconds} 秒切下一章',
+          onTapRow: onPickOutro,
           onPicked: (value) => onChanged(
-            AudioSkipPoints(introSeconds: points.introSeconds, outroSeconds: value),
+            AudioSkipPoints(
+              introSeconds: points.introSeconds,
+              outroSeconds: value,
+            ),
           ),
         ),
       ],
@@ -60,6 +115,8 @@ class AudioSkipPointsRows extends StatelessWidget {
     required IconData icon,
     required String title,
     required int seconds,
+    required String subtitle,
+    required VoidCallback? onTapRow,
     required ValueChanged<int> onPicked,
   }) {
     return ListTile(
@@ -83,7 +140,7 @@ class AudioSkipPointsRows extends StatelessWidget {
         ),
       ),
       subtitle: Text(
-        seconds == 0 ? '不跳过' : '开章跳 $seconds 秒',
+        subtitle,
         style: TextStyle(fontSize: 12.5, color: palette.muted),
       ),
       trailing: Row(
@@ -97,7 +154,7 @@ class AudioSkipPointsRows extends StatelessWidget {
           Icon(LucideIcons.chevron_right, size: 14, color: palette.muted),
         ],
       ),
-      onTap: () => _pick(context, title, seconds, onPicked),
+      onTap: onTapRow ?? () => _pick(context, title, seconds, onPicked),
     );
   }
 
@@ -107,27 +164,7 @@ class AudioSkipPointsRows extends StatelessWidget {
     int current,
     ValueChanged<int> onPicked,
   ) async {
-    final picked = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(title: Text(title)),
-            for (final value in options)
-              ListTile(
-                title: Text(value == 0 ? '关闭（不跳过）' : '$value 秒'),
-                trailing: value == current
-                    ? const Icon(LucideIcons.check, color: HomePalette.accent)
-                    : null,
-                onTap: () => Navigator.pop(context, value),
-              ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
+    final picked = await pickSeconds(context, title: title, current: current);
     if (picked == null) return;
     onPicked(picked);
   }

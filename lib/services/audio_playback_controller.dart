@@ -126,6 +126,16 @@ class _AudioPlaybackController extends ChangeNotifier
   /// 片尾跳过的重入闸：一次播放只允许触发一次完成。
   bool _skipOutroFired = false;
 
+  /// 本章是否「从头起播」：没有续听位置、没有段落锚点、没有折算
+  /// 起点。片头跳过只对从头起播的章生效——续听位置是用户的真实
+  /// 进度，永远优先，落在片头区间内也不被跳点覆盖。
+  bool _chapterFromHead = false;
+
+  /// 本章片头跳点是否已兑现：开章即跳或时长晚到后补跳，只许一次。
+  /// 开章瞬间时长未知（播放器与源都没报）时跳点算不出，此前就此
+  /// 永久落空——设了也不跳；现在由时长事件补跳兑现。
+  bool _introSkipDone = false;
+
   /// 本章是否因为 NO_THIS_TONE 换过音色（决定错误文案是否带「已为你换用」）。
   bool _toneSwitchedForChapter = false;
   bool _inShelf = false;
@@ -149,9 +159,8 @@ class _AudioPlaybackController extends ChangeNotifier
       final cacheKey = '$nextId|$_toneId';
       if (_audioSourceCache.containsKey(cacheKey)) continue;
       unawaited(
-        _loadSourceWithRetry(
-          nextId,
-        ).catchError((Object _) => AudioSource(itemId: nextId, url: '')),
+        _loadSourceWithRetry(nextId)
+            .catchError((Object _) => AudioSource(itemId: nextId, url: '')),
       );
     }
   }
@@ -637,7 +646,8 @@ class _AudioPlaybackController extends ChangeNotifier
         savedTone = rawSavedTone.trim();
       }
       final initialTone = request.initialToneId?.trim();
-      final candidateTone = toneId ??
+      final candidateTone =
+          toneId ??
           (initialTone != null && initialTone.isNotEmpty
               ? initialTone
               : null) ??
@@ -727,9 +737,10 @@ class _AudioPlaybackController extends ChangeNotifier
       Duration? anchorPosition;
       if (paragraph != null && paragraph.ordinal >= 0) {
         try {
-          final track = await _loadTimePoints(itemId, source.toneId).timeout(
-            const Duration(seconds: 8),
-          );
+          final track = await _loadTimePoints(
+            itemId,
+            source.toneId,
+          ).timeout(const Duration(seconds: 8));
           if (!_current(generation)) return;
           _timeTrack = track;
           _timeTrackReady = true;
@@ -749,6 +760,12 @@ class _AudioPlaybackController extends ChangeNotifier
           _estimatedFromFraction(fraction, duration) ??
           introSeek ??
           _boundedPosition(resume, duration);
+      // 片头补跳记账：本章是否从头起播、跳点是否已在开章兑现。
+      // 时长未知让 introSeek 落空时先记未兑现，时长到达后由
+      // 位置/时长事件补跳（_maybeApplyIntroSkip）。
+      _chapterFromHead =
+          resume <= Duration.zero && anchorPosition == null && fraction == null;
+      _introSkipDone = introSeek != null && restoredPosition == introSeek;
       if (restoredPosition > Duration.zero) {
         await player.seek(restoredPosition);
         if (!_current(generation, player)) return;
@@ -1089,9 +1106,7 @@ class _AudioPlaybackController extends ChangeNotifier
   static Duration? _estimatedFromFraction(double? fraction, Duration duration) {
     if (fraction == null || !fraction.isFinite) return null;
     if (duration <= Duration.zero) return null;
-    final clamped = fraction <= 0
-        ? 0.0
-        : (fraction >= 1 ? 1.0 : fraction);
+    final clamped = fraction <= 0 ? 0.0 : (fraction >= 1 ? 1.0 : fraction);
     if (clamped <= 0) return null;
     return _boundedPosition(
       Duration(milliseconds: (duration.inMilliseconds * clamped).round()),
@@ -1107,13 +1122,17 @@ class _AudioPlaybackController extends ChangeNotifier
         _position.value = _boundedPosition(position, _duration);
         _publishReadAlong();
         // 片尾跳过：进入尾部区间就按「本章播完」处理，复用同一条完成路径，
-        // 用 _skipOutroFired 挡住重复触发。
+        // 用 _skipOutroFired 挡住重复触发。只在播放/缓冲态判（与鸿蒙线
+        // 同口径）：暂停时手动拖进片尾区不触发跳章，恢复播放后才判。
         if (!_completed &&
             !_skipOutroFired &&
+            (player.playing || player.buffering) &&
             _skipPoints.atOutro(_position.value, _duration)) {
           _skipOutroFired = true;
           _handleChapterCompleted(this, player, generation);
         }
+        // 片头补跳：开章时时长未知没跳成的，在这里随时长就位补上。
+        _maybeApplyIntroSkip(this, player);
         // Publish the REAL playing state: a paused seek also fires this
         // stream, and publishing playing=true would yank the reader back to
         // the narrated page while paused.
@@ -1128,6 +1147,8 @@ class _AudioPlaybackController extends ChangeNotifier
         _publishReadAlong();
         // 总时长是系统媒体卡片两侧时间的来源，一拿到就得同步一次。
         _syncForeground();
+        // 片头补跳：时长刚到、开章没跳成的在这里补上。
+        _maybeApplyIntroSkip(this, player);
       }),
       player.playingStream.listen((playing) {
         if (!_current(generation, player)) return;

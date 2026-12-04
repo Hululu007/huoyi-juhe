@@ -1,5 +1,6 @@
 import '../services/desktop_platform.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -56,6 +57,7 @@ import '../widgets/home/home_sheet.dart';
 import 'detail_page.dart';
 import 'reader_page.dart';
 import 'system_tts_settings_page.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 part 'audio_listening_layout.dart';
@@ -182,11 +184,15 @@ class AudioExtras {
 }
 
 typedef AudioExtrasLoader = Future<AudioExtras> Function(String bookId);
-typedef SubtitleLoader =
-    Future<SubtitleTrack> Function(String itemId, String toneId);
+typedef SubtitleLoader = Future<SubtitleTrack> Function(
+  String itemId,
+  String toneId,
+);
 
-typedef TimePointLoader =
-    Future<AudioTimeTrack> Function(String itemId, String toneId);
+typedef TimePointLoader = Future<AudioTimeTrack> Function(
+  String itemId,
+  String toneId,
+);
 
 /// 展开态正文加载器：`itemId` 是原著章节 id（时间点里的 `novel_item_id`）。
 typedef ChapterContentLoader = Future<ChapterContent> Function(String itemId);
@@ -1064,9 +1070,9 @@ class _AudioPageState extends State<AudioPage> {
             // 请求，也保证两处看到的正文一致。
             chapterLoader: widget.contentLoader == null
                 ? null
-                : (chapter) async => (await widget.contentLoader!(
-                    chapter.itemId,
-                  )).toCacheText(),
+                : (chapter) async =>
+                      (await widget.contentLoader!(chapter.itemId))
+                          .toCacheText(),
           ),
         ),
       );
@@ -1078,9 +1084,8 @@ class _AudioPageState extends State<AudioPage> {
   }
 
   void _showReadAlongUnavailable(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// 当前主播的上游标签（形如 `主播：老恒`），供真人讲书页头那一行使用。
@@ -1330,6 +1335,27 @@ class _AudioPageState extends State<AudioPage> {
   }
 
   /// 睡眠定时：三档（关闭 / 听完本章 / N 分钟后），官方 `cip`「听完本章」。
+  /// 跳过片头/片尾的秒数选择：从「播放设置」面板点行时，面板已先
+  /// 关闭，这里用页面 context 开选择面（理由见面板里的注释），
+  /// 选完直接写回控制器（按书持久化）。
+  Future<void> _pickSkipSeconds({required bool intro}) async {
+    final current = intro
+        ? c.skipPoints.introSeconds
+        : c.skipPoints.outroSeconds;
+    final picked = await AudioSkipPointsRows.pickSeconds(
+      context,
+      title: intro ? '跳过片头' : '跳过片尾',
+      current: current,
+    );
+    if (picked == null || !mounted) return;
+    await c.setSkipPoints(
+      AudioSkipPoints(
+        introSeconds: intro ? picked : c.skipPoints.introSeconds,
+        outroSeconds: intro ? c.skipPoints.outroSeconds : picked,
+      ),
+    );
+  }
+
   Future<void> _showSleepTimer() async {
     // 当前档位：听完本章优先，其次按剩余分钟落到最接近的档，否则关闭。
     final SleepTimerChoice current;
@@ -1456,6 +1482,17 @@ class _AudioPageState extends State<AudioPage> {
                         points: c.skipPoints,
                         onChanged: (points) =>
                             unawaited(c.setSkipPoints(points)),
+                        // 与语速/定时/音色同一口径：先关面板再开选择面——
+                        // 在面板里叠开第二层 sheet 会被错位布局到屏幕外，
+                        // 选项点不到（「无法设置」的断点）。
+                        onPickIntro: () {
+                          Navigator.pop(context);
+                          unawaited(_pickSkipSeconds(intro: true));
+                        },
+                        onPickOutro: () {
+                          Navigator.pop(context);
+                          unawaited(_pickSkipSeconds(intro: false));
+                        },
                       ),
                       Divider(
                         height: 1,
@@ -1471,9 +1508,8 @@ class _AudioPageState extends State<AudioPage> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: const Color(
-                              0xFF10B981,
-                            ).withValues(alpha: 0.12),
+                            color: const Color(0xFF10B981)
+                                .withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: const Icon(
@@ -1521,9 +1557,8 @@ class _AudioPageState extends State<AudioPage> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: const Color(
-                              0xFFF59E0B,
-                            ).withValues(alpha: 0.12),
+                            color: const Color(0xFFF59E0B)
+                                .withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: const Icon(
@@ -1587,9 +1622,8 @@ class _AudioPageState extends State<AudioPage> {
                             width: 38,
                             height: 38,
                             decoration: BoxDecoration(
-                              color: const Color(
-                                0xFF8B5CF6,
-                              ).withValues(alpha: 0.12),
+                              color: const Color(0xFF8B5CF6)
+                                  .withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: const Icon(
@@ -1679,9 +1713,8 @@ class _AudioPageState extends State<AudioPage> {
       );
     } catch (_) {
       if (!mounted || c._closed) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('暂时无法切换声音，请稍后重试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('暂时无法切换声音，请稍后重试')));
     }
   }
 
@@ -1722,9 +1755,8 @@ class _AudioPageState extends State<AudioPage> {
       );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('暂时无法打开作品，请稍后重试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('暂时无法打开作品，请稍后重试')));
     } finally {
       await c._restoreAfterRoute(suspended);
       c._update(() => c._switchingVersion = false);

@@ -2,6 +2,7 @@ import '../services/desktop_platform.dart';
 import '../services/hongguo_fallback.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -78,6 +79,7 @@ import '../widgets/player/player_feedback.dart';
 import '../widgets/player/player_split_panel.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/video_player_chrome.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 part 'player_page_preload.dart';
@@ -435,9 +437,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 播放页不主动调账号服务 `init()`——它在测试区打不开加密箱
     // 会挂起（留一个 pending Timer，测完报「Timer 还在跑」），
     // 生产上初始化由登录页负责；没初始化时缓存就是空的，本机点兜底。
-    unawaited(DecoderLessonStore.load().then((lessons) {
-      _decoderLessons = lessons;
-    }));
+    unawaited(
+      DecoderLessonStore.load().then((lessons) {
+        _decoderLessons = lessons;
+      }),
+    );
     // 已看集来自持久化记录，**不**从续播下标推断（F07 的核心修正）。
     unawaited(_loadWatched());
     // 「左右滑动可调整进度」每台设备一次（`of3/a`）。只在 store 已初始化时
@@ -462,18 +466,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       loader: (episode) async {
         // 这部剧先前已经证明番茄取不到、靠红果兜上的，就别再空等番茄那条：
         // 直接先问红果，红果也给不出才回番茄主线重试一遍。
-        if (widget.contentLoader == null && hongguoProvenFor(_fallbackTitle())) {
+        if (widget.contentLoader == null &&
+            hongguoProvenFor(_fallbackTitle())) {
           final early = await _resolveHongguoFallback(episode);
           if (early != null) return early;
         }
         try {
-          final payload = await (widget.contentLoader?.call(episode) ??
-              ApiClient.instance.content(
-                episode.itemId,
-                tab: '短剧',
-                mode: 'stream',
-                timeout: ApiClient.dramaPlayTimeout,
-              ));
+          final payload =
+              await (widget.contentLoader?.call(episode) ??
+                  ApiClient.instance.content(
+                    episode.itemId,
+                    tab: '短剧',
+                    mode: 'stream',
+                    timeout: ApiClient.dramaPlayTimeout,
+                  ));
           // 站源给的若不是视频（小说正文 / 漫画图集 / 听书音频），别交给
           // 视频内核（fromResponse 只认 http/https，会直接抛「获取播放
           // 地址失败」）。这里就地改道到对应页面，播放页自己退出。
@@ -611,7 +617,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
     }
   }
-
 
   /// 热评（官方 `SeriesHotCommentView`）：与评论计数同源，来自
   /// `comment/list` 的 `comment_source=4/count=20` 那次请求，
@@ -1145,7 +1150,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(SeasonAutoplayPreference.save(enabled));
   }
 
-
   /// 定时停止到期（分钟档）：暂停当前播放并落一次进度。5 秒进度
   /// 心跳里调用，到期即停，不等下一集；用户手动点播放可恢复，
   /// 计时器本身已经清掉，不会再拦。
@@ -1323,9 +1327,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           controller: controller,
           autofocus: true,
           keyboardType: TextInputType.url,
-          decoration: const InputDecoration(
-            hintText: 'https://…（B 站格式弹幕 XML）',
-          ),
+          decoration: const InputDecoration(hintText: 'https://…（B 站格式弹幕 XML）'),
         ),
         actions: [
           TextButton(
@@ -1351,13 +1353,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         PlayerToast.show(context, '弹幕加载失败：服务器返回 ${response.statusCode}');
         return;
       }
-      final count = _mergeExternalDanmaku(
-        parseDanmakuXml(response.body),
-      );
-      PlayerToast.show(
-        context,
-        count > 0 ? '已加载 $count 条弹幕' : '这个地址里没有可用的弹幕',
-      );
+      final count = _mergeExternalDanmaku(parseDanmakuXml(response.body));
+      PlayerToast.show(context, count > 0 ? '已加载 $count 条弹幕' : '这个地址里没有可用的弹幕');
     } catch (_) {
       if (mounted) PlayerToast.show(context, '弹幕加载失败：地址打不开');
     }
@@ -1376,10 +1373,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final text = await file.readAsString();
       if (!mounted) return;
       final count = _mergeExternalDanmaku(parseDanmakuXml(text));
-      PlayerToast.show(
-        context,
-        count > 0 ? '已加载 $count 条弹幕' : '这个文件里没有可用的弹幕',
-      );
+      PlayerToast.show(context, count > 0 ? '已加载 $count 条弹幕' : '这个文件里没有可用的弹幕');
     } catch (_) {
       if (mounted) PlayerToast.show(context, '弹幕加载失败：文件读不出来');
     }
@@ -1908,10 +1902,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }();
     // Every new session waits for all previously detached players, even if a
     // later request supersedes the request which initiated their teardown.
-    _releases = Future.wait([
-      _releases,
-      release,
-    ]).then<void>((_) {}).catchError((Object _) {});
+    _releases = Future.wait([_releases, release])
+        .then<void>((_) {})
+        .catchError((Object _) {});
     return _releases;
   }
 
@@ -2014,8 +2007,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           PlaybackFallbackStep.refreshSource,
           if (source.variants.any((v) => v.url != source.url))
             PlaybackFallbackStep.switchVariant,
-          if (DecoderPreferenceCache.current !=
-              VideoDecoderPreference.software)
+          if (DecoderPreferenceCache.current != VideoDecoderPreference.software)
             PlaybackFallbackStep.decoderSoft,
         ],
       );
@@ -2539,9 +2531,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
         unawaited(_persistProgress());
         // 修为记账（2026-12-01 恢复）：看完一集即入账。
-        unawaited(
-          CultivationService.instance.addDramaEpisodeCompleted(),
-        );
+        unawaited(CultivationService.instance.addDramaEpisodeCompleted());
         // 定时停止（集数档/分钟档到期）：本集播完即停，不再自动进下一集。
         // 放在 `_paging` 分支之前：切集手势拖住时也不能把到期的定时带过去。
         if (_sleepTimer.episodeEnded()) {
@@ -2835,17 +2825,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               // 先插本地时间轴：服务端回包要等下次取数，用户自己这条
               // 立刻就能在画面上看到（id 是本地临时 id，服务端回包
               // 带真实 id 时可能短暂重一条，下次取数去重后消失）。
-              _danmaku.load(
-                [
-                  PlayletComment(
-                    id: 'local-${DateTime.now().millisecondsSinceEpoch}',
-                    text: text,
-                    offsetMs: offsetMs,
-                    userName: '我',
-                  ),
-                ],
-                focusMs: offsetMs,
-              );
+              _danmaku.load([
+                PlayletComment(
+                  id: 'local-${DateTime.now().millisecondsSinceEpoch}',
+                  text: text,
+                  offsetMs: offsetMs,
+                  userName: '我',
+                ),
+              ], focusMs: offsetMs);
               Navigator.maybePop(context);
               PlayerToast.show(context, '弹幕已发送');
             },
@@ -2939,7 +2926,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       onOpenDownload: widget.shortSeries && widget.eps.isNotEmpty
           ? () => unawaited(_openDownloadSheet())
           : null,
-      onOpenQuality: _currentSource != null && _currentSource!.variants.length > 1
+      onOpenQuality:
+          _currentSource != null && _currentSource!.variants.length > 1
           ? () => unawaited(_openQualityPickerFromMenu())
           : null,
       onLoadDanmakuUrl: () => unawaited(_loadExternalDanmakuFromUrl()),
@@ -3198,7 +3186,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 于是这条兜底从来没被执行过——番茄取流一空就只剩「取流失败」。
   /// 兜不到返回 null，由原错误继续往上抛。
   /// 兜底匹配用的剧名：详情加载到就用详情标题，否则退当前页标题。
-  String _fallbackTitle() => _seriesTitle.isNotEmpty ? _seriesTitle : widget.title;
+  String _fallbackTitle() =>
+      _seriesTitle.isNotEmpty ? _seriesTitle : widget.title;
 
   /// 登记一次非视频改道：一帧后推对应页面（本帧里还在建播放器）。
   void _scheduleNonVideoRoute(PlayUrlKind kind, Chapter episode) {
@@ -3218,9 +3207,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final data = payload['data'] is Map
         ? Map<String, dynamic>.from(payload['data'] as Map)
         : payload;
-    final raw = (data['video_url'] ?? data['main_url'] ?? '')
-        .toString()
-        .trim();
+    final raw = (data['video_url'] ?? data['main_url'] ?? '').toString().trim();
     return raw.isEmpty ? null : raw;
   }
 
@@ -3295,6 +3282,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 initialIndex: start,
                 resolveSource: (chapter) async =>
                     EpisodeSource(await resolveUrl(chapter)),
+                // 跳过片头/片尾按作品账：与视频页同一作品身份
+                // （新底侧多出的听视频音频分支宿主，同账对齐）。
+                skipBookId: widget.bookId,
               ),
             ),
           ),
@@ -3363,6 +3353,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           episodes: widget.eps,
           initialIndex: _index,
           resolveSource: _resolveSource,
+          // 跳过片头/片尾按作品账：与视频页同一作品身份。
+          skipBookId: widget.bookId,
         ),
       ),
     );
@@ -3449,18 +3441,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 valueListenable: PlayerMenuPreferences.progressMode,
                 builder: (context, progressMode, _) =>
                     ValueListenableBuilder<bool>(
-                  valueListenable: _chromeSeekBarVisible,
-                  builder: (context, seekBarVisible, _) =>
-                      PlayerPersistentProgress(
-                    player: _player,
-                    duration: _duration,
-                    visible: switch (progressMode) {
-                      PersistentProgressMode.always => true,
-                      PersistentProgressMode.auto => !seekBarVisible,
-                      PersistentProgressMode.never => false,
-                    },
-                  ),
-                ),
+                      valueListenable: _chromeSeekBarVisible,
+                      builder: (context, seekBarVisible, _) =>
+                          PlayerPersistentProgress(
+                            player: _player,
+                            duration: _duration,
+                            visible: switch (progressMode) {
+                              PersistentProgressMode.always => true,
+                              PersistentProgressMode.auto => !seekBarVisible,
+                              PersistentProgressMode.never => false,
+                            },
+                          ),
+                    ),
               ),
             ),
           ),

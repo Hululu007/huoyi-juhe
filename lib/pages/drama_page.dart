@@ -1,5 +1,6 @@
 import '../widgets/video_player_chrome.dart';
 import '../services/desktop_platform.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -59,6 +60,7 @@ import 'kernel_player_page.dart';
 import 'search_page.dart';
 import 'series_detail_page.dart';
 import 'series_pager_physics.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// One entry of the 短剧 tab's channel strip.
@@ -349,8 +351,7 @@ class DramaPage extends ConsumerStatefulWidget {
 
   /// 推荐 feed 混入取数加载器（测试缝）。缺省走 [fetchAdultMix]
   /// （随机活站验活重挑）；测试传假条目，断言混入卡内联起播不断言真站。
-  final Future<List<AdultMixEntry>> Function({required int xp})?
-  adultMixLoader;
+  final Future<List<AdultMixEntry>> Function({required int xp})? adultMixLoader;
 
   /// 底部避让间距（主界面悬浮液态玻璃底栏），null 时按 context 动态计算。
   final double? bottomInset;
@@ -949,12 +950,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_adultMixLoaded && !force) return;
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
-    final entries = await (widget.adultMixLoader?.call(
-          xp: CultivationService.instance.snapshot.totalXp,
-        ) ??
-        fetchAdultMix(
-          xp: CultivationService.instance.snapshot.totalXp,
-        ));
+    final entries =
+        await (widget.adultMixLoader?.call(
+              xp: CultivationService.instance.snapshot.totalXp,
+            ) ??
+            fetchAdultMix(xp: CultivationService.instance.snapshot.totalXp));
     if (!mounted || generation != _adultMixGeneration) return;
     setState(() {
       _adultMixLoading = false;
@@ -1423,6 +1423,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
             episodes: episodes,
             initialIndex: index,
             resolveSource: _inline.resolveListenSource,
+            // 跳过片头/片尾按作品账：与信息流同一作品身份。
+            skipBookId: series.id,
           ),
         ),
       );
@@ -1508,9 +1510,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   /// 正在播就顶住屏幕，暂停/停下就放开（系统自动锁屏照常生效）。
   void _syncScreenAwake() {
-    unawaited(
-      ScreenAwake.set(_screenAwakeOwner, _inline.playing.value),
-    );
+    unawaited(ScreenAwake.set(_screenAwakeOwner, _inline.playing.value));
   }
 
   void _onFeedVidChanged() {
@@ -2123,7 +2123,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
             onHotCommentTap: (comment) =>
                 unawaited(_openFeedComments(item, comment)),
             hotCommentActive:
-                onScreen && !isMix && !_modalOpen && !_feedPanelOpen && !_paging,
+                onScreen &&
+                !isMix &&
+                !_modalOpen &&
+                !_feedPanelOpen &&
+                !_paging,
           );
         },
       ),
@@ -5156,9 +5160,8 @@ class _LocalListState extends State<_LocalList> {
           item,
     ];
     if (targets.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('视频已加入追剧')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('视频已加入追剧')));
       return;
     }
     for (final item in targets) {
@@ -5233,9 +5236,8 @@ class _LocalListState extends State<_LocalList> {
       );
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(removed > 0 ? '删除成功' : '删除失败')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(removed > 0 ? '删除成功' : '删除失败')));
     // 官方删除两条路径都在 500ms 后退编辑（`ThreadUtils.postInForeground(500)`）。
     Timer(const Duration(milliseconds: 500), () {
       if (mounted) _setEditing(false);
