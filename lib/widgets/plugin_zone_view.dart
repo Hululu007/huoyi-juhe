@@ -1065,17 +1065,48 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     return null;
   }
 
-  /// 数据库条目点装：不走向导——发起后台下载导入任务（已
-  /// 在跑时不重复发起）并打开进度窗；窗可最小化、任务与窗
-  /// 解耦，导完卡面经任务状态订阅自动刷新成「已导入」。
+  /// 数据库条目点装：不走向导、不落通用安装路——直接调
+  /// 起同一台后台导入引擎（与演员库数据库管理页共用
+  /// [ImportJobService]：下载→验包→抽库→统一导入分发→
+  /// 回读验收）。点完只报「已转后台导入」，进度在数据库
+  /// 管理页实时可见（进度窗经提示条的「看进度」打开），
+  /// 导完演员库直接用新库、免重启免再点。已有导入在跑时
+  /// 不重复发起，给中文互斥提示。
   Future<void> _installDbEntry(ApkRepoEntry entry) async {
-    if (!ImportJobService.instance.isRunning) {
-      unawaited(ActressDbMarketImport.start(entry: entry));
+    if (ImportJobService.instance.isRunning) {
+      _showDbImportSnack('数据库正在导入中，等它导完再装（进度在演员库「数据库管理」页看）');
+      return;
     }
+    unawaited(ActressDbMarketImport.start(entry: entry));
     if (!mounted) return;
-    await showDbMarketImportWindow(context);
-    if (!mounted) return;
+    // 任务机的互斥判定是同步前缀：发起调用返回时状态已
+    // 落位，接没接直接看状态，不等任务终局。
+    if (ImportJobService.instance.isRunning) {
+      _showDbImportSnack(
+        '已转后台导入：在演员库「数据库管理」页能看实时进度，导完直接能用，不用重启',
+      );
+    } else {
+      _showDbImportSnack('数据库正在导入中，等它导完再装（进度在演员库「数据库管理」页看）');
+    }
     await _load();
+  }
+
+  /// 数据库导入提示条：带「看进度」动作打开导入进度窗
+  /// （窗与任务解耦，关窗导入照跑）。
+  void _showDbImportSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 5),
+        action: SnackBarAction(
+          label: '看进度',
+          onPressed: () {
+            if (mounted) unawaited(showDbMarketImportWindow(context));
+          },
+        ),
+      ),
+    );
   }
 
   /// 统一条目点装（2026-12-04 市场按鸿蒙番茄原装写法重写）：

@@ -368,7 +368,7 @@ class PluginMarketStore {
           await starter(entry.repoEntry!);
           return const MarketInstallOutcome(
             ok: true,
-            message: '数据库开始下载导入，进度在导入窗里看',
+            message: '已转后台导入：进度在演员库「数据库管理」页实时可见，导完直接能用',
             routedToDbJob: true,
           );
         case MarketEntryRoute.stationPackage:

@@ -117,6 +117,17 @@ class ActressDbMarketImport {
     );
   }
 
+  /// 在线导入的条目装载（2026-12-04 数据库管理页「在线导
+  /// 入」用）：拉仓库索引、按包 id 找数据库包条目，回它
+  /// 的版本/大小/下载地址/登记哈希；仓库里没这一条回
+  /// null（页面给中文提示）。网络失败抛给调用方接住给提
+  /// 示，本地导入不受影响。与市场点装共用同一索引、同一
+  /// 条目，不另拉一份。
+  static Future<ApkRepoEntry?> loadOnlineEntry({ApkPluginRepo? repo}) async {
+    final index = await (repo ?? ApkPluginRepo()).fetchIndex();
+    return index.byPluginId(ActressDbPackage.packageId);
+  }
+
   /// 本地文件变体（2026-12-04 市场统一重写）：投放夹/本地选
   /// 文件/文件关联三路拿到数据库包文件时，不再走站点包装载器
   /// （那条路只落盘不导入、装完假活），改汇到与市场一键路同
