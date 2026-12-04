@@ -10,7 +10,6 @@ import '../services/drama_sites.dart';
 import '../services/drama_site_content.dart';
 import '../services/local_file_import.dart';
 import '../services/site_thumb_cache.dart';
-import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/video_zone_display_names.dart';
 import '../services/zone_source_gate.dart';
@@ -529,20 +528,18 @@ class _VideoPageState extends State<VideoPage> {
   }) async {
     // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
     // 那程没装上时在这里补装，不再整场全 0。
-    await SiteLibraryService.instance.ensureLoadedForRead();
-    await SourceRegistry.instance.syncSqlSites();
     if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
     // 同影视弹窗：站点库行缺席时包内资产直读兜底组表，装载
     // 失败原因上弹窗空态（2026-11-29 考古定案三修法）。
     final entries = videoZoneSiteEntries(
       withCloudDriveSites(
-        await SourceRegistry.instance.customWithBundledRosterFallback(),
+        SourceRegistry.instance.custom,
       ),
       xp,
     );
     final loadFailureHint =
-        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+        null;
     if (!mounted) return;
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
     // 在用这一个时不弹列表——只做一次当前站回落校正就返回。

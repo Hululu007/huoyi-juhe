@@ -6,11 +6,11 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/services/import_debug_log.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/shelf_store.dart';
-import 'package:fqapp/services/site_library.dart';
+// R15/R16 收口（2026-12-04）：原「打包站点库首启装载失败」用例依赖
+// 已删的 SiteLibraryService，整例删除；LibraryStore/ShelfStore 两路保留。
 
 /// 20261129 启动门加固回归：复现真机事故链——安全存储里的
 /// Hive 加密密钥一时读不到（平台通道抛错）时，EncryptedHive
@@ -156,37 +156,6 @@ void main() {
     expect(store.contains('book', 'session-only'), isFalse);
   });
 
-  test('打包站点库首启装载失败不抛、且失败原因写进定点日志', () async {
-    final logDir = await Directory.systemTemp.createTemp('fqapp-importlog-');
-    addTearDown(() async {
-      ImportDebugLog.directoryResolver = null;
-      try {
-        await logDir.delete(recursive: true);
-      } catch (_) {}
-    });
-    ImportDebugLog.directoryResolver = () async => logDir;
-    final service = SiteLibraryService(
-      supportDirectoryProvider: () async => logDir,
-      assetBytesLoader: (path) async =>
-          throw StateError('simulated asset read failure'),
-    );
-
-    // fail-soft：装载失败不许冒泡（旧实现已不抛，但全程无声；
-    // 新实现必须在 MYTV/db/import_debug.log 留下定点记录）。
-    await service.ensureBundledSiteLibraryLoaded();
-
-    final logFile = File('${logDir.path}/${ImportDebugLog.fileName}');
-    var logged = false;
-    for (var i = 0; i < 40 && !logged; i++) {
-      if (await logFile.exists() &&
-          (await logFile.readAsString()).contains('打包站点库首启装载')) {
-        logged = true;
-      } else {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-    expect(logged, isTrue, reason: '装载失败应在定点日志里留痕');
-  });
 }
 
 MediaItem _item(String id, {String? title, String kind = 'book'}) => MediaItem(

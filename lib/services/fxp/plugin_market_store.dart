@@ -1,13 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../actress/actress_db_market.dart';
+import '../../actress/actress_db_package.dart';
+import '../../actress/index_data_store.dart';
+import '../../actress/jav_code_meta.dart';
+import '../../actress/whos_json_index.dart';
+import '../ds_app_installer.dart';
+import '../ds_market.dart';
+import '../ds_resource_packs.dart';
 import '../idj_plugin_store.dart';
+import '../live_subscriptions.dart';
 import '../source_registry.dart';
 import 'fxp_package.dart';
+import 'module_install.dart';
 
 /// 插件市场（鸿蒙口径的市场界面 + 凡人自己的落地方式）。
 ///
@@ -47,6 +58,10 @@ class MarketPluginEntry {
     required this.stations,
     required this.category,
     required this.updatedAt,
+    this.dsType = '',
+    this.md5 = '',
+    this.pkg,
+    this.delisted = false,
   });
 
   final String pluginId;
@@ -62,31 +77,91 @@ class MarketPluginEntry {
   final String category;
   final String updatedAt;
 
+  /// DS 形态条目的原始 type（apk/import/server/source/live）；
+  /// fxp1 条目为空。兼容判定见 [dsCompatFor]。
+  final String dsType;
+
+  /// DS 形态条目的登记 md5（fxp1 条目走 [sha256]，此项为空）。
+  final String md5;
+
+  /// DS apk 条目声明的安卓包名（只登记，不感知已装状态）。
+  final String? pkg;
+
+  /// 下架标记：解析保留、列表不摆（与兼容红绿点是两回事）。
+  final bool delisted;
+
   /// FXPK 二进制包（市场里的 `.exe` 分发名）。
   bool get isFxp => format == 'fxp1' || url.endsWith('.exe');
 
+  /// DS 形态条目（DS 市场登记格式：id + md5 + type，与 fxp1
+  /// 两套格式混排在同一索引里，见 ds_market.dart）。
+  bool get isDs => !isFxp && dsType.isNotEmpty || !isFxp && md5.isNotEmpty;
+
   /// 文本插件包（`.idjplugin`）。
-  bool get isIdj => !isFxp;
+  bool get isIdj => !isFxp && !isDs;
 
-  /// 本树能不能真的用上：只有 py 站点包与 idj 文本包有消费端。
-  bool get installable => isIdj || category == '影视' || category == '听书' ||
-      category == '短剧' || category == '小说' || category == '漫画';
+  /// data 标准件（女优库数据库/索引数据包）：只走专用路。
+  bool get isDataPackage =>
+      pluginId == ActressDbPackage.packageId ||
+      pluginId == ActressIndexDataStore.packageId;
 
-  /// 给人看的不支持原因（可装的条目返回空串）。
+  /// 本树能不能真的用上（统一市场规格：全列 + 红绿点，红点
+  /// 逐条带中文原因，见 [unsupportedReason]）。
+  bool get installable => unsupportedReason.isEmpty;
+
+  /// 给人看的不支持原因（可装的条目返回空串）。这是全市场
+  /// 唯一的兼容把关口：解析层一律收条目（不静默丢），能不能
+  /// 装只在这里判，判红必给中文原因。
   String get unsupportedReason {
-    if (installable) return '';
+    if (isDs) {
+      if (category == 'env') {
+        return '运行时组件，靠 DS 的服务宿主运行，凡人暂不支持';
+      }
+      return dsCompatFor(id: pluginId, type: dsType).reason;
+    }
+    if (isIdj) return '';
+    if (isDataPackage) return '';
     return switch (category) {
-      '直播' => '直播包需要在「直播源管理」里导入 m3u，市场这里不代装',
-      '模块' => '这是模块包（演员库/海阔），本版没有对应页面',
-      'app' || 'env' => '这是运行时组件包，不是站点插件',
+      '影视' || '听书' || '短剧' || '小说' || '漫画' => '',
+      // 直播包：包内 m3u 行走直播订阅落盘（见 _installFxpPackage）。
+      '直播' => '',
+      // 模块包（演员库/海阔）：module 载荷走模块消费链
+      // （module_install.dart），白名单在格式层已核。
+      'app' || '模块' => '',
+      '数据' || '数据库' =>
+        '这个数据包本机没有对应的读取端，装上也用不了',
+      'env' => '这是运行时组件包，不是站点插件',
       _ => '这类插件本版没有对应的运行入口',
     };
   }
 
+  /// 转 DS 点装通道的条目形态（isDs 且绿点时用）。
+  DsMarketEntry toDsEntry(Uri base) {
+    final verdict = dsCompatFor(id: pluginId, type: dsType);
+    return DsMarketEntry(
+      id: pluginId,
+      name: name,
+      version: version,
+      url: base.resolve(url),
+      md5: md5,
+      type: dsType,
+      size: size,
+      pkg: pkg,
+      delisted: delisted,
+      compat: verdict.compat,
+      blockReason: verdict.reason,
+    );
+  }
+
+  /// 解析一条索引行（统一市场规格：一律收，不静默丢）：fxp1
+  /// 形态（pluginId）与 DS 形态（id + type + md5）都收；只有
+  /// 连 id 与下载地址都缺的行才回 null（无从列起）。能不能
+  /// 装由 [unsupportedReason] 一处把关，不在解析层藏条目。
   static MarketPluginEntry? fromJson(Map<String, dynamic> raw) {
     final id = '${raw['pluginId'] ?? raw['id'] ?? ''}'.trim();
     final url = '${raw['url'] ?? ''}'.trim();
-    if (id.isEmpty || url.isEmpty) return null;
+    if (id.isEmpty && url.isEmpty) return null;
+    final pkg = '${raw['pkg'] ?? ''}'.trim();
     return MarketPluginEntry(
       pluginId: id,
       name: '${raw['name'] ?? id}'.trim(),
@@ -98,6 +173,10 @@ class MarketPluginEntry {
       stations: raw['stations'] is num ? (raw['stations'] as num).toInt() : 0,
       category: '${raw['category'] ?? ''}'.trim(),
       updatedAt: '${raw['updatedAt'] ?? ''}'.trim(),
+      dsType: '${raw['type'] ?? ''}'.trim(),
+      md5: '${raw['md5'] ?? ''}'.trim().toLowerCase(),
+      pkg: pkg.isEmpty ? null : pkg,
+      delisted: raw['delisted'] == true,
     );
   }
 }
@@ -247,6 +326,24 @@ class PluginMarketStore {
     if (reason.isNotEmpty) {
       return MarketInstallOutcome(ok: false, message: reason);
     }
+    // 数据库包走专用导入路（流式下载 + 后台导入任务，不经本
+    // 方法的整包内存下载）：点装即转后台，进度去导入任务看。
+    if (entry.pluginId == ActressDbPackage.packageId) {
+      onProgress?.call(0.05, '正在转后台导入…');
+      final started = await ActressDbMarketImport.start(entry: entry);
+      return MarketInstallOutcome(
+        ok: true,
+        message: started
+            ? '数据库已转后台导入，去「数据库管理」看导入进度'
+            : '已有导入任务在跑，去「数据库管理」看导入进度',
+      );
+    }
+    // DS 绿点条目：apk 走系统安装器、游戏资源包走解压落盘，
+    // 两条通道都自带下载与 md5 校验，不经下面的整包下载。
+    if (entry.isDs) {
+      onProgress?.call(0.05, '正在准备…');
+      return _installDsEntry(entry, onProgress: onProgress);
+    }
     onProgress?.call(0.02, '正在连接插件源…');
     final bytes = await _download(entry, onProgress: onProgress);
     if (bytes == null) {
@@ -259,6 +356,14 @@ class PluginMarketStore {
       onProgress?.call(0.55, '正在校验文件…');
       final digest = sha256.convert(bytes).toString();
       if (digest != entry.sha256) {
+        return const MarketInstallOutcome(
+          ok: false,
+          message: '文件校验没通过，已放弃安装',
+        );
+      }
+    } else if (entry.md5.isNotEmpty) {
+      onProgress?.call(0.55, '正在校验文件…');
+      if (md5.convert(bytes).toString() != entry.md5) {
         return const MarketInstallOutcome(
           ok: false,
           message: '文件校验没通过，已放弃安装',
@@ -316,6 +421,46 @@ class PluginMarketStore {
     return null;
   }
 
+  /// DS 绿点条目的点装分流：游戏资源包解压落盘（自带账），
+  /// apk 交系统安装器（不建账、不冒充已装——装没装由系统
+  /// 安装器与用户定）。安装器自带下载与 md5 校验。
+  Future<MarketInstallOutcome> _installDsEntry(
+    MarketPluginEntry entry, {
+    MarketProgress? onProgress,
+  }) async {
+    final dsEntry = entry.toDsEntry(Uri.parse(kPluginMarketIndexUrl));
+    try {
+      if (dsEntry.isGamePack) {
+        onProgress?.call(0.4, '正在下载并解压资源包…');
+        final record = await DsResourcePackStore.instance.install(dsEntry);
+        final installed = await installedVersions();
+        installed[entry.pluginId] = entry.version;
+        await _writeInstalled(installed);
+        return MarketInstallOutcome(
+          ok: true,
+          message: '资源包「${record.name}」已装好（${record.fileCount} 个文件）',
+        );
+      }
+      onProgress?.call(0.4, '正在下载应用…');
+      final failure = await DsAppInstaller.instance
+          .downloadAndLaunchInstall(dsEntry);
+      if (failure == null) {
+        return const MarketInstallOutcome(
+          ok: true,
+          message: '已打开系统安装器，装不装在系统界面里定',
+        );
+      }
+      return MarketInstallOutcome(ok: false, message: failure.message);
+    } on FormatException catch (e) {
+      return MarketInstallOutcome(ok: false, message: e.message);
+    } catch (_) {
+      return const MarketInstallOutcome(
+        ok: false,
+        message: '安装失败，检查网络后重试',
+      );
+    }
+  }
+
   /// 文本插件包（.idjplugin）：交 idj 仓库装，装完进插件区。
   Future<MarketInstallOutcome> _installIdjBytes(
     List<int> bytes,
@@ -349,13 +494,82 @@ class PluginMarketStore {
     MarketPluginEntry entry, {
     MarketProgress? onProgress,
   }) async {
+    // 模块包（头部 module 声明）：走模块消费链（落盘 + py 源
+    // 登记 + 落账），不进下面的站行循环（模块包 stations 为空）。
+    if (manifest.moduleId.isNotEmpty) {
+      try {
+        final result = await FxpModuleInstaller.install(
+          pluginId: entry.pluginId,
+          version: entry.version,
+          manifest: manifest,
+          files: files,
+        );
+        final installed = await installedVersions();
+        installed[entry.pluginId] = entry.version;
+        await _writeInstalled(installed);
+        return MarketInstallOutcome(
+          ok: true,
+          message: result.sources > 0
+              ? '模块已装好，${result.sources} 个源已登记'
+              : '模块已装好',
+          addedSites: result.sources,
+        );
+      } on FormatException catch (e) {
+        return MarketInstallOutcome(ok: false, message: e.message);
+      }
+    }
+    // data 载荷：只走专用路。索引数据包按标准件落点落盘
+    // （ActressIndexDataStore 约定 + 读时复算哈希）；数据库包
+    // 在 install() 已改道专用导入路、不到这里；其余数据包
+    // 本机没有读取端，如实拒装（不落半截）。
+    final dataNames = <String>[
+      for (final key in files.keys)
+        if (key.startsWith('$fxpDataDir/'))
+          key.substring(fxpDataDir.length + 1),
+    ];
+    if (dataNames.isNotEmpty) {
+      if (entry.pluginId == ActressIndexDataStore.packageId) {
+        return _installIndexData(files, entry, onProgress: onProgress);
+      }
+      return const MarketInstallOutcome(
+        ok: false,
+        message: '这个数据包本机没有对应的读取端，装上也用不了',
+      );
+    }
     final registry = SourceRegistry.instance;
     await registry.load();
     var added = 0;
     final skipped = <String>[];
     for (final row in manifest.stations) {
+      // 直播行：包内 m3u 走直播订阅落盘、远程 m3u 走远程订阅；
+      // 平台行（livePlatform）没有平台代码消费端，如实跳过计数。
+      if (row.zone == 'live') {
+        try {
+          if (row.kind == 'liveM3u' && row.file.isNotEmpty) {
+            final payload = files['$fxpLiveDir/${row.file}'];
+            if (payload == null) {
+              skipped.add(row.name);
+              continue;
+            }
+            await LiveSubscriptionStore.instance.addLocal(
+              name: row.name,
+              content: utf8.decode(payload, allowMalformed: true),
+              fileName: row.file,
+            );
+            added++;
+          } else if (row.kind == 'liveM3u' && row.homeUrl.isNotEmpty) {
+            await LiveSubscriptionStore.instance.addRemote(row.homeUrl);
+            added++;
+          } else {
+            skipped.add(row.name);
+          }
+        } catch (_) {
+          skipped.add(row.name);
+        }
+        continue;
+      }
       // 格式层里 py 站点行的 kind 值就是 pyImport（不是 py）；
-      // jar/直播行本版没有消费端，按不支持跳过并如实计数。
+      // jar 行本版没有消费端，按不支持跳过并如实计数。
       if (row.kind != 'pyImport' || row.file.isEmpty) {
         skipped.add(row.name);
         continue;
@@ -396,6 +610,60 @@ class PluginMarketStore {
           ? '已装好 $added 个站点'
           : '已装好 $added 个站点，${skipped.length} 个跳过',
       addedSites: added,
+    );
+  }
+
+  /// 索引数据包落盘（R6 标准件落点）：包内 data 载荷逐件写
+  /// 进 ActressIndexDataStore 约定目录，按实算 sha256 写
+  /// data_manifest.json（读取侧每次读复算对账）；落完让三
+  /// 个加载器清缓存，下次读走新数据。缺件如实拒装、不落
+  /// 半截（先全验齐再动目录）。
+  Future<MarketInstallOutcome> _installIndexData(
+    Map<String, List<int>> files,
+    MarketPluginEntry entry, {
+    MarketProgress? onProgress,
+  }) async {
+    for (final name in ActressIndexDataStore.dataFileNames) {
+      if (files['$fxpDataDir/$name'] == null) {
+        return MarketInstallOutcome(
+          ok: false,
+          message: '数据包不完整：缺 $name，已放弃安装',
+        );
+      }
+    }
+    onProgress?.call(0.8, '正在释放数据文件…');
+    try {
+      final dir = await ActressIndexDataStore.dataDirectory();
+      await dir.create(recursive: true);
+      final hashes = <String, String>{};
+      for (final name in ActressIndexDataStore.dataFileNames) {
+        final bytes = files['$fxpDataDir/$name']!;
+        hashes[name] = sha256.convert(bytes).toString();
+        await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
+      }
+      await File('${dir.path}/${ActressIndexDataStore.manifestFileName}')
+          .writeAsString(
+            ActressIndexDataStore.buildManifestJson(
+              pluginId: ActressIndexDataStore.packageId,
+              version: entry.version,
+              fileSha256: hashes,
+            ),
+            flush: true,
+          );
+    } catch (_) {
+      return const MarketInstallOutcome(
+        ok: false,
+        message: '数据文件释放失败，现有索引没变',
+      );
+    }
+    WhosJsonIndex.invalidateCache();
+    JavCodeMeta.invalidateCache();
+    final installed = await installedVersions();
+    installed[entry.pluginId] = entry.version;
+    await _writeInstalled(installed);
+    return const MarketInstallOutcome(
+      ok: true,
+      message: '女优库数据包已装好，索引已更新',
     );
   }
 
@@ -461,8 +729,40 @@ class PluginMarketStore {
     }
   }
 
-  /// 卸载：把装进来的站点从站点表里摘掉（站点按插件前缀登记）。
+  /// 卸载：模块包走模块消费链销账（摘源 + 删目录）；索引数据
+  /// 包删落盘数据 + 清加载器缓存；DS 资源包走自己的账；其余
+  /// 把装进来的站点从站点表里摘掉（站点按插件前缀登记）。
   Future<MarketInstallOutcome> uninstall(MarketPluginEntry entry) async {
+    final moduleRecords = await FxpModuleInstaller.ledger();
+    if (moduleRecords.containsKey(entry.pluginId)) {
+      final removed = await FxpModuleInstaller.uninstall(entry.pluginId);
+      final installed = await installedVersions();
+      installed.remove(entry.pluginId);
+      await _writeInstalled(installed);
+      return MarketInstallOutcome(
+        ok: true,
+        message: removed > 0 ? '模块已卸载，$removed 个源已摘除' : '模块已卸载',
+      );
+    }
+    if (entry.pluginId == ActressIndexDataStore.packageId) {
+      try {
+        final dir = await ActressIndexDataStore.dataDirectory();
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } catch (_) {}
+      WhosJsonIndex.invalidateCache();
+      JavCodeMeta.invalidateCache();
+      final installed = await installedVersions();
+      installed.remove(entry.pluginId);
+      await _writeInstalled(installed);
+      return const MarketInstallOutcome(ok: true, message: '女优库数据包已卸载');
+    }
+    if (entry.isDs && dsGamePackIds.contains(entry.pluginId)) {
+      await DsResourcePackStore.instance.uninstall(entry.pluginId);
+      final installed = await installedVersions();
+      installed.remove(entry.pluginId);
+      await _writeInstalled(installed);
+      return const MarketInstallOutcome(ok: true, message: '资源包已卸载');
+    }
     final registry = SourceRegistry.instance;
     await registry.load();
     final removed = <String>[];

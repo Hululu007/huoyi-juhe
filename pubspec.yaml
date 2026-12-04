@@ -138,13 +138,18 @@ flutter:
     # who's 视频目录 + 番号→女优映射 + 三站番号元数据。
     # 随包 whos.json（49MB）已删：2026-11-22 用户令最终口径，
     # App 里不内置任何数据库与 JSON 种子，女优库只读外置库。
-    - assets/jav_code_meta.txt.gz
-    - assets/whos_video_catalog.txt.gz
-    - assets/whos_actress_map.txt.gz
+    # 女优库索引（who's 视频目录 + 番号→女优映射 + 三站番号元
+    # 数据）已随换底段3（R6）摘除内置：三件 .txtgz 改走「女优库
+    # 数据包」（com.fanren.plugin.data.actress_index）装入，加载
+    # 器双路（数据包优先、资产兜底）见 lib/actress/
+    # index_data_store.dart。仓库文件本体保留（数据包的源＋回退
+    # 时把下面三行声明加回即可）：
+    # - assets/jav_code_meta.txtgz
+    # - assets/whos_video_catalog.txtgz
+    # - assets/whos_actress_map.txtgz
     # 合并演员库页（123AV 外壳 + whos 女优库板块，单文件网页，
     # 演员库 tab 的界面；宿主与桥见 lib/actress/actress_library_*）。
     - assets/actress_library.html
-    - assets/site_library/
     - assets/config/filter.json
     - assets/config/device_pool.example.json
     - assets/filters/
@@ -154,7 +159,9 @@ flutter:
     # （127 站有静态 CATS、1600 去重名；73 站无静态分类，见
     # unified_category_work/NOTES.md）。标签部分预留 "tags"，
     # 数据到了再接，不阻塞分类。
-    - assets/unified_video_categories.json
+    # 统一分类浏览页数据同随女优库数据包交付（换底段3 R6），
+    # 不再内置；回退时把下面一行声明加回即可：
+    # - assets/unified_video_categories.json
     - assets/py_tools/yijianxiepy.py
     - assets/py_tools/universal_spider_template.py
     - assets/images/app_logo.webp

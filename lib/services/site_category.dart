@@ -1,5 +1,3 @@
-import 'site_library.dart';
-
 /// 内置站自动分类（2026-11-28 用户令「639 站点列表分类」）。
 ///
 /// 分类不靠人工逐个排：每个站按登记元数据（分区 zone + 成人标记
@@ -163,17 +161,3 @@ List<SiteKindSection<T>> groupStationsByKind<T>(
     for (final kind in kinds) SiteKindSection(kind, byKind[kind]!),
   ];
 }
-
-/// 站点库行 → 分类元数据。
-SiteCategoryMeta siteCategoryMetaOfStation(SiteLibraryStation station) => (
-  zone: station.zone,
-  adult: station.isAdult,
-  kind: station.kind,
-);
-
-/// 随包名单行 → 分类元数据。
-SiteCategoryMeta siteCategoryMetaOfRoster(SiteLibraryRosterEntry entry) => (
-  zone: entry.zone,
-  adult: entry.adult,
-  kind: entry.kind,
-);

@@ -390,6 +390,23 @@ class ActressDbSource {
     notifyChanged();
   }
 
+  /// 恢复一条既有激活记录（2026-12-04 在线导入批：导入落
+  /// 槽后回读验收不过、回滚旧库时用）：把导入前快照的那条
+  /// 记录原样写回并通知变更，与回滚的文件顶回配套——文件
+  /// 与记录必须同回导入前那一版，不许一新一旧。
+  Future<void> restoreActivation(ActressDbActivation record) async {
+    try {
+      final prefs = await _preferences();
+      await prefs.setString(
+        actressDbActivationPrefsKey,
+        jsonEncode(record.toJson()),
+      );
+    } catch (_) {
+      // 存不下不崩：文件已顶回旧库，记录下次导入会再落。
+    }
+    notifyChanged();
+  }
+
   /// 清激活记录（删导入库时调）。
   Future<void> clearActivation() async {
     try {

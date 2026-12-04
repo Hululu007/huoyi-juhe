@@ -1,7 +1,8 @@
 // 取消激活批 C1–C4 修复测试（2026-11-28）：
 // ① 嗅探器：女优身份标记在文件尾、磁力段在前 → 必判女优库
 //    （旧实现磁力满 25 条提前定案误判磁力）；纯磁力仍判磁
-//    力；站点靠 station_code 认、裸 schema_meta 不算站点。
+//    力；只含 stations 表的 SQL 不再认站点库（R15/R16 摘除后
+//    嗅探为 unknown），裸 schema_meta 同样不算站点。
 // ② 磁力合并保全：目标库原有 index_categories/tags 等表与
 //    行合并后仍在；staging 独有表按其 DDL 补建并入。
 // ③ 护栏：全量女优形态（schema_meta format='actress_
@@ -108,14 +109,14 @@ void main() {
       );
     });
 
-    test('站点夹具：station_code 在场 → siteLibrary', () async {
+    test('站点夹具：station_code 在场 → unknown（站点库嗅探已随 R15/R16 摘除）', () async {
       final path = await writeSql('site.sql', '''
 CREATE TABLE station_code(site_id TEXT PRIMARY KEY, code_text TEXT);
 INSERT INTO stations VALUES('demo','演示站');
 ''');
       expect(
         await UnifiedImportSniffer.sniff(path),
-        UnifiedImportKind.siteLibrary,
+        UnifiedImportKind.unknown,
       );
     });
 

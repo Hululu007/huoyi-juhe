@@ -4,7 +4,7 @@
 // 三站番号元数据（首批 420 码：JavLibrary / JavDB / FANZA 合并，见
 // ~/workspace/jav_code_meta_crawl_20261123/MERGE_REPORT.md）。
 //
-// 资源：`assets/jav_code_meta.txt.gz` —— 紧凑行格式，每行 10 个
+// 资源：`assets/jav_code_meta.txtgz` —— 紧凑行格式，每行 10 个
 // `||` 分隔字段：番号||标题||标题别名（／分隔）||年份||导演||厂商||
 // 女优（; 分隔）||男优（; 分隔）||女优头像（; 分隔，与女优一一对应）||
 // 男优头像（; 分隔，与男优一一对应）。头像来自女优库 actresses.avatar
@@ -14,13 +14,12 @@
 // （分隔符安全性已验：`||` / `;` / `／` 在首批数据里不与任何值冲突；
 // 超出 10 个字段的部分忽略、缺失的尾字段当空，换新数据文件不用改代码）。
 // 只读：加载后只查，不写盘、不改库、不联网。播放地址不进资源。
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 
-import '../services/gzip_sniff.dart';
 import 'actress_crosssite_probe.dart';
 import 'actress_models.dart';
+import 'index_asset_decode.dart';
+import 'index_data_store.dart';
 
 /// 一条番号的三站元数据（已去重、已归一；缺失字段为空，不编值）。
 class CodeMeta {
@@ -144,16 +143,50 @@ class JavCodeMeta {
     return JavCodeMeta._(byCode, byCodeKey, byTitle);
   }
 
-  static const assetPath = 'assets/jav_code_meta.txt.gz';
+  // 扩展名用 .txtgz 而非 .txt.gz：aapt 会把 .gz 资产解压改存为
+  // .txt 明文、清单键却仍是 .gz 名，按旧名寻址必败（2026-12-03
+  // 审计定案）；.txtgz 不是 aapt 的特殊后缀，包内实存名与清单键
+  // 一致。解码走魔数嗅探（decodeIndexAssetText），明文字节也能直用。
+  static const assetPath = 'assets/jav_code_meta.txtgz';
 
-  static Future<JavCodeMeta> _load() async {
-    final bytes = await rootBundle.load(assetPath);
-    // 解压按内容嗅探：打包会把 .gz 资产摊平成明文（见 gzip_sniff.dart）。
-    final text = utf8.decode(
-      maybeGunzipBytes(bytes.buffer.asUint8List()),
-    );
-    return JavCodeMeta.fromLines(text.split('\n'));
+  /// 测试接缝：非 null 时用注入的读取代替 rootBundle（资产路）。
+  static Future<ByteData> Function(String asset)? debugAssetBytesLoader;
+
+  /// 清掉单例缓存：数据包装/卸后由装载器调，下次取元数据重走
+  /// 双路加载（不然本会话会一直端着装包前的空/旧数据）。
+  static void invalidateCache() {
+    _instance = null;
   }
+
+  /// 测试专用重置：清掉单例缓存。生产代码不调。
+  static void debugResetForTest() => invalidateCache();
+
+  /// 双路加载（2026-12-03 瘦身步骤 1）：已装数据包优先（落盘
+  /// 文件 sha 校验过才用，见 ActressIndexDataStore），数据路
+  /// 没有/不过校验回落包内资产路；资产路失败沿旧口径抛给调用
+  /// 方（code_meta_section 的 try/catch 回 null）。
+  static Future<JavCodeMeta> _load() async {
+    try {
+      final fromData = await ActressIndexDataStore.readFileBytes(
+        ActressIndexDataStore.codeMetaFileName,
+      );
+      if (fromData != null) return fromBytes(fromData);
+    } catch (_) {
+      // 数据路异常只弃数据路，继续走资产路。
+    }
+    final loader = debugAssetBytesLoader;
+    final data = loader != null
+        ? await loader(assetPath)
+        : await rootBundle.load(assetPath);
+    return fromBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
+  }
+
+  /// 从资产字节建索引（gzip 或明文均可，见 index_asset_decode）。
+  /// 测试直喂字节走此入口，不经 rootBundle。
+  static JavCodeMeta fromBytes(Uint8List bytes) =>
+      JavCodeMeta.fromLines(decodeIndexAssetText(bytes).split('\n'));
 
   /// 解析一行紧凑格式；格式不对（空行、缺番号）返回 null。
   /// 第 9、10 字段（下标 8、9）是女优/男优头像地址，与第 7、8 字段

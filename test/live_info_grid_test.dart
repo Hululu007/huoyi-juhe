@@ -7,8 +7,10 @@ import 'package:fqapp/pages/live_player_page.dart';
 import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_epg.dart';
 import 'package:fqapp/services/live_platform.dart';
+import 'package:fqapp/actress/whos_local_library.dart';
 import 'package:fqapp/services/live_sources.dart';
 import 'package:fqapp/services/platform_channel.dart';
+import 'package:fqapp/services/whos_live_bridge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 直播版式 + 节目单/DRM 接线（第 3 包）新行为验证：
@@ -22,73 +24,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 频道与节目单都走 live_page 的测试注入缝（生产路径为 null），
 /// 播放器是 PlatformChannels 假原生播放器，create 的 cdnUrl 记
 /// 下来断言实际起播地址。
-/// 站点库批（2026-11-27）适配（组装 20261127+3 补）：直播 26 源
-/// （3 平台＋23 清单）已改由站点库供数（LiveSources.sqlSources），
-/// 未导入时 builtin 只剩原生 2 源。本文件验的是「导入后」的完整
-/// 源表行为，故在 setUp 注入与生产站点库等值的 26 源夹具（id/名/
-/// 协议与生成器 ACCOUNT 对账一致，与 live_port_verify_test 同款），
-/// tearDown 清空。断言一字未动。
-void injectSqlLiveFixture() {
-  LiveSources.sqlSources = <LiveSource>[
-    const LiveSource(
-      id: 'xiuguo',
-      name: '秀果',
-      description: '主播直播 · 实时开播',
-      protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.vipmisss.com:81/xcdsw', 'http://api.hclyz.com:81/mf'],
-      adult: true,
-    ),
-    const LiveSource(
-      id: 'maiyoux',
-      name: '欲火聚合',
-      description: '欲火移植 · 平台动态聚合 · 实时开播',
-      protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.maiyoux.com:81/mf', 'http://api.vipmisss.com:81/xcdsw'],
-      adult: true,
-    ),
-    const LiveSource(
-      id: 'bnzb',
-      name: '百年直播',
-      description: '百年直播 · 多平台聚合 · 实时开播',
-      protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.vipmisss.com:81/xcdsw'],
-      adult: true,
-    ),
-    for (final e in <String, String>{
-      'user_m3u': '成人点播',
-      'm3u_zhubo': '主播网红',
-      'm3u_luanlun': '乱伦精品',
-      'm3u_huayu': '华语精品',
-      'm3u_guochan': '国产精品',
-      'm3u_xuesheng': '学生合集',
-      'm3u_tanhua': '探花约炮',
-      'm3u_riben': '日本有码',
-      'm3u_oumei': '欧美大屌',
-      'm3u_heilian': '黑料吃瓜',
-      'm3u_community10': '社区合集10',
-      'm3u_community11': '社区合集11',
-      'm3u_wuma': '無碼專區',
-      'm3u_wanghong': '網紅頭條',
-      'm3u_xingba': '杏吧原創',
-      'm3u_chengtou': '成人頭條',
-      'm3u_zhifu': '制服絲襪',
-      'm3u_qunjiao': '群交淫亂',
-      'm3u_mingxing': '明星換臉',
-      'm3u_zipai': '自拍偷拍',
-      'm3u_avxiongdi': 'AV兄弟无码',
-      'm3u_guochanse': '国产色情',
-      'm3u_riben2': '日本有码2',
-    }.entries)
-      LiveSource(
-        id: e.key,
-        name: e.value,
-        description: '',
-        protocol: LiveProtocol.list,
-        endpoints: ['sql://${e.key}'],
-        adult: true,
-      ),
-  ];
-}
+/// R15/R16 收口（2026-12-04）：LiveSources.sqlSources 已删，注入夹具整件去掉；
+/// 内置源只剩原生两行（whos_lib＋bilibili），相关断言按两源口径调整。
 
 void main() {
   late StreamController<dynamic> playerEvents;
@@ -96,7 +33,6 @@ void main() {
   final createdUrls = <String>[];
 
   setUp(() async {
-    injectSqlLiveFixture();
     SharedPreferences.setMockInitialValues({});
     await CultivationService.instance.resetForTest();
     await CultivationService.instance.ensureInitialized();
@@ -128,7 +64,6 @@ void main() {
   });
 
   tearDown(() async {
-    LiveSources.sqlSources = <LiveSource>[];
     livePlatformsFetcherForTest = null;
     liveChannelsFetcherForTest = null;
     liveEpgLoaderForTest = null;
@@ -286,9 +221,31 @@ void main() {
 
   testWidgets('三列同排渲染，点线路格切播到该线路地址', (tester) async {
     liveChannelsFetcherForTest = (_, _) async => [channelOne(), channelTwo()];
+    // R15/R16 后默认源是 bilibili（api 型）：api 源的线路格只展示、
+    // 不挂 key（切线无意义，见 live_page._lineCell）。线路切播口径
+    // 只对 pingtai/list 源成立，故先切到 list 型的内置片库再验；
+    // 频道/分类仍走本文件的测试注入缝，另注入空 whos 库让片库的
+    // 厂牌异步补链安静返回空。
+    whosLibTestLibrary = WhosLocalLibrary.fromWorks(const []);
+    addTearDown(() => whosLibTestLibrary = null);
     await pumpUnlocked(tester);
     expect(
       await pumpUntil(tester, find.byKey(const ValueKey('live-channel-0'))),
+      true,
+    );
+    // 清掉默认源（bilibili）阶段的起播记录：切源后的首播记录
+    // 必须留到下面的断言，不能在切完后再清。
+    createdUrls.clear();
+    await tester.tap(find.byTooltip('切换直播源'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(
+      find.byKey(const ValueKey('site-picker-row-whos_lib')),
+    );
+    // 等新源网格重建完成：旧网格的 live-channel-0 会让等待提前
+    // 命中，直接等线路格（list 源才挂 key）出现才是真切完。
+    expect(
+      await pumpUntil(tester, find.byKey(const ValueKey('live-line-0'))),
       true,
     );
     // 三列同排：分组格、频道格、线路格在同一行（纵坐标一致）。
@@ -308,8 +265,16 @@ void main() {
     expect(find.text('测试分组'), findsOneWidget);
     expect(find.text('线路1'), findsOneWidget);
     expect(find.text('线路2'), findsOneWidget);
-    // 首播走线路 1 地址。
-    expect(createdUrls, contains('https://example.test/one.m3u8'));
+    // 首播走线路 1 地址（切源后起播是异步链，等 create 落账）。
+    expect(
+      await pumpUntil(
+        tester,
+        find.byWidgetPredicate(
+          (_) => createdUrls.contains('https://example.test/one.m3u8'),
+        ),
+      ),
+      true,
+    );
     // 点线路 2 格：同一频道按线路 2 地址重播。
     createdUrls.clear();
     await tester.tap(find.byKey(const ValueKey('live-line-1')));

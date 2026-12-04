@@ -14,7 +14,6 @@ import '../services/file_text_picker.dart';
 import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
-import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/sql_text_stream.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -150,8 +149,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     await SourceRegistry.instance.load();
     _lastFailure = await ImportFailureStore.read();
     if (mounted) setState(() => _loading = false);
-    await SiteLibraryService.instance.ensureLoadedForRead();
-    await SourceRegistry.instance.syncSqlSites();
     await _refresh();
   }
 
@@ -182,7 +179,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   }
 
   Future<void> _afterImportSucceeded() async {
-    await SourceRegistry.instance.syncSqlSites();
     await _refresh();
   }
 
@@ -303,7 +299,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final dispatch = UnifiedImportDispatch(
       source: ActressDbSource.instance,
       importService: _dbImportService,
-      siteLibrary: SiteLibraryService.instance,
     );
     await _jobService.start(
       sourceName: sourceName,

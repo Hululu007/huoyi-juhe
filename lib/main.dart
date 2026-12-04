@@ -58,7 +58,6 @@ import 'services/library_store.dart';
 import 'services/cultivation.dart';
 import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
-import 'services/site_library.dart';
 import 'services/source_registry.dart';
 import 'services/idj_plugin_store.dart';
 import 'services/idj_runtime.dart';
@@ -254,17 +253,6 @@ Future<void> _initializeLocalData() async {
         stack: stack,
       );
     }
-  }());
-  // 站点库：站点已随包内置（2026-11-28 取消激活令）——先静默
-  // 装载打包站点库（资产内容戳判重、fail-soft 不挡启动），装
-  // 载完再对账登记行；顺序串好，避免对账跑在装载前面白跑。
-  // 旧的 ensureBuiltinJarSites()/ensureBuiltinImportedSites()
-  // 启动调用仍保持解除（种子/jar 行由站点库行取代）。
-  unawaited(() async {
-    // 走读路径共用的就绪口：与切站弹窗/直播/管理页的补装共
-    // 飞同一程（见 SiteLibraryService.ensureLoadedForRead）。
-    await SiteLibraryService.instance.ensureLoadedForRead();
-    await SourceRegistry.instance.syncSqlSites();
   }());
   // 内置 jar 启动时校验一次落盘：覆盖安装后指纹变了就重解，避免用户
   // 第一次点站才解包、还撞上并发（见 jar_bridge 的竞态修复说明）。

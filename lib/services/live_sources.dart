@@ -627,11 +627,11 @@ List<LiveChannel> parseTxtList(
 class LiveSources {
   LiveSources._();
 
-  /// 原生直播行（不进站点库）：whos_lib 读用户外置女优库、没有包内
-  /// 定义可搬；bilibili 走 Dart 专用接口代码（live_api.dart），
-  /// 同样搬不动。原 23 个 m3u 清单源（含 user_m3u）与 3 个平台源
-  /// （秀果/欲火聚合/百年直播）已改由站点库供数（sqlSources），
-  /// 数据由生成器进库，本表不再保留那 26 行。
+  /// 原生直播行：whos_lib 读用户外置女优库、没有包内定义可搬；
+  /// bilibili 走 Dart 专用接口代码（live_api.dart），同样搬不动。
+  /// 原 23 个 m3u 清单源（含 user_m3u）与 3 个平台源（秀果/欲火
+  /// 聚合/百年直播）曾改由站点库供数，已随 R15/R16 一并摘除，
+  /// 本表不再保留那 26 行。
   static const _nativeBuiltin = <LiveSource>[
     // 内置片库（2026-11-24 与魔蚁对齐，登记表第 1 项）：优先读本地
     // 数据库 MYTV/db/女优库.db（34 万+，全是 m3u8 直链），没库才读
@@ -662,19 +662,10 @@ class LiveSources {
     ),
   ];
 
-  /// 站点库供数的直播源（SiteLibraryService.load() 组装）：
-  /// liveM3u 行的端点是落盘后的本地文件路径，livePlatform 行按
-  /// ext JSON 还原。未导入站点库时为空表。
-  static List<LiveSource> sqlSources = <LiveSource>[];
-
-  /// 全部内置直播源＝原生行＋站点库行。顺序保持站点库改造前的出厂序：
-  /// 内置片库第一、站点库供数的 26 源居中、哔哩哔哩殿后——默认源
-  /// （第一个非片库源）与选择器排布都不因改造变样。
-  static List<LiveSource> get builtin => [
-    if (_nativeBuiltin.isNotEmpty) _nativeBuiltin.first,
-    ...sqlSources,
-    ..._nativeBuiltin.skip(1),
-  ];
+  /// 全部内置直播源＝原生行（站点库 26 个 m3u/平台清单源已随
+  /// R15/R16 摘除：清单归零，只剩 whos_lib 与 bilibili 两条
+  /// 非清单原生行；用户直播源走订阅/市场/导入）。
+  static List<LiveSource> get builtin => _nativeBuiltin;
 
   static LiveSource? byId(String id) {
     for (final source in builtin) {

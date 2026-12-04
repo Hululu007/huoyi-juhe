@@ -47,6 +47,12 @@ const String fxpIconDir = 'assets/stations/icons';
 /// 直播载荷（包内 m3u 内容）在 files 映射里的目录（规格单第五节）。
 const String fxpLiveDir = 'assets/stations/live';
 
+/// 数据载荷（女优库索引/数据库等 data 标准件）在 files 映射里
+/// 的目录（换底段3 R7）：data 只走专用消费路（索引包 →
+/// ActressIndexDataStore 落点、数据库包 → 专用导入路），通用
+/// 站点装载不碰；格式层只负责验签后把字节交出来。
+const String fxpDataDir = 'assets/data';
+
 /// 海阔规则载荷（规则 JSON）在 files 映射里的目录（鸿蒙海阔批，
 /// 规格单第六之二节）：海阔包与站点包同一套 .exe/FXPK 格式，类别
 /// 字段 = hiker、载荷类型 = 'hiker'、载荷内容 = 规则 JSON 原文；
@@ -555,6 +561,7 @@ Map<String, dynamic> _decodeFxpHeader(List<int> bytes) {
       'icon' => '$fxpIconDir/$name',
       'hiker' => '$fxpHikerDir/$name',
       'module' => '$fxpModuleDir/$name',
+      'data' => '$fxpDataDir/$name',
       _ => null,
     };
     if (rel == null || name.isEmpty) {

@@ -61,7 +61,7 @@ INSERT INTO videos VALUES('a-001','标题','', 'https://v.example/1.m3u8');
     expect(await UnifiedImportSniffer.sniff(path), UnifiedImportKind.bundle);
   });
 
-  test('站点库单段：独有表名 → siteLibrary', () async {
+  test('站点库单段形态：只含 stations 表 → unknown（siteLibrary 嗅探已摘除）', () async {
     final path = await writeFile('site.sql', '''
 CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT INTO schema_meta VALUES('format','site_library');
@@ -70,7 +70,7 @@ INSERT INTO stations VALUES('demo','演示站');
 ''');
     expect(
       await UnifiedImportSniffer.sniff(path),
-      UnifiedImportKind.siteLibrary,
+      UnifiedImportKind.unknown,
     );
   });
 

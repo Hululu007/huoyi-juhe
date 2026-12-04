@@ -174,9 +174,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   List<String> get _categories {
     // 「内核」是固定分类：换引擎本体也走这个市场。
     final names = <String>{'全部插件', '内核'};
-    // 只按「站点插件」出分类：模块/直播/app/env 这类本版没有消费端，
-    // 列出来只会误导（2026-12-15 用户令：只认站点插件）。
-    for (final entry in _entries.where((e) => e.installable)) {
+    // 统一市场规格（换底段3 R9）：全列 + 红绿点——分类按全部
+    // 条目出，装不了的条目照样列出、卡上红点 + 中文原因。
+    for (final entry in _entries) {
       if (entry.category.isEmpty) continue;
       names.add(entry.category);
     }
@@ -194,8 +194,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   List<MarketPluginEntry> get _visible {
     final keyword = _keyword.trim().toLowerCase();
     return _entries.where((entry) {
-      // 市场只列能真正装进本版的站点插件，别的分类不混进来。
-      if (!entry.installable) return false;
+      // 下架条目解析保留、列表不摆；其余全列（红绿点区分）。
+      if (entry.delisted) return false;
       if (_category != '全部插件' && entry.category != _category) return false;
       if (keyword.isEmpty) return true;
       return entry.name.toLowerCase().contains(keyword) ||
@@ -1153,6 +1153,19 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
           children: [
             Row(
               children: [
+                // 红绿点：绿 = 本机能装能用，红 = 装不了（点
+                // 「不支持」看中文原因）。
+                Container(
+                  width: 7,
+                  height: 7,
+                  margin: const EdgeInsets.only(right: 5),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: supported
+                        ? const Color(0xFF4CAF50)
+                        : const Color(0xFFE53935),
+                  ),
+                ),
                 Expanded(
                   child: Text(
                     entry.name,

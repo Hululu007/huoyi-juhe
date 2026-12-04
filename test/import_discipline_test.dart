@@ -1,5 +1,5 @@
 // 导入内存纪律 + 换库原子性（2026-11-29 导入闪退修复批）：
-// ① 两个流式导入器的临时连接都必须先钉 PRAGMA cache_size
+// ① 流式导入器（ActressSqlImporter）的临时连接必须先钉 PRAGMA cache_size
 //    =-32768（32MB）与 mmap_size=0 再干活；
 // ② .db 路换库是改名口径：旧库变 .bak、新库就位，不再整份
 //    拷贝、没有「删 live 再改名」的缺失窗口；
@@ -13,26 +13,11 @@ import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/actress/actress_library_version.dart';
 import 'package:fqapp/actress/actress_sql_import.dart';
 import 'package:fqapp/services/import_memory_pragmas.dart';
-import 'package:fqapp/services/site_library.dart';
+// R15/R16 收口（2026-12-04）：SiteLibraryImporter（单段导入器）已删，
+// 其「临时连接先钉内存纪律」用例与 _RecordingSiteExec 假件一并删除。
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _RecordingSqlExec implements SqlImportExecutor {
-  final executed = <String>[];
-
-  @override
-  Future<void> execute(String sql) async => executed.add(sql);
-
-  @override
-  Future<void> executeBatch(List<String> statements) async {}
-
-  @override
-  Future<List<Map<String, Object?>>> query(String sql) async => [];
-
-  @override
-  Future<void> close() async {}
-}
-
-class _RecordingSiteExec implements SiteLibrarySqlExecutor {
   final executed = <String>[];
 
   @override
@@ -84,29 +69,6 @@ void main() {
     expect(result.ok, isFalse);
     expect(exec.executed, contains('PRAGMA cache_size = -32768'));
     expect(exec.executed, contains('PRAGMA mmap_size = 0'));
-  });
-
-  test('SiteLibraryImporter 临时连接先钉内存纪律', () async {
-    final dir = Directory.systemTemp.createTempSync('pragma_site_');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final sql = File('${dir.path}/tiny.sql');
-    await sql.writeAsString('CREATE TABLE stations(site_id TEXT);\n');
-    final exec = _RecordingSiteExec();
-    final importer = SiteLibraryImporter(
-      executorFactory: (tempPath) async {
-        await File(tempPath).writeAsString('');
-        return exec;
-      },
-    );
-    final outcome = await importer.importFile(
-      sqlPath: sql.path,
-      dbPath: '${dir.path}/site_library.db',
-      onProgress: (_) {},
-    );
-    expect(outcome.ok, isFalse);
-    expect(exec.executed, contains('PRAGMA cache_size = -32768'));
-    expect(exec.executed, contains('PRAGMA mmap_size = 0'));
-    expect(exec.executed, contains('PRAGMA synchronous=OFF'));
   });
 
   group('.db 路换库（改名口径）', () {

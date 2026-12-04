@@ -14,7 +14,6 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/site_library_bundle.dart';
 
 // ---- libsqlite3 bindings (same set as sql_import_bigfile_test) ----

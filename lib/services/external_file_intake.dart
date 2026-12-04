@@ -7,7 +7,6 @@ import '../actress/actress_db_source.dart';
 import '../actress/import_job_service.dart';
 import 'idj_plugin_store.dart';
 import 'local_file_import.dart';
-import 'site_library.dart';
 import 'source_registry.dart';
 import 'sql_text_stream.dart' show importFailureZh;
 
@@ -254,7 +253,6 @@ class ExternalFileIntakeService {
       importService: ActressDbImportService(
         source: ActressDbSource.instance,
       ),
-      siteLibrary: SiteLibraryService.instance,
     );
     final started = await job.start(
       sourceName: name,

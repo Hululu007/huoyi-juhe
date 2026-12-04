@@ -20,7 +20,6 @@ import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_sites.dart';
 import '../services/site_thumb_cache.dart';
-import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
@@ -376,19 +375,17 @@ class _HomePageState extends ConsumerState<HomePage> {
     List<String> landOnSiteIds = const [],
   }) async {
     // 同影视弹窗：先装载就绪＋对账，再算本区站表。
-    await _awaitSiteLibraryReady();
-    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
     final entries = readingZoneSiteEntries(
       zone,
-      await SourceRegistry.instance.customWithBundledRosterFallback(),
+      SourceRegistry.instance.custom,
       xp,
     );
     // 装载失败原因直接上弹窗空态（同影视口径）。
     final loadFailureHint =
-        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+        null;
     if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
@@ -529,59 +526,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     await _openSiteList(landOnSiteIds: result.importedSiteIds);
   }
 
-  /// 等站点库装到底（2026-12-01）：包内 45MB 转储首次解析在真机要
-  /// 十几秒，旧写法只等 3 秒就退化到「只有名字的名单」，点站必打
-  /// 不开。现在显式转圈等到装完（上限 120 秒）再出弹窗；装过一次
-  /// 之后走站表索引缓存，几百毫秒即回。
-  Future<void> _awaitSiteLibraryReady() async {
-    final library = SiteLibraryService.instance;
-    if (library.imported && library.stations.isNotEmpty) return;
-    var closed = false;
-    final dialog = showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => const PopScope(
-        canPop: false,
-        child: XpDialogShell(
-          title: '站点库',
-          maxWidth: 340,
-          contentColor: XpPalette.beige,
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 22),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2.4),
-                ),
-                const SizedBox(width: 16),
-                const Text(
-                  '正在装载站点库…',
-                  style: TextStyle(color: Color(0xFF1B1B18)),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    ).then((_) => closed = true);
-    try {
-      await library
-          .ensureLoadedForRead()
-          .timeout(const Duration(seconds: 120));
-    } catch (_) {
-      // 超时/失败都不挡后续（弹窗会带装载失败原因出来）。
-    } finally {
-      if (!closed && mounted) {
-        try {
-          Navigator.of(context, rootNavigator: true).pop();
-        } catch (_) {}
-      }
-    }
-    await dialog;
-  }
 
   /// 影视站切换：点头像弹居中弹窗，站点四列网格，点一项即切换并持久化
   /// （与影视区共用同一把选择，两边互相记得）。
@@ -596,21 +540,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 45MB 转储再落 588 份代码，真机首启几十秒；干等会让「站源」
     // 弹窗看着像点不开。超时先拿名单（roster 直读兜底）出弹窗，
     // 装载在后台继续，点站时由登记表那侧再等一程。
-    await _awaitSiteLibraryReady();
-    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final xp = CultivationService.instance.snapshot.totalXp;
     // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
     // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
     final entries = videoZoneSiteEntries(
-      await SourceRegistry.instance.customWithBundledRosterFallback(),
+      SourceRegistry.instance.custom,
       xp,
     );
     // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
     // 图即可定案，不再无声全 0。
     final loadFailureHint =
-        await SiteLibraryService.instance.bundledLoadFailureHintZh();
+        null;
     if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
@@ -1176,8 +1118,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 45MB 转储再落 588 份代码，真机首启几十秒；干等会让「站源」
     // 弹窗看着像点不开。超时先拿名单（roster 直读兜底）出弹窗，
     // 装载在后台继续，点站时由登记表那侧再等一程。
-    await _awaitSiteLibraryReady();
-    await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
     final sites = _shortDramaPickerSites();

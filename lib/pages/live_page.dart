@@ -12,7 +12,6 @@ import '../services/live_platform.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
-import '../services/site_library.dart';
 import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
@@ -770,10 +769,6 @@ class _LivePageState extends State<LivePage> {
   /// 注意：旧弹窗里「导入的频道」那行的副标题（已存频道数 / m3u 地址）
   /// 在公共弹窗里没有位置，随这次对齐去掉，与魔蚁版一致。
   Future<void> _pickSource() async {
-    // 列源前先走装载就绪口（2026-11-29 复盘）：站点库的 26 个
-    // 直播源靠 SiteLibraryService.load() 组装进 sqlSources，
-    // 冷启那程没装上时这里补装，不再只剩内置片库＋哔哩哔哩。
-    await SiteLibraryService.instance.ensureLoadedForRead();
     if (!mounted) return;
     final sources = [
       ...LiveSources.builtin,

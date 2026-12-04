@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/site_library_bundle.dart';
 
 /// 合并文件分段导入测试（站点库续办批）：假执行器按夹具数据
@@ -11,6 +10,10 @@ import 'package:fqapp/services/site_library_bundle.dart';
 /// 记录、校验查询走夹具），物化器/落位链全用假件记录调用。
 /// T 行 payload 的规范口径另有 Python 独立实现算出的锚点常量
 /// 对账（见第一组），不是生产函数自证。
+
+// R15/R16 收口（2026-12-04）：原「SiteLibraryService 路由（单段兼容＋合并分流）」组
+// 依赖已删的 SiteLibraryService / SiteLibraryImporter（单段导入器），整组连同
+// _LegacyFakeExecutor 删除；合并包导入器（site_library_bundle.dart）用例保留。
 
 String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
 
@@ -449,7 +452,8 @@ void main() {
       final siteResult = outcome.segmentResults
           .firstWhere((r) => r.segment == 'site');
       expect(siteResult.detail, contains('已跳过'));
-      expect(siteResult.detail, contains('站点已内置'));
+      // R15/R16 后 lib 文案改为「站点段已随内置站改版移除，已跳过未导入」。
+      expect(siteResult.detail, contains('站点段已随内置站改版移除'));
       // 物化只走 actress/magnet 两段，站点段不物化不落位。
       expect(materializer.calls, ['actress', 'magnet']);
       expect(actressLanded, hasLength(1));
@@ -594,157 +598,4 @@ void main() {
     });
   });
 
-  group('SiteLibraryService 路由（单段兼容＋合并分流）', () {
-    late Directory root;
-    late Directory libDir;
-
-    setUp(() {
-      root = Directory.systemTemp.createTempSync('bundle_svc_');
-      libDir = Directory('${root.path}/site_library')..createSync();
-    });
-    tearDown(() {
-      if (root.existsSync()) root.deleteSync(recursive: true);
-    });
-
-    /// 0 站单段库的合法 payload（空集＋清单行）。
-    String emptyPayload() => computeSiteLibraryPayloadSha256(
-      stations: const [],
-      codes: const [],
-      assets: const [],
-      manifest: (
-        formatVersion: '1',
-        coreVersion: '2026.11.27',
-        libraryVersion: '20261127',
-      ),
-    );
-
-    SiteLibrarySqlExecutor legacyExecutor() {
-      final payload = emptyPayload();
-      return _LegacyFakeExecutor(
-        meta: {
-          'format': 'site_library',
-          'schema_version': '1',
-          'station_count': '0',
-          'library_version': '20261127',
-        },
-        manifestRow: {
-          'library_version': '20261127',
-          'station_count': 0,
-          'payload_sha256': payload,
-          'signature': _sign(payload),
-          'format_version': '1',
-          'core_version': '2026.11.27',
-        },
-      );
-    }
-
-    test('单段文件兼容：粗扫不命中，走现行单段路导入成功', () async {
-      final service = SiteLibraryService(
-        supportDirectoryProvider: () async => root,
-        importer: SiteLibraryImporter(
-          executorFactory: (path) async {
-            await File(path).writeAsString('NEWDB');
-            return legacyExecutor();
-          },
-        ),
-        readExecutorFactory: (_) async => legacyExecutor(),
-        assetLoader: (_) async => '[]',
-      );
-      final sql = File('${root.path}/站点库.sql');
-      await sql.writeAsString(
-        'CREATE TABLE stations(site_id TEXT);\n'
-        "INSERT INTO stations VALUES('demo');\n",
-      );
-      final outcome = await service.importLocalFile(localPath: sql.path);
-      expect(outcome.ok, isTrue, reason: outcome.error);
-      expect(outcome.segmentResults, isEmpty);
-      expect(outcome.stationCount, 0);
-      expect(service.imported, isTrue);
-      expect(
-        await File('${libDir.path}/site_library.db').readAsString(),
-        'NEWDB',
-      );
-    });
-
-    test('合并文件经服务层：逐段结果回来、站点段报已跳过', () async {
-      final fixture = _BundleFixture();
-      final probe = _BundleFakeExecutor(fixture);
-      fixture.magnetPayload = await computeBundleSegmentPayload(
-        probe,
-        segment: 'magnet',
-        prefixedTables: ['seg_magnet_videos'],
-      );
-      final bundleImporter = SiteLibraryBundleImporter(
-        executorFactory: (path) async {
-          if (path.contains('bundle_staging')) {
-            await File(path).writeAsString('STAGING');
-            return _BundleFakeExecutor(fixture);
-          }
-          return _EmptyExecutor();
-        },
-        materializer: _FakeMaterializer(),
-        actressLander: (path) async =>
-            (ok: true, error: null, detail: '作品 3 部'),
-        magnetLander: (path) async =>
-            (ok: true, error: null, detail: '新增作品 1 部'),
-        segmentDbPostProcess: (segment, path) async {},
-      );
-      final service = SiteLibraryService(
-        supportDirectoryProvider: () async => root,
-        bundleImporter: bundleImporter,
-        readExecutorFactory: (_) async => legacyExecutor(),
-        assetLoader: (_) async => '[]',
-      );
-      final sql = File('${root.path}/凡人修仙站点.sql');
-      await sql.writeAsString(
-        'CREATE TABLE bundle_manifest(id INTEGER);\n'
-        "INSERT INTO bundle_manifest VALUES(1);\n",
-      );
-      final outcome = await service.importLocalFile(localPath: sql.path);
-      expect(outcome.ok, isTrue, reason: outcome.error);
-      expect(outcome.segmentResults, hasLength(3));
-      expect(outcome.segmentResults.every((r) => r.ok), isTrue);
-      // 站点段不落位（站点已内置）：段结果报已跳过，站点库
-      // 落点文件不产生。服务层自身的站点状态口径归站点库
-      // 负责人，本例只断言 bundle 路由与逐段结果。
-      final siteResult = outcome.segmentResults
-          .firstWhere((r) => r.segment == 'site');
-      expect(siteResult.detail, contains('已跳过'));
-      expect(
-        await File('${libDir.path}/site_library.db').exists(),
-        isFalse,
-      );
-    });
-  });
-}
-
-/// 单段（旧格式）假执行器：schema_meta/manifest/三表按夹具回。
-class _LegacyFakeExecutor implements SiteLibrarySqlExecutor {
-  _LegacyFakeExecutor({required this.meta, required this.manifestRow});
-
-  final Map<String, String> meta;
-  final Map<String, Object?> manifestRow;
-
-  @override
-  Future<void> execute(String sql) async {}
-
-  @override
-  Future<void> executeBatch(List<String> statements) async {}
-
-  @override
-  Future<List<Map<String, Object?>>> query(String sql) async {
-    if (sql.contains('FROM schema_meta')) {
-      return [
-        for (final e in meta.entries) {'key': e.key, 'value': e.value},
-      ];
-    }
-    if (sql.contains('FROM manifest')) return [manifestRow];
-    if (sql.contains('FROM stations')) return [];
-    if (sql.contains('FROM station_code')) return [];
-    if (sql.contains('FROM station_assets')) return [];
-    return [];
-  }
-
-  @override
-  Future<void> close() async {}
 }

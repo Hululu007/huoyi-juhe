@@ -12,9 +12,6 @@ enum UnifiedImportKind {
   /// 分段导入器，三段各落各位。
   bundle,
 
-  /// 站点库单段文件：走站点库服务单段路。
-  siteLibrary,
-
   /// 女优库 .db 本体（SQLite 文件头）：走女优库 .db 收编路。
   actressDb,
 
@@ -34,7 +31,6 @@ extension UnifiedImportKindLabel on UnifiedImportKind {
   /// 给用户看的中文名（进度与结果回报用）。
   String get labelZh => switch (this) {
     UnifiedImportKind.bundle => '三库合并文件',
-    UnifiedImportKind.siteLibrary => '站点库',
     UnifiedImportKind.actressDb => '女优库',
     UnifiedImportKind.actressSql => '女优库',
     UnifiedImportKind.magnetSql => '磁力库',
@@ -225,7 +221,6 @@ class UnifiedImportSniffer {
     const bundlePattern = 'bundle_manifest';
     // 站点单段靠 station_code / INSERT INTO stations 认；
     // 裸 schema_meta 不算站点标记（女优/合并文件也有这张表）。
-    const sitePatterns = ['station_code', 'INSERT INTO stations'];
     // 女优库身份标记：schema_meta 里的 format 值。合并库里
     // 它在文件尾部，必须全程扫（见类注释第 3 条实证）。
     const actressPattern = 'actress_library';
@@ -244,7 +239,6 @@ class UnifiedImportSniffer {
     var tail = '';
     var videosSeen = false;
     var actressSeen = false;
-    var siteSeen = false;
     var magnetHits = 0;
     // video_play_urls 首个样本：null=还没采到，true=magnet，
     // false=http。
@@ -261,18 +255,6 @@ class UnifiedImportSniffer {
       if (scannedBytes <= headWindowBytes) {
         if (data.contains(bundlePattern)) {
           return UnifiedImportKind.bundle;
-        }
-        if (!siteSeen) {
-          for (final pattern in sitePatterns) {
-            if (data.contains(pattern)) return UnifiedImportKind.siteLibrary;
-          }
-        }
-      } else if (!siteSeen) {
-        for (final pattern in sitePatterns) {
-          if (data.contains(pattern)) {
-            siteSeen = true;
-            break;
-          }
         }
       }
       if (!videosSeen) {
@@ -331,11 +313,10 @@ class UnifiedImportSniffer {
           : data.substring(data.length - tailKeep);
     }
 
-    // 扫完定案，优先级：女优标记 > 站点标记 > 标准表＋地址
+    // 扫完定案，优先级：女优标记 > 标准表＋地址
     // 形态。女优标记在场即女优库（合并库形态），哪怕磁力
     // 线路成千上万条也不许落磁力路。
     if (actressSeen) return UnifiedImportKind.actressSql;
-    if (siteSeen) return UnifiedImportKind.siteLibrary;
     if (!videosSeen) return UnifiedImportKind.unknown;
     // 磁力计数达决定线（25 条）→ 磁力：这条旧规则本身没
     // 错，错的是它当年排在女优标记之前提前定案；现在女优

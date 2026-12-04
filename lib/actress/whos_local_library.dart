@@ -279,8 +279,9 @@ class WhosLocalLibrary {
       // 索引读不出来：按真没数据落失败原因。
     }
     _loadFailureNote ??=
-        '片库没有数据：本地没读到女优库数据库（MYTV/db/女优库.db），'
-        '也没有 actress_json 里的 whos.json / mjv011.json';
+        '片库没有数据：女优库索引数据包还没装——去「我的 → 插件市场」'
+        '点装「🔞女优库数据包」后这里就有数据了；也可以先在数据库'
+        '管理页导入女优库数据库';
     return false;
   }
 
