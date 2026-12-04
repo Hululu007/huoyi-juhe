@@ -2,6 +2,19 @@ part of '../reader_page.dart';
 
 /// Reader scaffold: desktop chrome, surface, toolbar and error view.
 extension _ReaderPageBuild on _ReaderPageState {
+  void _onCustomBackgroundImageError() {
+    if (!mounted || !_preferences.useCustomImage) return;
+    _preferencesDirty = true;
+    _setState(() {
+      _preferences = _preferences.copyWith(
+        useCustomImage: false,
+        clearCustomImagePath: true,
+        clearCustomBackground: true,
+      );
+    });
+    unawaited(_savePreferences());
+  }
+
   Widget _buildReader(BuildContext context) {
     if (!isWindowsDesktop) return _buildReaderSurface(context);
     return LayoutBuilder(
@@ -101,6 +114,18 @@ extension _ReaderPageBuild on _ReaderPageState {
             body: Stack(
               fit: StackFit.expand,
               children: [
+                if (_displayPreferences.useCustomImage &&
+                    _preferences.customImagePath.isNotEmpty)
+                  Positioned.fill(
+                    child: ReaderCustomBackground(
+                      path: _preferences.customImagePath,
+                      fallbackColor: _preferences.themePreset.backgroundColor,
+                      overlayMode: _preferences.customImageOverlayMode,
+                      overlayOpacity: _preferences.customImageOverlayOpacity,
+                      lightText: _preferences.customImageLightText,
+                      onError: _onCustomBackgroundImageError,
+                    ),
+                  ),
                 SafeArea(
                   child: Column(
                     children: [

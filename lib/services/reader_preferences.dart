@@ -7,6 +7,8 @@ part 'reader_preferences_codec.dart';
 
 enum ReaderThemePreset { light, eyeCare, parchment, dark, eink, mistBlue }
 
+enum ReaderImageOverlayMode { followText, black, white }
+
 enum ReaderTitleAlignment { start, center }
 
 enum ReaderPageMode { paged, scroll }
@@ -93,6 +95,12 @@ class ReaderPreferences {
   static const _horizontalPaddingKey = 'reader_horizontal_padding';
   static const _themePresetKey = 'reader_theme_preset';
   static const _customBackgroundKey = 'reader_custom_background';
+  static const _customImagePathKey = 'reader_custom_image_path';
+  static const _useCustomImageKey = 'reader_use_custom_image';
+  static const _customImageOverlayModeKey = 'reader_custom_image_overlay_mode';
+  static const _customImageOverlayOpacityKey =
+      'reader_custom_image_overlay_opacity';
+  static const _customImageLightTextKey = 'reader_custom_image_light_text';
   static const _letterSpacingKey = 'reader_letter_spacing';
   static const _verticalPaddingKey = 'reader_vertical_padding';
   static const _titleSizeKey = 'reader_title_size';
@@ -138,6 +146,11 @@ class ReaderPreferences {
   final double horizontalPadding;
   final ReaderThemePreset themePreset;
   final int? customBackgroundColor;
+  final String customImagePath;
+  final bool useCustomImage;
+  final ReaderImageOverlayMode customImageOverlayMode;
+  final double customImageOverlayOpacity;
+  final bool customImageLightText;
   final double letterSpacing;
   final double verticalPadding;
   final double titleSize;
@@ -253,6 +266,11 @@ class ReaderPreferences {
     this.horizontalPadding = 20,
     this.themePreset = ReaderThemePreset.light,
     this.customBackgroundColor,
+    this.customImagePath = '',
+    this.useCustomImage = false,
+    this.customImageOverlayMode = ReaderImageOverlayMode.followText,
+    this.customImageOverlayOpacity = 0.28,
+    this.customImageLightText = false,
     this.letterSpacing = 0,
     this.verticalPadding = 16,
     this.titleSize = 26,
@@ -302,6 +320,12 @@ class ReaderPreferences {
     ReaderThemePreset? themePreset,
     int? customBackgroundColor,
     bool clearCustomBackground = false,
+    String? customImagePath,
+    bool clearCustomImagePath = false,
+    bool? useCustomImage,
+    ReaderImageOverlayMode? customImageOverlayMode,
+    double? customImageOverlayOpacity,
+    bool? customImageLightText,
     double? letterSpacing,
     double? verticalPadding,
     double? titleSize,
@@ -356,6 +380,15 @@ class ReaderPreferences {
       customBackgroundColor: clearCustomBackground
           ? null
           : customBackgroundColor ?? this.customBackgroundColor,
+      customImagePath: clearCustomImagePath
+          ? ''
+          : customImagePath ?? this.customImagePath,
+      useCustomImage: useCustomImage ?? this.useCustomImage,
+      customImageOverlayMode:
+          customImageOverlayMode ?? this.customImageOverlayMode,
+      customImageOverlayOpacity:
+          customImageOverlayOpacity ?? this.customImageOverlayOpacity,
+      customImageLightText: customImageLightText ?? this.customImageLightText,
       letterSpacing: letterSpacing ?? this.letterSpacing,
       verticalPadding: verticalPadding ?? this.verticalPadding,
       titleSize: titleSize ?? this.titleSize,
@@ -424,6 +457,13 @@ class ReaderPreferences {
       customBackgroundColor: customBackgroundColor == null
           ? null
           : 0xFF000000 | (customBackgroundColor! & 0x00FFFFFF),
+      customImagePath: customImagePath,
+      useCustomImage: useCustomImage && customImagePath.isNotEmpty,
+      customImageOverlayMode: customImageOverlayMode,
+      customImageOverlayOpacity: customImageOverlayOpacity.isFinite
+          ? customImageOverlayOpacity.clamp(0, 0.8)
+          : 0.28,
+      customImageLightText: customImageLightText,
       letterSpacing: letterSpacing.isFinite ? letterSpacing.clamp(-0.5, 3) : 0,
       verticalPadding: verticalPadding.isFinite
           ? verticalPadding.clamp(0, 64)
@@ -492,6 +532,16 @@ class ReaderPreferences {
         preferences,
         _customBackgroundKey,
       )?.toInt(),
+      customImagePath: _string(preferences, _customImagePathKey),
+      useCustomImage: _boolean(preferences, _useCustomImageKey) ?? false,
+      customImageOverlayMode: ReaderImageOverlayMode.values.firstWhere(
+        (mode) => mode.name == preferences.get(_customImageOverlayModeKey),
+        orElse: () => ReaderImageOverlayMode.followText,
+      ),
+      customImageOverlayOpacity:
+          _number(preferences, _customImageOverlayOpacityKey) ?? 0.28,
+      customImageLightText:
+          _boolean(preferences, _customImageLightTextKey) ?? false,
       letterSpacing: _number(preferences, _letterSpacingKey) ?? 0,
       verticalPadding: _number(preferences, _verticalPaddingKey) ?? 16,
       titleSize:
@@ -593,6 +643,20 @@ class ReaderPreferences {
         preferences.remove(_customBackgroundKey)
       else
         preferences.setInt(_customBackgroundKey, value.customBackgroundColor!),
+      if (value.customImagePath.isEmpty)
+        preferences.remove(_customImagePathKey)
+      else
+        preferences.setString(_customImagePathKey, value.customImagePath),
+      preferences.setBool(_useCustomImageKey, value.useCustomImage),
+      preferences.setString(
+        _customImageOverlayModeKey,
+        value.customImageOverlayMode.name,
+      ),
+      preferences.setDouble(
+        _customImageOverlayOpacityKey,
+        value.customImageOverlayOpacity,
+      ),
+      preferences.setBool(_customImageLightTextKey, value.customImageLightText),
       preferences.setDouble(_letterSpacingKey, value.letterSpacing),
       preferences.setDouble(_verticalPaddingKey, value.verticalPadding),
       preferences.setDouble(_titleSizeKey, value.titleSize),

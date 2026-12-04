@@ -104,6 +104,42 @@ void main() {
     expect(restored.showParagraphBubbles, isFalse);
   });
 
+  test(
+    'custom reader image and readability settings persist independently',
+    () async {
+      const expected = ReaderPreferences(
+        themePreset: ReaderThemePreset.parchment,
+        customImagePath: '/private/reader-backgrounds/image.png',
+        useCustomImage: true,
+        customImageOverlayMode: ReaderImageOverlayMode.white,
+        customImageOverlayOpacity: 0.55,
+        customImageLightText: true,
+      );
+
+      await expected.save();
+      final restored = await ReaderPreferences.load();
+      final storage = await SharedPreferences.getInstance();
+
+      expect(restored.useCustomImage, isTrue);
+      expect(restored.customImagePath, expected.customImagePath);
+      expect(restored.themePreset, ReaderThemePreset.parchment);
+      expect(restored.customImageOverlayMode, ReaderImageOverlayMode.white);
+      expect(restored.customImageOverlayOpacity, 0.55);
+      expect(restored.customImageLightText, isTrue);
+      expect(
+        storage.getString('reader_custom_image_path'),
+        expected.customImagePath,
+      );
+      expect(storage.get('reader_custom_image'), isNull);
+
+      await restored.copyWith(useCustomImage: false).save();
+      final preset = await ReaderPreferences.load();
+      expect(preset.useCustomImage, isFalse);
+      expect(preset.customImagePath, expected.customImagePath);
+      expect(preset.themePreset, ReaderThemePreset.parchment);
+    },
+  );
+
   test('reader preferences normalize invalid stored values', () async {
     SharedPreferences.setMockInitialValues({
       'reader_font_size': 99,

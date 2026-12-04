@@ -16,6 +16,8 @@ Future<void> showReaderSettingsSheet({
   required ReaderPreferences initialValue,
   required ValueChanged<ReaderPreferences> onChanged,
   required Future<ReaderFont?> Function() onPickFont,
+  Future<ReaderBackgroundImage?> Function()? onPickBackgroundImage,
+  Future<void> Function(String path)? onDeleteBackgroundImage,
   required bool deviceAvailable,
   required double? systemBrightness,
   required ValueChanged<double> onBrightness,
@@ -41,6 +43,8 @@ Future<void> showReaderSettingsSheet({
       initialValue: initialValue,
       onChanged: onChanged,
       onPickFont: onPickFont,
+      onPickBackgroundImage: onPickBackgroundImage,
+      onDeleteBackgroundImage: onDeleteBackgroundImage,
       deviceAvailable: deviceAvailable,
       systemBrightness: systemBrightness,
       onBrightness: onBrightness,
@@ -61,6 +65,8 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final ReaderPreferences initialValue;
   final ValueChanged<ReaderPreferences> onChanged;
   final Future<ReaderFont?> Function() onPickFont;
+  final Future<ReaderBackgroundImage?> Function()? onPickBackgroundImage;
+  final Future<void> Function(String path)? onDeleteBackgroundImage;
 
   /// 设备亮度可用时才显示亮度行。
   final bool deviceAvailable;
@@ -86,6 +92,8 @@ class ReaderAppearanceSheet extends StatefulWidget {
     required this.initialValue,
     required this.onChanged,
     required this.onPickFont,
+    this.onPickBackgroundImage,
+    this.onDeleteBackgroundImage,
     required this.deviceAvailable,
     required this.systemBrightness,
     required this.onBrightness,
@@ -206,6 +214,42 @@ class _ReaderAppearanceSheetState
     );
   }
 
+  Future<void> _openBackgroundImagePicker() async {
+    flushPreferences();
+    try {
+      final image = await widget.onPickBackgroundImage?.call();
+      if (!mounted || image == null) return;
+      final oldPath = value.customImagePath;
+      _apply(
+        (current) => current.copyWith(
+          customImagePath: image.path,
+          useCustomImage: true,
+          clearCustomBackground: true,
+        ),
+      );
+      if (oldPath.isNotEmpty && oldPath != image.path) {
+        await widget.onDeleteBackgroundImage?.call(oldPath);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('图片导入失败')));
+      }
+    }
+  }
+
+  Future<void> _deleteBackgroundImage() async {
+    final path = value.customImagePath;
+    _apply(
+      (current) => current.copyWith(
+        useCustomImage: false,
+        clearCustomImagePath: true,
+      ),
+    );
+    if (path.isNotEmpty) await widget.onDeleteBackgroundImage?.call(path);
+  }
+
   Future<void> _openMore() async {
     final result = await showReaderMoreSettings(
       context: context,
@@ -244,6 +288,7 @@ class _ReaderAppearanceSheetState
         _negativeBrightnessRow(),
         _fontSizeRow(),
         _backgroundRow(preset),
+        if (value.useCustomImage && !_backgroundLocked) _customImageSettings(),
         if (_backgroundLocked) _backgroundLockNotice(preset),
         ReaderTurnSettings(value: value, onChanged: commitPreferences),
         _spacingRow(),
@@ -320,15 +365,19 @@ class _ReaderAppearanceSheetState
     label: '背景',
     child: LayoutBuilder(
       builder: (context, constraints) {
-        final count = ReaderThemePreset.values.length;
+        final count = ReaderThemePreset.values.length + 1;
+        // 第 7 颗自定义图片圆钮加入后，窄屏大字号下可用宽只剩约 149dp：
+        // 直径下限 24 时 7 颗共 168dp 会溢出 19dp；下限放宽到 16，
+        // 直径随可用宽收缩（149dp 时约 17dp），窄屏不断行、不溢出。
         final diameter = (constraints.maxWidth / count - 4)
-            .clamp(24.0, 38.0)
+            .clamp(16.0, 38.0)
             .toDouble();
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             for (final choice in ReaderThemePreset.values)
               _swatch(preset, choice, diameter),
+            _customImageSwatch(preset, diameter),
           ],
         );
       },
@@ -342,6 +391,128 @@ class _ReaderAppearanceSheetState
       style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
     ),
   );
+
+  Widget _customImageSwatch(ReaderThemePreset preset, double diameter) {
+    final selected = value.useCustomImage && !_backgroundLocked;
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: '自定义图片阅读背景',
+      child: InkWell(
+        key: const ValueKey('reader-theme-customImage'),
+        onTap: _backgroundLocked
+            ? null
+            : () async {
+                if (value.customImagePath.isEmpty) {
+                  await _openBackgroundImagePicker();
+                } else {
+                  _apply(
+                    (current) => current.copyWith(
+                      useCustomImage: true,
+                      clearCustomBackground: true,
+                    ),
+                  );
+                }
+              },
+        borderRadius: BorderRadius.circular(diameter / 2),
+        child: Container(
+          width: diameter,
+          height: diameter,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: preset.fieldColor,
+            border: Border.all(
+              color: selected ? preset.accentColor : preset.borderColor,
+              width: selected ? 1.3 : 0.5,
+            ),
+          ),
+          child: Icon(LucideIcons.image, size: diameter * .52),
+        ),
+      ),
+    );
+  }
+
+  Widget _customImageSettings() => Column(
+    children: [
+      ReaderSettingsRow(
+        label: '遮罩浓度',
+        child: Slider(
+          key: const ValueKey('reader-custom-image-overlay-opacity'),
+          value: value.customImageOverlayOpacity,
+          min: 0,
+          max: .8,
+          divisions: 16,
+          onChanged: (opacity) => _apply(
+            (current) => current.copyWith(customImageOverlayOpacity: opacity),
+          ),
+          onChangeEnd: (_) => flushPreferences(),
+          semanticFormatterCallback: (opacity) =>
+              '遮罩浓度 ${(opacity * 100).round()}%',
+        ),
+      ),
+      ReaderSettingsChipRow(
+        children: [
+          for (final mode in ReaderImageOverlayMode.values)
+            ReaderSettingsChip(
+              key: ValueKey('reader-image-overlay-${mode.name}'),
+              label: _overlayModeLabel(mode),
+              selected: value.customImageOverlayMode == mode,
+              onTap: () =>
+                  _apply((current) => current.copyWith(customImageOverlayMode: mode)),
+            ),
+        ],
+      ),
+      ReaderSettingsChipRow(
+        children: [
+          ReaderSettingsChip(
+            key: const ValueKey('reader-image-text-dark'),
+            label: '深色文字',
+            selected: !value.customImageLightText,
+            onTap: () =>
+                _apply((current) => current.copyWith(customImageLightText: false)),
+          ),
+          ReaderSettingsChip(
+            key: const ValueKey('reader-image-text-light'),
+            label: '浅色文字',
+            selected: value.customImageLightText,
+            onTap: () =>
+                _apply((current) => current.copyWith(customImageLightText: true)),
+          ),
+        ],
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextButton.icon(
+                key: const ValueKey('reader-custom-image-replace'),
+                onPressed: _openBackgroundImagePicker,
+                icon: const Icon(LucideIcons.replace, size: 16),
+                label: const Text('更换图片'),
+              ),
+            ),
+            Expanded(
+              child: TextButton.icon(
+                key: const ValueKey('reader-custom-image-delete'),
+                onPressed: _deleteBackgroundImage,
+                icon: const Icon(LucideIcons.trash, size: 16),
+                label: const Text('删除图片'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  static String _overlayModeLabel(ReaderImageOverlayMode mode) =>
+      switch (mode) {
+        ReaderImageOverlayMode.followText => '跟随文字',
+        ReaderImageOverlayMode.black => '黑色遮罩',
+        ReaderImageOverlayMode.white => '白色遮罩',
+      };
 
   Widget _spacingRow() => ReaderSettingsRow(
     label: '间距',
@@ -441,7 +612,8 @@ class _ReaderAppearanceSheetState
     ReaderThemePreset choice,
     double diameter,
   ) {
-    final selected = choice == preset;
+    final selected =
+        choice == preset && (_backgroundLocked || !value.useCustomImage);
     return Semantics(
       selected: selected,
       button: true,
@@ -450,7 +622,13 @@ class _ReaderAppearanceSheetState
         key: ValueKey('reader-theme-${choice.name}'),
         onTap: _backgroundLocked
             ? null
-            : () => _apply((current) => current.copyWith(themePreset: choice)),
+            : () => _apply(
+                (current) => current.copyWith(
+                  themePreset: choice,
+                  clearCustomBackground: true,
+                  useCustomImage: false,
+                ),
+              ),
         borderRadius: BorderRadius.circular(diameter / 2),
         child: Container(
           width: diameter,

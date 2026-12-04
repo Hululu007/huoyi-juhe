@@ -416,6 +416,17 @@ class DesktopPlatform with WindowListener {
         );
         await File(file.path).copy(target.path);
         return {'path': target.path, 'name': file.name};
+      case 'pickImage':
+        final file = await openFile(
+          acceptedTypeGroups: [
+            const XTypeGroup(
+              label: '阅读背景图片',
+              extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'],
+            ),
+          ],
+        );
+        if (file == null) return null;
+        return {'path': file.path, 'name': file.name};
     }
     return null;
   }
