@@ -1,4 +1,4 @@
-package com.hongmeng.fanqie;
+package com.fanren.yingshi;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;

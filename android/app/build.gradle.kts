@@ -62,7 +62,7 @@ val hasReleaseSigning = listOf(
 ).all { it != null }
 
 android {
-    namespace = "com.hongmeng.fanqie"
+    namespace = "com.fanren.yingshi"
     compileSdk = flutter.compileSdkVersion
     // Compile the in-repository crypto core with the NDK's 16 KiB support.
     ndkVersion = "28.2.13676358"
@@ -98,7 +98,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.hongmeng.fanqie"
+        applicationId = "com.fanren.yingshi"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -116,9 +116,10 @@ android {
         // --target-platform flag in CI keeps the build to arm64, and
         // scripts/verify_android_apk.py --abi rejects any unexpected
         // ABI in the APK.
-        // 鸿蒙番茄：三架构通吃包（arm64 主流机 / armeabi-v7a 老机 / x86_64 模拟器）。
-        // 上游凡人只发 arm64 是因为 CI 只编一份 Rust；本树三个 ABI 的
-        // libfqapi_core.so 都编了，Chaquopy 也支持这三档。
+        // 换底注记（2026-12-04）：底树口径为三架构通吃（arm64 主流机 /
+        // armeabi-v7a 老机 / x86_64 模拟器），三个 ABI 的 libfqapi_core.so
+        // 都编，Chaquopy 也支持这三档；CI 出包仍按 workflow 只出 ARM64，
+        // 凡人发版 ABI 口径在发版段定版时收口。
         ndk {
             abiFilters.clear()
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

@@ -1,4 +1,4 @@
-package com.hongmeng.fanqie
+package com.fanren.yingshi
 
 import androidx.media3.common.PlaybackParameters
 import org.junit.Assert.assertEquals

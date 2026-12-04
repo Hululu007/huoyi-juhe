@@ -1,4 +1,4 @@
-package com.hongmeng.fanqie;
+package com.fanren.yingshi;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;

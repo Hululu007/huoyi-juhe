@@ -1,4 +1,4 @@
-package com.hongmeng.fanqie
+package com.fanren.yingshi
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
