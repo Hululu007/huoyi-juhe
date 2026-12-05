@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'file_text_picker.dart';
+import 'module_install.dart';
 
 /// 选一个文件夹批量导入（2026-12-02）。
 ///
@@ -51,66 +52,94 @@ class FolderSourceImport {
   }
 }
 
-/// 应用模块插件开关（2026-12-02）。
+/// 应用模块开关（2026-12-02 立、2026-12-05 改读 FXP 账）。
 ///
-/// 形态照用户口径：像别的播放器那样，**装模块插件才有入口，装了就
+/// 形态照用户口径：像别的播放器那样，**装模块包才有入口，装了就
 /// 能在设置里自己关掉**。现在只有演员库一个模块：
-///   - 已装 = PackageManager 查得到 [actressPluginPackage]；
+///   - 已装 = 模块安装器的已装账（[FxpModuleInstaller.ledger]）
+///     里有 moduleId 为 [actressModuleId] 的记录——即用户在插件
+///     市场装的演员库模块包（actress.exe），账面版本号一并取出
+///     供设置页展示；
 ///   - 开关 = 设置 → 外观 → 应用模块 里那一行，落 SharedPreferences，
 ///     默认开；
 ///   - 底栏「演员库」= 已装 && 开关开。关掉只是不收入口，模块数据
 ///     （数据库 / 收藏 / 名单）一条不动，随时能再打开；装了也照旧
 ///     可以在底栏长按把页签隐藏。
+///
+/// 2026-12-02 的伴生 APK 探测口径（PackageManager 查
+/// com.fanren.yingshi.actressmodule）已整段退役：产品里没有任何
+/// 一条装机路会装那个 APK，探测恒空、页签被恒摘，与 FXP 模块包
+/// 的已装账互不相认（2026-12-05 诊断坐实）。
 class ActressModuleGate extends ChangeNotifier {
   ActressModuleGate._();
 
   static final ActressModuleGate instance = ActressModuleGate._();
 
-  /// 演员库模块插件包名（与 AndroidManifest 的 queries 声明一致）。
-  static const String actressPluginPackage = 'com.fanren.yingshi.actressmodule';
+  /// 本门认领的模块 id（与模块安装器认领集 fxpKnownModuleIds 对齐）。
+  static const String actressModuleId = 'actress';
+
+  /// 演员库底栏页签 id（底栏页签表 kBottomNavDefaultOrder 同值）。
+  static const String actressTabId = 'actress';
 
   static const String _visibleKey = 'actress_module_entry_visible_v1';
 
-  static const MethodChannel _channel = MethodChannel('fqapp/module_plugin');
-
-  /// 测试接缝：非 null 时用它代替原生探测。
-  static Future<String?> Function(String package)? debugProbe;
+  /// 测试接缝：非 null 时用它代替模块安装器读账。
+  static Future<Map<String, FxpModuleRecord>> Function()? debugLedgerLoader;
 
   /// 测试接缝：非 null 时用它代替 SharedPreferences。
   static Future<bool?> Function()? debugLoadVisible;
   static Future<void> Function(bool value)? debugSaveVisible;
 
   bool _loaded = false;
+  bool _installed = false;
   String? _version;
   bool _entryVisible = true;
 
   bool get loaded => _loaded;
 
-  /// 已装插件的版本号；没装是 null。
+  /// 已装模块包的版本号（账面记录，缺失时为 null）；没装是 null。
   String? get version => _version;
 
-  bool get installed => _version != null;
+  bool get installed => _installed;
 
-  /// 设置里的开关（插件没装时无意义，但值保留）。
+  /// 设置里的开关（模块没装时无意义，但值保留）。
   bool get entryVisible => _entryVisible;
 
   /// 底栏是否收「演员库」入口。
   bool get showsActressTab => installed && _entryVisible;
 
+  /// 底栏可见页签过滤：壳的实际渲染与「底部导航管理」页的
+  /// 「当前显示」共用这一口径，防两处分叉（2026-12-05 真机
+  /// 实证：管理页按 BottomNavPrefs 账列着演员库、实际底栏
+  /// 被门控摘掉，对不上）。门控显时原样返回；不显时摘掉
+  /// 演员库，其余页签顺序不动。
+  List<String> filterNavIds(List<String> ids) {
+    if (showsActressTab) return ids;
+    return [
+      for (final id in ids)
+        if (id != actressTabId) id,
+    ];
+  }
+
   Future<void> load({bool force = false}) async {
     if (_loaded && !force) return;
+    var installed = false;
     String? version;
-    final probe = debugProbe;
-    if (probe != null) {
-      version = await probe(actressPluginPackage);
-    } else {
-      try {
-        version = await _channel.invokeMethod<String>('isInstalled', {
-          'package': actressPluginPackage,
-        });
-      } catch (_) {
-        version = null;
+    try {
+      final loader = debugLedgerLoader;
+      final records = loader != null
+          ? await loader()
+          : await FxpModuleInstaller.ledger();
+      for (final record in records.values) {
+        if (record.moduleId == actressModuleId) {
+          installed = true;
+          version = record.version.isEmpty ? null : record.version;
+          break;
+        }
       }
+    } catch (_) {
+      installed = false;
+      version = null;
     }
     var visible = _entryVisible;
     try {
@@ -122,6 +151,7 @@ class ActressModuleGate extends ChangeNotifier {
         visible = prefs.getBool(_visibleKey) ?? true;
       }
     } catch (_) {}
+    _installed = installed;
     _version = version;
     _entryVisible = visible;
     _loaded = true;

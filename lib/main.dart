@@ -834,16 +834,12 @@ class _RootShellState extends State<RootShell> {
     });
   }
 
-  /// 底栏可见页签：演员库模块插件没装、或设置里关了入口时把 actress
-  /// 摘掉，其余顺序与隐藏集仍走 BottomNavPrefs。
-  List<String> get _visibleNavIds {
-    final ids = _bottomNavPrefs.visibleIds;
-    if (_actressModule.showsActressTab) return ids;
-    return [
-      for (final id in ids)
-        if (id != 'actress') id,
-    ];
-  }
+  /// 底栏可见页签：演员库模块没装、或设置里关了入口时把 actress
+  /// 摘掉，其余顺序与隐藏集仍走 BottomNavPrefs。过滤走门控的
+  /// filterNavIds——「底部导航管理」页的「当前显示」用同一
+  /// 方法，两处永不分叉（2026-12-05）。
+  List<String> get _visibleNavIds =>
+      _actressModule.filterNavIds(_bottomNavPrefs.visibleIds);
 
   /// 底部导航「演员库」tab（2026-11-30 游戏与门禁整套删除后
   /// 常开）：入口指向火蚁版整搬主页 ActressNvkuPage（首页作品
