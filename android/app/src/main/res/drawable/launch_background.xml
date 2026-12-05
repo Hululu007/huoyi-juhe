@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 冷启动窗口背景：跟 Flutter 启动页同色（#EAF1F7），不铺图片、不放
+     图标。原来是纯白，点开图标先白闪一下，用户连着提过。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background" />
+</layer-list>

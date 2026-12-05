@@ -1,0 +1,389 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
+
+import '../../models/media_item.dart';
+import '../../services/local_media_proxy.dart';
+import '../../services/poster_cache.dart';
+import '../../services/shell_proxy_url.dart';
+import '../cover_tag_chip.dart';
+import '../media_card.dart' show mediaLengthLabel;
+import 'home_design.dart';
+import '../series_detail/moyi_detail_theme.dart';
+
+String homeKindLabel(String kind) => switch (kind) {
+  'video' => '短剧',
+  'film' => '影视',
+  'manju' => '漫剧',
+  'manga' => '漫画',
+  'audio' => '听书',
+  _ => '小说',
+};
+
+IconData homeKindIcon(String kind) => switch (kind) {
+  'video' => LucideIcons.clapperboard,
+  'film' => LucideIcons.clapperboard,
+  'manju' => LucideIcons.film,
+  'manga' => LucideIcons.image,
+  'audio' => LucideIcons.headphones,
+  _ => LucideIcons.book_open,
+};
+
+/// 评分文案：整数不带小数位（`9.3分` / `9分`）。
+String homeScoreText(double score) => score == score.roundToDouble()
+    ? '${score.toStringAsFixed(0)}分'
+    : '${score.toStringAsFixed(1)}分';
+
+/// 封面图：加载失败按退避重试，总共最多 3 次尝试（首次 + 2 次重试）。
+///
+/// 背景：慢网下单张封面要十几秒，一排卡片并行拉取很容易超时/断连；
+/// 以前失败一次就定格占位图。失败由 [CachedNetworkImage.errorListener]
+/// 触发（不在 build 里起副作用），每次重试换 key 强制图片组件重新拉取——
+/// 失败不进磁盘缓存，flutter_cache_manager 失败后也会把该条从内存中的
+/// 在途表里摘掉（WebHelper 失败分支 finally 里 `_memCache.remove(key)`），
+/// 所以重建真的会重新发请求，不会重放旧错误。
+/// 封面地址为空不重试；dispose 时取消待重试的 Timer。
+class StoryCover extends StatefulWidget {
+  final MediaItem item;
+  final int cacheWidth;
+  final Alignment alignment;
+
+  /// How the poster fills its box.
+  ///
+  /// `cover` is the default: the grid cell itself is a tall 5:7 card, so
+  /// cropping a little is fine. A desktop feed card is a landscape window
+  /// instead — the same 9:16 poster laid out by width overflows several
+  /// times, leaving only the top slice visible. Pass [BoxFit.contain] there
+  /// so the whole poster fits (letterboxed black, matching the desktop
+  /// video's `VideoFit.contain`).
+  final BoxFit fit;
+
+  /// 每次失败后等多久再试，默认 2 秒、6 秒。只供测试缩短等待，产品代码不传。
+  final List<Duration> retryDelays;
+
+  /// 总尝试次数：首次 + 重试次数。
+  static const int maxAttempts = 3;
+
+  const StoryCover({
+    super.key,
+    required this.item,
+    required this.cacheWidth,
+    this.alignment = Alignment.center,
+    this.fit = BoxFit.cover,
+    this.retryDelays = const [
+      Duration(seconds: 2),
+      Duration(seconds: 6),
+    ],
+  });
+
+  @override
+  State<StoryCover> createState() => _StoryCoverState();
+}
+
+class _StoryCoverState extends State<StoryCover> {
+  int _attempt = 0;
+  Timer? _retryTimer;
+
+  @override
+  void didUpdateWidget(StoryCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.cover != widget.item.cover) {
+      _cancelRetry();
+      _attempt = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelRetry();
+    super.dispose();
+  }
+
+  void _cancelRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
+  void _onLoadError(Object _) {
+    if (!mounted) return;
+    if (widget.item.cover.isEmpty) return;
+    if (_attempt >= StoryCover.maxAttempts - 1) return;
+    if (_retryTimer != null) return; // 同一次失败只排一个重试
+    final delays = widget.retryDelays;
+    final delay = delays.isEmpty
+        ? Duration.zero
+        : delays[_attempt.clamp(0, delays.length - 1)];
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      if (!mounted) return;
+      setState(() => _attempt++);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = CustomPaint(
+      painter: _CoverArtwork(widget.item.kind),
+      child: Center(
+        child: Icon(
+          homeKindIcon(widget.item.kind),
+          color: Colors.white.withValues(alpha: 0.32),
+          size: 38,
+        ),
+      ),
+    );
+    if (widget.item.cover.isEmpty) return fallback;
+    // 蜘蛛给的封面形态不止一种：旧壳代理地址（127.0.0.1/proxy?p=）、
+    // proxy://do=py 形态（danai 加密图）、http 明文图（系统禁明文直取）、
+    // 回环 proxy 不透明形态（蜘蛛写死 9978 端口）。只解 p= 包的
+    // 老路会让后三种在手机上永远失败（深紫占位图），统一走
+    // resolveCoverUrl 换成图片组件能直接取的地址；本地代理没起
+    // 来时退化为老行为。
+    final resolved = resolveCoverUrl(
+      widget.item.cover,
+      proxyBase: LocalMediaProxy.instance.baseUrl,
+    );
+    return CachedNetworkImage(
+      // 换 key 强制重建：同一地址失败后不换 key，图片组件不会重新发请求。
+      key: ValueKey('story-cover-attempt-$_attempt'),
+      cacheManager: PosterCache.instance,
+      imageUrl: resolved.url,
+      httpHeaders: resolved.headers,
+      fit: widget.fit,
+      alignment: widget.alignment,
+      memCacheWidth: widget.cacheWidth.clamp(1, 1200),
+      fadeInDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      placeholder: (_, _) => fallback,
+      errorWidget: (_, _, _) => fallback,
+      errorListener: _onLoadError,
+    );
+  }
+}
+
+/// An original geometric cover is useful even when an upstream image fails.
+class _CoverArtwork extends CustomPainter {
+  final String kind;
+
+  const _CoverArtwork(this.kind);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final colors = switch (kind) {
+      // 影视/短剧占位走魔蚁深紫蓝渐变（与全页底同套），不再用棕色。
+      'video' ||
+      'film' => [moyiPageGradient.colors[0], moyiPageGradient.colors[2]],
+      'manju' => [const Color(0xFF8B557E), const Color(0xFF35283D)],
+      'manga' => [const Color(0xFF6F6887), const Color(0xFF343349)],
+      'audio' => [const Color(0xFF426C78), const Color(0xFF233B42)],
+      _ => [const Color(0xFF6A7964), const Color(0xFF293C35)],
+    };
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: colors,
+        ).createShader(Offset.zero & size),
+    );
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8
+      ..color = Colors.white.withValues(alpha: 0.22);
+    final center = Offset(size.width * 0.92, size.height * 0.30);
+    for (var i = 0; i < 6; i++) {
+      canvas.drawCircle(center, size.width * (0.27 + i * 0.14), line);
+    }
+    canvas.save();
+    canvas.translate(size.width * 0.17, size.height * 0.74);
+    canvas.rotate(-math.pi / 5);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(0, 0, size.width * 1.1, size.height * 0.13),
+        const Radius.circular(4),
+      ),
+      Paint()..color = moyiPurple.withValues(alpha: 0.25),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_CoverArtwork oldDelegate) => oldDelegate.kind != kind;
+}
+
+/// The one book card on the shelf.
+///
+/// 旧版是「白卡 + 阴影 + 评分角标 + 两行简介 + 彩色 chip 行」的模板卡，信息
+/// 密度高但每一层都在抢注意力。新版把封面直接铺在画布上、只留三行字：
+/// 书名、作者/评分/一句推荐理由。封面自己就是卡片，阴影和描边都不要——
+/// 画布是 #F6F6F6，封面的色块已经足够把它和背景分开。
+///
+/// 简介不进网格：网格负责扫，主视觉负责读。
+class HomeMediaCard extends StatelessWidget {
+  final MediaItem item;
+  final VoidCallback onTap;
+
+  /// Laid-out cell width. The feed already knows it (it sized the grid
+  /// delegate with it), and passing it in avoids a [LayoutBuilder] per card.
+  final double? coverWidth;
+
+  /// 副标题里带作品长度（「200万字」「共103集」）。首页的推荐卡不需要它，
+  /// 搜索结果需要——长度是判断一本书能不能读下去的关键信息。
+  final bool showLength;
+
+  const HomeMediaCard({
+    super.key,
+    required this.item,
+    required this.onTap,
+    this.coverWidth,
+    this.showLength = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final meta = _metaText(item, showLength: showLength);
+    return _CardWidth(
+      width: coverWidth,
+      builder: (width) => HomePressable(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        semanticLabel: item.title,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 5 / 7,
+              child: RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      StoryCover(
+                        item: item,
+                        cacheWidth: (width * pixelRatio).ceil(),
+                      ),
+                      // 只有带配色的角标才是促销标签；没有颜色的 tag 是
+                      // 搜索结果里的分类文字，不在封面上重复。
+                      if (item.tag case final MediaTag tag when tag.hasColors)
+                        Positioned(
+                          left: 8,
+                          top: 8,
+                          right: 8,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: CoverTagChip(
+                              key: const Key('home_card_tag'),
+                              label: tag.text,
+                              colors: tag.colorsFor(dark: palette.dark),
+                            ),
+                          ),
+                        ),
+                      if (item.ep.isNotEmpty && isVideoKind(item.kind))
+                        Positioned(
+                          left: 8,
+                          right: 8,
+                          bottom: 8,
+                          child: Align(
+                            alignment: Alignment.bottomRight,
+                            child: Text(
+                              item.ep,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                height: 1.2,
+                                fontWeight: FontWeight.w600,
+                                shadows: [
+                                  Shadow(
+                                    color: Color(0xCC000000),
+                                    blurRadius: 2,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: scaler.scale(15) * 1.35 * 2,
+              child: Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+            if (meta.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                meta,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.3,
+                  color: moyiMutedOnDark,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 作者 · 第一条推荐理由 · 评分。都是 11sp 的一行灰字，不抢书名。
+  static String _metaText(MediaItem item, {bool showLength = false}) {
+    final score = item.score;
+    final length = showLength ? mediaLengthLabel(item) : '';
+    return [
+      if (item.author.isNotEmpty) item.author,
+      if (item.recTags.isNotEmpty) item.recTags.first.text,
+      if (length.isNotEmpty) length,
+      if (score != null) homeScoreText(score),
+      if (item.author.isEmpty &&
+          item.recTags.isEmpty &&
+          score == null &&
+          item.kind != 'book')
+        homeKindLabel(item.kind),
+    ].join(' · ');
+  }
+}
+
+/// Hands the child its available width, either measured here or supplied by a
+/// caller that already knows it.
+class _CardWidth extends StatelessWidget {
+  final double? width;
+  final Widget Function(double width) builder;
+
+  const _CardWidth({required this.width, required this.builder});
+
+  @override
+  Widget build(BuildContext context) {
+    final known = width;
+    if (known != null) return builder(known);
+    return LayoutBuilder(
+      builder: (context, constraints) => builder(constraints.maxWidth),
+    );
+  }
+}

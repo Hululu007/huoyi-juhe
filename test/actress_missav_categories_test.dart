@@ -1,0 +1,207 @@
+// MissAV 分类框架（2026-11-29 自火蚁合并批搬入）纯逻辑测试：
+// - 分类集与包内 missav 蜘蛛 CATS 逐项全等（34 项原序）；
+// - 库分类名 → 框架的模糊匹配（精确/包含/数字后缀/汉字
+//   相似度 + 马赛克护栏 + 素人别名），未命中不硬塞；
+// - 映射组装：母库实测 facets 进、命中 92,317 部出
+//   （与火蚁侧同一份母库、同一口径，覆盖数必须同数）；
+// - 名单页四种筛人语义划分。
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/actress/missav_categories.dart';
+
+void main() {
+  group('分类集（与蜘蛛 CATS 全等）', () {
+    test('34 项、tid 原序与名称', () {
+      expect(kMissavCategories.length, 34);
+      expect(
+        kMissavCategories.map((c) => c.tid).toList(),
+        [
+          'chinese-subtitle', 'new', 'release', 'uncensored-leak',
+          'actresses', 'actresses/ranking', 'genres', 'makers',
+          'genres/VR', 'today-hot', 'weekly-hot', 'monthly-hot',
+          'siro', 'luxu', 'gana', 'maan', 'scute', 'ara', 'fc2',
+          'heyzo', 'tokyohot', '1pondo', 'caribbeancom',
+          'caribbeancompr', '10musume', 'pacopacomama', 'gachinco',
+          'xxxav', 'marriedslash', 'naughty4610', 'naughty0930',
+          'madou', 'twav', 'furuke',
+        ],
+      );
+      expect(kMissavCategories.first.name, '中文字幕');
+      expect(kMissavCategories[3].name, '无码流出');
+    });
+
+    test('分类行：框架原序、id 带 missav: 前缀、名字不带计数', () {
+      // 2026-11-30 10:56 用户澄清口径：分类行只删「女优一
+      // 览」「女优排行」两个（女优名单已三家合并、单列一
+      // 排是重复入口），其余分类（类型/发行商/VR/热门等）
+      // 恢复显示；分类定义全集 kMissavCategories 不动。
+      final row = missavCategoryRow();
+      final expected = [
+        for (final c in kMissavCategories)
+          if (!kMissavRowExcludedTids.contains(c.tid)) c,
+      ];
+      expect(row.length, expected.length);
+      expect(row.length, kMissavCategories.length - 2);
+      for (var i = 0; i < row.length; i++) {
+        expect(row[i].id, 'missav:${expected[i].tid}');
+        expect(row[i].name, expected[i].name);
+        expect(row[i].name, isNot(contains('·')), reason: row[i].name);
+      }
+      final names = row.map((c) => c.name).toSet();
+      expect(names, isNot(contains('女优一览')));
+      expect(names, isNot(contains('女优排行')));
+      expect(names, containsAll(['类型', '发行商', 'VR', '今日热门']));
+      expect(names, isNot(contains('国产原创')));
+      expect(names, isNot(contains('有码')));
+    });
+  });
+
+  group('名称模糊匹配（missavTidForDbName）', () {
+    test('精确命中：显示名与 slug', () {
+      expect(missavTidForDbName('中文字幕'), 'chinese-subtitle');
+      expect(missavTidForDbName('FC2'), 'fc2');
+      expect(missavTidForDbName('gana'), 'gana');
+      expect(missavTidForDbName('东京热'), 'tokyohot');
+    });
+
+    test('包含命中：无码→无码流出、VR视频区→VR、fc2ppv→fc2', () {
+      expect(missavTidForDbName('无码'), 'uncensored-leak');
+      expect(missavTidForDbName('VR视频区'), 'genres/VR');
+      expect(missavTidForDbName('fc2ppv'), 'fc2');
+    });
+
+    test('素人别名：素人有码系列→SIRO', () {
+      expect(missavTidForDbName('素人有码系列'), 'siro');
+      expect(missavTidForDbName('素人'), 'siro');
+    });
+
+    test('数字后缀命中：h4610/h0930/c0930', () {
+      expect(missavTidForDbName('h4610'), 'naughty4610');
+      expect(missavTidForDbName('h0930'), 'naughty0930');
+      expect(missavTidForDbName('c0930'), 'naughty0930');
+    });
+
+    test('汉字相似度命中：高清中字字幕→中文字幕、熟女人妻→人妻斩', () {
+      expect(missavTidForDbName('高清中字字幕'), 'chinese-subtitle');
+      expect(missavTidForDbName('熟女人妻'), 'marriedslash');
+    });
+
+    test('马赛克护栏：带码的绝不配到无码流出', () {
+      expect(missavTidForDbName('有码'), isNull);
+      expect(missavTidForDbName('日本有码'), isNull);
+      expect(missavTidForDbName('中文有码'), isNull);
+      expect(missavTidForDbName('亚洲有码原创'), isNull);
+    });
+
+    test('拉丁名不走相似度：ssis/lsp/magnet 不乱配', () {
+      expect(missavTidForDbName('ssis'), isNull);
+      expect(missavTidForDbName('lsp'), isNull);
+      expect(missavTidForDbName('magnet'), isNull);
+      expect(missavTidForDbName('mium'), isNull);
+    });
+
+    test('未命中不硬塞：国产/4K/动漫/欧美无码/中文无码', () {
+      for (final name in [
+        '国产原创', '国产', '4K', '动漫', '三级', '欧美', '其他',
+        '欧美无码', '亚洲无码原创', '中文无码',
+      ]) {
+        expect(missavTidForDbName(name), isNull, reason: name);
+      }
+    });
+  });
+
+  group('映射组装（buildMissavMapping）', () {
+    test('主分类与厂牌分开归位、未命中清单分开记', () {
+      final mapping = buildMissavMapping(
+        mains: const [
+          (name: '无码', count: 86936),
+          (name: '国产原创', count: 57180),
+          (name: '', count: 18676),
+          (name: '高清中字字幕', count: 4539),
+        ],
+        brands: const [
+          (brand: 'gana', count: 2125),
+          (brand: 'ssis', count: 1920),
+          (brand: 'h4610', count: 1837),
+        ],
+      );
+      expect(mapping.mainsFor('uncensored-leak'), ['无码']);
+      expect(mapping.mainsFor('chinese-subtitle'), ['高清中字字幕']);
+      expect(mapping.brandsFor('gana'), ['gana']);
+      expect(mapping.brandsFor('naughty4610'), ['h4610']);
+      expect(mapping.unmatchedMains.map((r) => r.name), ['国产原创']);
+      expect(mapping.unmatchedBrands.map((r) => r.brand), ['ssis']);
+      expect(mapping.hasLocal('gana'), isTrue);
+      expect(mapping.hasLocal('today-hot'), isFalse);
+    });
+
+    test('母库实测口径：五项主分类命中合计 92,317 部（18.0%）', () {
+      // 母库（双边共用合并库）主分类 facets 实测值，与火蚁
+      // 侧同一份数据同一口径：命中数必须同数。
+      final mapping = buildMissavMapping(
+        mains: const [
+          (name: '无码', count: 86936),
+          (name: '高清中字字幕', count: 4539),
+          (name: 'VR视频区', count: 438),
+          (name: '素人有码系列', count: 395),
+          (name: '熟女人妻', count: 9),
+          (name: '有码', count: 251867),
+          (name: '国产原创', count: 57180),
+        ],
+        brands: const [
+          (brand: 'fc2', count: 25129),
+          (brand: 'gana', count: 2125),
+        ],
+      );
+      var hit = 0;
+      for (final entry in mapping.mainsByTid.entries) {
+        for (final name in entry.value) {
+          hit += switch (name) {
+            '无码' => 86936,
+            '高清中字字幕' => 4539,
+            'VR视频区' => 438,
+            '素人有码系列' => 395,
+            '熟女人妻' => 9,
+            _ => 0,
+          };
+        }
+      }
+      expect(hit, 92317);
+      expect(mapping.mainsFor('uncensored-leak'), ['无码']);
+      expect(mapping.mainsFor('genres/VR'), ['VR视频区']);
+      expect(mapping.mainsFor('siro'), ['素人有码系列']);
+      expect(mapping.mainsFor('marriedslash'), ['熟女人妻']);
+      expect(mapping.brandsFor('fc2'), ['fc2']);
+      expect(mapping.brandsFor('gana'), ['gana']);
+      // 有码（带码护栏）与国产原创不硬塞。
+      expect(
+        mapping.unmatchedMains.map((r) => r.name),
+        containsAll(['有码', '国产原创']),
+      );
+    });
+  });
+
+  group('名单页筛人语义（missavPersonsSemanticsOf）', () {
+    test('四种语义划分', () {
+      expect(missavPersonsSemanticsOf('actresses'),
+          MissavPersonsSemantics.roster);
+      expect(missavPersonsSemanticsOf('actresses/ranking'),
+          MissavPersonsSemantics.ranking);
+      expect(missavPersonsSemanticsOf('today-hot'),
+          MissavPersonsSemantics.ranking);
+      expect(missavPersonsSemanticsOf('weekly-hot'),
+          MissavPersonsSemantics.ranking);
+      expect(missavPersonsSemanticsOf('monthly-hot'),
+          MissavPersonsSemantics.ranking);
+      expect(missavPersonsSemanticsOf('new'),
+          MissavPersonsSemantics.recent);
+      expect(missavPersonsSemanticsOf('release'),
+          MissavPersonsSemantics.recent);
+      expect(missavPersonsSemanticsOf('uncensored-leak'),
+          MissavPersonsSemantics.content);
+      expect(missavPersonsSemanticsOf('fc2'),
+          MissavPersonsSemantics.content);
+      expect(missavPersonsSemanticsOf('genres'),
+          MissavPersonsSemantics.content);
+    });
+  });
+}

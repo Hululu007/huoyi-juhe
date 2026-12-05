@@ -1,0 +1,1013 @@
+name: Android APK
+
+on:
+  push:
+    branches: [master, listen-follow, listen-follow-ex]
+    # 打 tag 也出包：tag 推送不走 paths 过滤（native-crypto 在
+    # v1.0.117 tag 推送时已跑过一次可作证），branches/tags 是 OR 关系，
+    # 所以加 tags 后推 v* 就会触发一次完整构建，APK 在 Artifacts 里，
+    # 并且 tag 构建还会把签名 APK 挂到该 tag 的 Release 上（不用登录
+    # 就能下载的发布页，见 apk job 末尾的 Release 步骤）。
+    tags: ['v*']
+    # 这个列表曾经在 push 和 pull_request 下各抄一份，加一条路径要改两处，
+    # 漏一处就会变成「PR 跑、master 不跑」。现在只有一个定义，PR 直接引用。
+    paths: &app_paths
+      - 'lib/**'
+      - 'android/**'
+      - 'native/**'
+      - 'rust/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - 'test/**'
+      - 'flutter_rust_bridge.yaml'
+      - 'scripts/build_rust_backend.sh'
+      - 'third_party/bytevc2/**'
+      - 'scripts/build_rust_backend.ps1'
+      - 'scripts/run_rust_host_tests.sh'
+      - 'scripts/run_rust_host_tests.ps1'
+      - 'scripts/check_native_alignment.cjs'
+      - 'scripts/check_line_budget.sh'
+      - 'scripts/generate_app_icons.py'
+      - 'scripts/verify_android_apk.py'
+      - 'scripts/verify_audio_cenc.cjs'
+      - '.github/workflows/android-apk.yml'
+      - '.cargo/config.toml'
+  pull_request:
+    # Fork PRs receive no signing secrets, so the signing step degrades to an
+    # unsigned build instead of failing; the same paths filter keeps
+    # unrelated PRs from running the full build.
+    paths: *app_paths
+  workflow_dispatch:
+    inputs:
+      engine_proto:
+        description: '额外跑引擎原型构建验证（tools/engine_proto），常规出包不受影响'
+        type: boolean
+        default: false
+      engine_mpv:
+        description: '额外构建 MPV 生产引擎包（tools/engine_mpv，需签名材料），常规出包不受影响'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # r12: 3.44.6 cannot resolve the lockfile — image_picker_ios and
+  # webview_flutter_wkwebview (transitive deps of the new image_picker /
+  # webview_flutter) require Flutter >=3.47.0.
+  # 2026-11-18: 3.50.0 to match upstream fqapp. Flutter 3.50 unifies
+  # package:flutter/material.dart with package:material_ui, which the ported
+  # reader settings import; on 3.47 the two ThemeData types do not unify.
+  FLUTTER_VERSION: '3.50.0'
+  # Pinned flutter_rust_bridge toolchain. The Rust crate, the generated bindings
+  # and the codegen binary must all be the same version.
+  FRB_VERSION: '2.13.0'
+  NDK_VERSION: '28.2.13676358'
+  CMAKE_VERSION: '3.22.1'
+  BUILD_TOOLS_VERSION: '36.0.0'
+  # Certificate the release APK must carry. The built APK is compared against
+  # this, so a package signed with the wrong key -- or not signed at all --
+  # fails here instead of being published. The matching keystore is stored
+  # as a repository secret.
+  # Round 41 replaced the signing key: builds from round 41 on carry this
+  # certificate and cannot upgrade installs signed by the earlier test key
+  # (the old install must be removed first).
+  # 2026-11-30 rename （凡人修仙观影传 → 凡人影视， new applicationId
+  # com.fanren.yingshi) replaced the key again: builds from the rename
+  # release on carry the certificate below. The renamed app is a NEW
+  # applicationId, so it installs side by side with the old app rather
+  # than upgrading it.
+  # 2026-12-03 key rotation (user ruling: rotate the signing key, keep
+  # overwrite installs, never uninstall): from the rotation release on,
+  # the APK is dual-signed under an APK Signature Scheme v3 lineage.
+  # The certificate below is the NEW key: it is the signer for API 33+
+  # devices and the identity verifiers pin. The previous certificate
+  # stays on as the signer for API 24-32 and as the lineage root; its
+  # digest moves to LEGACY_SIGNER_SHA256 so both pins stay explicit.
+  # See docs/release-signing.md.
+  RELEASE_SIGNER_SHA256: '525d35c64cd4f6ad561b33e534ce448210678e6bd115894b6dc745e48ec58b3b'
+  # The pre-rotation release certificate (rename release through
+  # 20261202+5). Installed devices carry this signer, so the rotation
+  # lineage must start from it and the legacy keystore secret must keep
+  # matching it; the verifier asserts both.
+  LEGACY_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
+  FQAPP_USE_MAVEN_MIRRORS: 'false'
+  # workers.max / CMAKE_BUILD_PARALLEL_LEVEL stay at 2. Raising them to 4 was
+  # measured and made things WORSE on the 4-vCPU / 16 GB runner: the release APK
+  # compile went 220s -> 342s and :app:testDebugUnitTest 66s -> 91s, i.e. the
+  # extra workers only added memory pressure and context switching. The runner
+  # has 4 cores but the R8 + resource-shrink + CMake phases are not short enough
+  # tasks to benefit from over-subscription.
+  # kotlin.incremental is forced back on: gradle.properties disables it to dodge
+  # a Windows file-locking bug ("Could not close incremental caches"), and CI is
+  # Linux-only. A system property overrides the gradle.properties entry.
+  GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m" -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false -Dkotlin.incremental=true'
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  CARGO_BUILD_JOBS: '2'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    # 60 -> 120 in round 43: the bytevc2 FFmpeg compile step added above
+    # needs headroom on top of the Rust + Flutter builds.
+    timeout-minutes: 120
+    permissions:
+      # The tag Release step at the end of this job creates a Release and
+      # uploads assets; the workflow-level default is read-only, so this
+      # job overrides it. The dart-gate job keeps the read-only default.
+      contents: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - name: Check out app source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      # Round 7 built the APK (app-release-unsigned.apk) but failed on the
+      # final copy into flutter-apk: the runner disk was full (No space left
+      # on device). This build is heavy (Rust host + Android targets, Gradle
+      # caches, Chaquopy Python env), so reclaim space up front from
+      # preinstalled software this workflow never uses. The Android SDK and
+      # NDK are untouched; every toolchain this workflow needs (Rust, Java,
+      # Node, Flutter, Python 3.11) is installed by its own later step.
+      - name: Free runner disk space for the build
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache
+          df -h
+
+      # The version-monotonicity gate below reads `git tag --list 'v*'`. A
+      # default checkout is `--depth=1 --no-tags`, so that list comes back
+      # EMPTY and the gate silently passes on every branch and PR build. Worse,
+      # `fetch-tags: true` does not fix it: actions/checkout still passes
+      # --depth=1, and a shallow fetch with --tags resolves only the tags
+      # reachable from the fetched tip. An explicit fetch is what actually
+      # materialises the historical tags (verified: 0 tags after a depth-1
+      # --no-tags clone, 8 after `git fetch --tags`). The full .git is 14 MB,
+      # so fetching tags costs seconds.
+      - name: Fetch version tags for the monotonicity gate
+        working-directory: app
+        run: |
+          git fetch --tags --force origin '+refs/tags/v*:refs/tags/v*' \
+            || git fetch --tags --force origin \
+            || true # private repo + persist-credentials:false: fetch cannot auth; degrade loudly below
+          count="$(git tag --list 'v*' | wc -l)"
+          if [ "$count" -eq 0 ]; then
+            # Not fatal: the gate downstream degrades to "no tag to compare
+            # against". Say so loudly instead of passing silently, which is
+            # exactly how this gate was dead before.
+            echo '::warning::No v* tags are visible; the version-monotonicity gate cannot run.'
+          else
+            printf 'Visible v* tags: %s (highest: %s)\n' \
+              "$count" "$(git tag --list 'v*' --sort=-v:refname | head -1)"
+          fi
+
+      - name: Compute artifact identifiers
+        id: artifact-ids
+        run: |
+          # Placed right after checkout so the failure-diagnostics upload can
+          # use the same identifiers even when the build fails early.
+          # Artifact names reject '/', which a PR ref (123/merge) contains,
+          # so sanitize the ref. run_number stays so re-runs never collide.
+          printf 'safe_ref=%s\n' "${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+          printf 'short_sha=%s\n' "${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate version tag
+        if: github.ref_type == 'tag'
+        run: |
+          # A version tag must be a plain semver triple (v1.2.3): the APK's
+          # versionName is compared against the tag below, and anything else
+          # (v1.2, v1.2.3-rc.1, a typo) would silently ship a mismatched build.
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version tag must match v<major>.<minor>.<patch> (got '$GITHUB_REF_NAME')" >&2
+            exit 1
+          fi
+          printf 'Building version tag %s (expected versionName %s)\n' \
+            "$GITHUB_REF_NAME" "${GITHUB_REF_NAME#v}"
+
+      # The product build has no private backend checkout and no extra
+      # toolchain. The golden vectors in rust/testdata/ are checked in and
+      # are never an input to this workflow.
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # Pinned to the exact stable release (1.99.1 as of 2026-10-16),
+          # not the floating `stable` channel: a new stable must not silently
+          # change the toolchain a release was built with. Bump deliberately.
+          toolchain: '1.99.1'
+          targets: aarch64-linux-android, armv7-linux-androideabi
+          components: rustfmt, clippy
+
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: app/rust
+
+      - name: Cache flutter_rust_bridge_codegen
+        id: frb-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/flutter_rust_bridge_codegen
+          # The lockfile pins the codegen binary's exact transitive
+          # dependency tree: without its hash a stale cached binary would
+          # survive a lockfile change that should have rebuilt it.
+          # (Checkout path is app/, so the hash path is repo-root-relative.)
+          key: frb-codegen-${{ env.FRB_VERSION }}-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
+
+      - name: Install flutter_rust_bridge_codegen
+        if: steps.frb-cache.outputs.cache-hit != 'true'
+        # Swatinem/rust-cache also restores ~/.cargo/bin, so a codegen-cache key
+        # miss (any change to rust/Cargo.lock) can still find an older binary
+        # there; --force keeps the install working either way.
+        run: cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked --force
+
+      # `cache: gradle` is deliberately NOT set: setup-gradle below owns the
+      # Gradle User Home cache, and setup-java's own Gradle cache would fight
+      # it (the setup-gradle docs tell you to avoid running both). setup-java
+      # now only provisions the JDK.
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Gradle's first-party action. Compared with setup-java's dependency-only
+      # cache it also restores the local build cache (caches/build-cache-1) and
+      # the compiled build scripts / transformed jars, which is what actually
+      # makes the second and later `flutter build apk` runs cheap. The release
+      # build reuses every cacheable task output (R8, resource shrink, CMake
+      # objects for shortplay_crypto) instead of redoing them.
+      # Cache writes are limited to master by default; PRs read only, which is
+      # the behaviour we want for a public repo's cache budget.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@07d1f8453baaff67fb503883367f8b13e6158a54 # v6.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      # Only the components the runner image lacks are downloaded. The
+      # ubuntu-24.04 image already ships build-tools 36.0.0, platforms;android-36
+      # and several NDK/CMake revisions, but never the exact pinned pair below
+      # (28.2.x is not among 27.3/29/30; 3.22.1 is not among 3.31/4.1). Asking
+      # sdkmanager for the already-present packages costs network round-trips for
+      # no downloads, so they are dropped. Each missing piece is cached on its own
+      # key: an NDK bump must not invalidate the CMake entry (and vice versa).
+      # The runner image's Android SDK root, spelled out instead of using
+      # ${{ env.ANDROID_HOME }}: that variable is injected into the job at RUN
+      # time, while `${{ }}` is expanded at PARSE time, so it evaluated to an
+      # empty string and the cache paths silently became /ndk/... and /cmake/...
+      # (actions/cache then refused to save -- "Path(s) specified in the action
+      # for caching do(es) not exist" -- so these caches never worked at all).
+      # This is the path actions/runner-images documents for ubuntu-24.04.
+      - name: Cache the pinned NDK
+        id: ndk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
+          key: android-ndk-${{ env.NDK_VERSION }}-${{ runner.os }}
+
+      - name: Cache the pinned CMake
+        id: cmake-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /usr/local/lib/android/sdk/cmake/${{ env.CMAKE_VERSION }}
+          key: android-cmake-${{ env.CMAKE_VERSION }}-${{ runner.os }}
+
+      - name: Install the missing Android SDK components
+        run: |
+          sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager_bin" --licenses < <(yes) > /dev/null
+          missing=()
+          # A cache hit means the directory is already on disk; re-running
+          # sdkmanager for it would be a pure no-op download check.
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            missing+=("ndk;$NDK_VERSION")
+          fi
+          if [ ! -d "$ANDROID_HOME/cmake/$CMAKE_VERSION" ]; then
+            missing+=("cmake;$CMAKE_VERSION")
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            "$sdkmanager_bin" "${missing[@]}"
+          else
+            printf 'NDK %s and CMake %s restored from cache; nothing to install.\n' \
+              "$NDK_VERSION" "$CMAKE_VERSION"
+          fi
+          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$NDK_VERSION" >> "$GITHUB_ENV"
+          flutter config --android-sdk "$ANDROID_HOME" --no-analytics
+
+      - name: Check the Web assets, audio diagnostics, Rust build scripts, and .so freshness
+        run: >-
+          node --test test/web_assets_test.cjs
+          test/verify_audio_cenc_test.cjs
+          test/build_rust_backend_scripts_test.cjs
+          test/check_native_alignment_test.cjs
+          test/check_so_freshness_test.cjs
+
+      # rustfmt follows `mod` declarations, so a plain `cargo fmt --all` also
+      # checks rust/src/frb_generated.rs -- codegen output that no human edits.
+      # That file does not round-trip through rustfmt, so `--all` fails on a
+      # clean tree and blocks every build, including a contributor's first one.
+      # `--config skip_children` on the crate root is NOT a fix: it stops at the
+      # root file and silently passes even when a hand-written module is
+      # misformatted. So instead we enumerate the tracked hand-written sources
+      # and check each on its own, which keeps the gate real while leaving the
+      # generated bindings to the reproducibility check further down.
+      - name: Resolve Dart package dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Rust formatting
+        run: |
+          mapfile -t sources < <(
+            git ls-files -- 'rust/**/*.rs' 'rust/*.rs' | grep -v 'frb_generated\.rs$'
+          )
+          if [ "${#sources[@]}" -eq 0 ]; then
+            echo 'No hand-written Rust sources found; refusing to pass an empty gate.' >&2
+            exit 1
+          fi
+          printf 'Checking %d hand-written Rust sources (generated bindings excluded).\n' \
+            "${#sources[@]}"
+          failed=0
+          for source in "${sources[@]}"; do
+            # One file per invocation, with child traversal off: a bare
+            # `rustfmt lib.rs` follows `mod frb_generated;` and would re-check the
+            # bindings, while `skip_children` on the crate root would skip every
+            # other module too. Per-file, each hand-written source is checked
+            # exactly once and each child is covered by its own loop iteration.
+            if ! rustfmt --check --edition 2021 --config skip_children=true "$source"; then
+              printf 'Misformatted: %s\n' "$source" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Rust lints
+        run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Rust tests (signing, device crypto, protocol vectors)
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+      # The host build is what the real Dart -> FRB -> Rust integration tests
+      # load; without it those tests are reported as skipped, never as passed.
+      - name: Build the host Rust core for the FFI integration tests
+        run: cargo build --manifest-path rust/Cargo.toml
+
+      - name: Host FFI integration tests (Dart -> FRB -> Rust, mock upstream)
+        run: bash scripts/run_rust_host_tests.sh --skip-build
+
+      - name: Generate the bridge bindings and verify they are reproducible
+        run: |
+          # Content-hash the generated tree instead of using `git diff`: rust/ and
+          # lib/src/ can be untracked in a fresh checkout, where git diff compares
+          # nothing at all and the check would silently pass.
+          mkdir -p build/ci-artifacts
+          digest() {
+            find rust/src/frb_generated.rs lib/src/rust -type f -print0 \
+              | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1
+          }
+          before="$(digest)"
+          flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+          after="$(digest)"
+          printf 'generated bindings digest (before): %s\n' "$before"
+          printf 'generated bindings digest (after):  %s\n' "$after"
+          if [ "$before" != "$after" ]; then
+            echo 'Generated bindings are stale: commit the output of flutter_rust_bridge_codegen.' >&2
+            exit 1
+          fi
+          {
+            printf 'bindings_sha256=%s\n' "$after"
+          } > build/ci-artifacts/bindings-digest.txt
+
+      - name: Compile the Rust core for Android (ARM64 + ARMv7)
+        run: bash scripts/build_rust_backend.sh --skip-codegen
+
+      - name: Compile the bytevc2 transcoder for Android (ARM64)
+        # Round 43: the transcoder .so is gitignored like the Rust core and
+        # must be compiled before the APK build, or the bytevc2 verify page
+        # finds nothing extracted on device. Same pinned NDK as the Rust
+        # core; output lands in android/app/src/main/jniLibs/arm64-v8a/.
+        run: bash third_party/bytevc2/build.sh android arm64
+
+      - name: Check the Android Rust core libraries
+        run: |
+          mkdir -p build/ci-artifacts
+          # Both ABIs are built by the script above; each library gets the
+          # same gates (bridge symbols exported, 16 KiB ELF layout).
+          for abi in arm64-v8a armeabi-v7a; do
+            so=android/app/src/main/jniLibs/$abi/libfqapi_core.so
+            test -s "$so"
+            nm_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+            "$nm_bin" --dynamic --defined-only "$so" > "build/ci-artifacts/rust-core-symbols-$abi.txt"
+            # flutter_rust_bridge entry points must be exported for dart:ffi.
+            for symbol in frb_get_rust_content_hash store_dart_post_cobject; do
+              if ! grep -Eq "[[:space:]]${symbol}$" "build/ci-artifacts/rust-core-symbols-$abi.txt"; then
+                echo "Missing Rust bridge symbol in $abi: $symbol" >&2
+                exit 1
+              fi
+            done
+            # 16 KiB page alignment is required by Android 15+. The check runs
+            # through scripts/check_native_alignment.cjs -- the same script the
+            # APK verifier uses on the packaged libraries -- so there is one
+            # definition of "aligned": every LOAD segment p_align >= 16 KiB,
+            # power-of-two, with offset/address congruent mod 16 KiB. The old
+            # inline `readelf | grep LOAD.*0x4000$` only eyeballed one field
+            # and could pass a library misaligned in the other dimensions.
+            # The readelf dump stays as a diagnostics artifact.
+            readelf_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+            "$readelf_bin" -l "$so" > "build/ci-artifacts/rust-core-program-headers-$abi.txt"
+            node scripts/check_native_alignment.cjs "$so"
+          done
+
+      # A contributor or fork has no access to the release keystore secrets, and
+      # a hard failure here would make the workflow README recommends unusable
+      # for exactly the audience most likely to run it. So the gate degrades:
+      # with the secrets present the release identity is restored and pinned,
+      # without them the build continues and produces an UNSIGNED package. The
+      # pin is still enforced whenever a signature exists, so a package can
+      # never quietly ship under the public debug key.
+      - name: Restore the release signing identity
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          # The rotation (new) key, restored the same way when its secrets
+          # exist. A fork or PR has neither set; the legacy-only path below
+          # keeps those builds working with the pre-rotation single-key
+          # form, loudly labelled as such.
+          KEYSTORE_V2_BASE64: ${{ secrets.RELEASE_KEYSTORE_V2_BASE64 }}
+          STORE_PASSWORD_V2: ${{ secrets.RELEASE_STORE_PASSWORD_V2 }}
+          KEY_ALIAS_V2: ${{ secrets.RELEASE_KEY_ALIAS_V2 }}
+          KEY_PASSWORD_V2: ${{ secrets.RELEASE_KEY_PASSWORD_V2 }}
+        run: |
+          missing=()
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '::warning::No release signing secrets (%s); building an UNSIGNED package. It installs for inspection only and cannot be upgraded onto a signed build.\n' \
+              "$(IFS=,; printf '%s' "${missing[*]}")"
+            printf 'has_release_signing=false\n' >> "$GITHUB_OUTPUT"
+            printf 'has_rotation_signing=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          signing_path="$RUNNER_TEMP/fqapp-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_path"
+          actual_signer="$(keytool -exportcert -keystore "$signing_path" \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
+          if [[ "$actual_signer" != "$LEGACY_SIGNER_SHA256" ]]; then
+            # Wrong-key is a real defect, not a missing capability: fail loudly
+            # rather than shipping a package the maintainer cannot upgrade.
+            # The legacy keystore must keep holding the pre-rotation
+            # certificate: installed devices carry it and the rotation
+            # lineage starts from it.
+            echo 'The signing secret does not contain the expected legacy release certificate.' >&2
+            echo "::error::Expected $LEGACY_SIGNER_SHA256 but the secret holds $actual_signer" >&2
+            exit 1
+          fi
+          {
+            printf 'RELEASE_KEYSTORE_FILE=%s\n' "$signing_path"
+            printf 'RELEASE_STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
+            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          # Both branches must publish this. Leaving the success path unset makes
+          # the reporting step read an empty value and describe a signed package
+          # as an unsigned one, which is worse than either answer being wrong.
+          printf 'has_release_signing=true\n' >> "$GITHUB_OUTPUT"
+          printf 'Verified legacy release signing certificate: %s\n' "$actual_signer"
+          # The rotation key is a second, independent identity. Its absence
+          # degrades to the pre-rotation single-key form (with a warning the
+          # release checklist treats as a blocker for a rotation release);
+          # a WRONG rotation key fails loudly, same as the legacy key.
+          missing_v2=()
+          for name in KEYSTORE_V2_BASE64 STORE_PASSWORD_V2 KEY_ALIAS_V2 KEY_PASSWORD_V2; do
+            [[ -n "${!name}" ]] || missing_v2+=("$name")
+          done
+          if [ "${#missing_v2[@]}" -gt 0 ]; then
+            printf '::warning::No rotation signing secrets (%s); building the PRE-ROTATION single-key form. A rotation release must not ship from this build.\n' \
+              "$(IFS=,; printf '%s' "${missing_v2[*]}")"
+            printf 'has_rotation_signing=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          signing_v2_path="$RUNNER_TEMP/fqapp-release-v2.jks"
+          printf '%s' "$KEYSTORE_V2_BASE64" | base64 --decode > "$signing_v2_path"
+          actual_signer_v2="$(keytool -exportcert -keystore "$signing_v2_path" \
+            -storepass "$STORE_PASSWORD_V2" -alias "$KEY_ALIAS_V2" | sha256sum | cut -d ' ' -f 1)"
+          if [[ "$actual_signer_v2" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo 'The rotation signing secret does not contain the expected new release certificate.' >&2
+            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer_v2" >&2
+            exit 1
+          fi
+          {
+            printf 'RELEASE_KEYSTORE_V2_FILE=%s\n' "$signing_v2_path"
+            printf 'RELEASE_STORE_PASSWORD_V2=%s\n' "$STORE_PASSWORD_V2"
+            printf 'RELEASE_KEY_ALIAS_V2=%s\n' "$KEY_ALIAS_V2"
+            printf 'RELEASE_KEY_PASSWORD_V2=%s\n' "$KEY_PASSWORD_V2"
+          } >> "$GITHUB_ENV"
+          printf 'has_rotation_signing=true\n' >> "$GITHUB_OUTPUT"
+          printf 'Verified rotation signing certificate: %s\n' "$actual_signer_v2"
+
+      # Analysis/tests now live in the `dart-gate` job, which runs in parallel
+      # with this one. Two reasons it moved out:
+      #   1. It is the single largest step (~5.5 min of a ~14 min run) and it
+      #      shares no inputs with the Rust cross-compile or the Gradle build,
+      #      so running it inside this job serialised work that can overlap.
+      #   2. `flutter test` registers the dev-only integration_test plugin, so
+      #      this release build had to re-resolve packages afterwards to keep
+      #      that module out of release registration. With the tests in another
+      #      job that hazard no longer exists on this path.
+      # The trade-off is one extra Flutter SDK install on the gate's runner;
+      # the pub get below still has to run because the release build needs the
+      # resolved package config and the regenerated plugin registrant.
+      # Chaquopy builds the embedded Python environment at compile time:
+      # android/app/build.gradle.kts pins version 3.11 and installs pip
+      # requirements into the APK. The runner image does not ship Python
+      # 3.11, so install it explicitly; without it the Gradle task
+      # installReleasePythonRequirements fails with "Couldn't find Python 3.11".
+      - name: Set up Python 3.11 for Chaquopy
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Compile release APK (ARM64 only)
+        # Single architecture: arm64-v8a only. Chaquopy requires
+        # ndk.abiFilters, which AGP rejects whenever per-ABI splits are
+        # set, so no per-ABI split is used. Keep pub enabled to
+        # regenerate the release plugin registrant after tests.
+        run: |
+          flutter build apk --release --target-platform android-arm64
+          # Normalize the output name: a single-ABI build normally yields
+          # app-arm64-v8a-release.apk, but fall back to the fat name if
+          # the Flutter tool ever emits app-release.apk instead.
+          if [ ! -f build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ] && [ -f build/app/outputs/flutter-apk/app-release.apk ]; then
+            cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          fi
+
+      # Key rotation (2026-12-03 ruling): Gradle signs with the legacy key
+      # only -- its signing DSL cannot attach a v3 lineage -- so the
+      # release APK is re-signed here with both keys. The lineage is
+      # generated in-runner from the two keystore secrets and never
+      # leaves the runner: it is a public proof structure (the two keys
+      # sign it on the spot), and it can be read back from any shipped
+      # APK with `apksigner lineage --print-certs`. The legacy key's
+      # private half therefore never exists outside CI Secrets. See
+      # docs/release-signing.md for the material route and its fallback.
+      - name: Re-sign the release APK with the rotation lineage
+        env:
+          HAS_ROTATION_SIGNING: ${{ steps.signing.outputs.has_rotation_signing }}
+        run: |
+          case "$HAS_ROTATION_SIGNING" in
+            true) ;;
+            false)
+              echo '::warning::Rotation key was not restored; the APK keeps the pre-rotation single-key signature. A rotation release must not ship from this build.'
+              exit 0
+              ;;
+            *)
+              echo "::error::The signing step did not report has_rotation_signing (got '$HAS_ROTATION_SIGNING')" >&2
+              exit 1
+              ;;
+          esac
+          apksigner="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+          apk_path='build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'
+          lineage_path="$RUNNER_TEMP/fqapp-rotation-lineage.bin"
+          "$apksigner" rotate --out "$lineage_path" \
+            --old-signer --ks "$RELEASE_KEYSTORE_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --new-signer --ks "$RELEASE_KEYSTORE_V2_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD_V2 --key-pass env:RELEASE_KEY_PASSWORD_V2 \
+              --ks-key-alias "$RELEASE_KEY_ALIAS_V2"
+          rotated="$RUNNER_TEMP/app-arm64-v8a-release-rotated.apk"
+          "$apksigner" sign \
+            --ks "$RELEASE_KEYSTORE_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --next-signer --ks "$RELEASE_KEYSTORE_V2_FILE" \
+              --ks-pass env:RELEASE_STORE_PASSWORD_V2 --key-pass env:RELEASE_KEY_PASSWORD_V2 \
+              --ks-key-alias "$RELEASE_KEY_ALIAS_V2" \
+            --lineage "$lineage_path" \
+            --out "$rotated" "$apk_path"
+          cp "$rotated" "$apk_path"
+          cp "$rotated.idsig" "$apk_path.idsig"
+          rm -f "$rotated" "$rotated.idsig"
+          # Coarse self-check only; the verifier step below asserts the
+          # schemes, the lineage contents, and both certificates properly.
+          "$apksigner" verify --verbose "$apk_path" | grep -q 'Verified using v3.1 scheme (APK Signature Scheme v3.1): true'
+          printf 'Re-signed %s with the rotation lineage (legacy %s -> current %s).\n' \
+            "$apk_path" "$LEGACY_SIGNER_SHA256" "$RELEASE_SIGNER_SHA256"
+
+      - name: Test Android runtime boundaries
+        working-directory: app/android
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
+
+      - name: Verify APK contents, signing, and 16 KiB alignment
+        env:
+          HAS_RELEASE_SIGNING: ${{ steps.signing.outputs.has_release_signing }}
+          HAS_ROTATION_SIGNING: ${{ steps.signing.outputs.has_rotation_signing }}
+        run: |
+          # Treat an unset value as a hard error rather than as "unsigned": an
+          # empty value means the output was never published, and silently
+          # reading that as "no signature" would quietly relax the gate on a
+          # release build. The signer pin follows the form the build
+          # actually produced: a rotation build is pinned to the new
+          # certificate plus the lineage that must start at the legacy
+          # one; a legacy-only build (no rotation secrets) is pinned to
+          # the legacy certificate it was really signed with.
+          case "$HAS_RELEASE_SIGNING:$HAS_ROTATION_SIGNING" in
+            true:true)
+              signer_args=(--expected-signer-sha256 "$RELEASE_SIGNER_SHA256"
+                           --expected-lineage-from-sha256 "$LEGACY_SIGNER_SHA256") ;;
+            true:false)
+              signer_args=(--expected-signer-sha256 "$LEGACY_SIGNER_SHA256") ;;
+            false:false) signer_args=(--allow-unsigned) ;;
+            *)
+              echo "::error::The signing step did not report both signing outputs (got has_release_signing='$HAS_RELEASE_SIGNING', has_rotation_signing='$HAS_ROTATION_SIGNING')" >&2
+              exit 1
+              ;;
+          esac
+          # Tag builds must carry exactly the version the tag names; branch
+          # and PR builds skip the assertion (no tag to compare against).
+          # Version monotonicity. The two consistency gates (pubspec vs About,
+          # and the tag assertion below) both pass on a *full revert* - f39daa5
+          # followed by c3c858b moved both files back together - so the version
+          # could silently go backwards. Compare against the highest existing
+          # tag instead. Skipped when no tag is available in this checkout.
+          version_name="$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*([^+]+).*/\1/')"
+          highest_tag="$(git tag --list 'v*' --sort=-v:refname | head -1)"
+          if [ -n "$highest_tag" ] && [ -n "$version_name" ]; then
+            highest_version="${highest_tag#v}"
+            lowest="$(printf '%s\n%s\n' "$version_name" "$highest_version" | sort -V | head -1)"
+            if [ "$lowest" = "$version_name" ] && [ "$version_name" != "$highest_version" ]; then
+              echo "::error::pubspec version $version_name is below the highest tag $highest_tag" >&2
+              exit 1
+            fi
+          fi
+          version_args=()
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            # Tag shape was validated above; strip the leading v.
+            version_args=(--expected-version-name "${GITHUB_REF_NAME#v}")
+          fi
+          # The fingerprint is only asserted when a release signature was
+          # actually applied. Without the secrets the package is unsigned, so
+          # pinning a certificate there could never pass; every other check
+          # (16 KiB alignment, packaged native libraries) still runs.
+          # The single arm64-v8a APK is verified with its own ABI.
+          for abi in arm64-v8a; do
+            python3 scripts/verify_android_apk.py \
+              --apk "build/app/outputs/flutter-apk/app-$abi-release.apk" \
+              --abi "$abi" \
+              --build-tools "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION" \
+              "${signer_args[@]}" \
+              "${version_args[@]}" \
+              --report-dir "build/ci-artifacts/verification/$abi"
+            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "build/ci-artifacts/app-$abi-release.apk"
+          done
+          {
+            printf 'App commit: %s\n' "$GITHUB_SHA"
+            printf 'Rust core: fqapi_core (flutter_rust_bridge %s)\n' "$FRB_VERSION"
+            for abi in arm64-v8a armeabi-v7a; do
+              printf 'Rust core library SHA-256 (%s): ' "$abi"
+              sha256sum "android/app/src/main/jniLibs/$abi/libfqapi_core.so"
+            done
+            if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
+              if [ "$HAS_ROTATION_SIGNING" = "true" ]; then
+                printf 'Release signer SHA-256 (API 33+): %s\n' "$RELEASE_SIGNER_SHA256"
+                printf 'Release signer SHA-256 (API 24-32, lineage root): %s\n' "$LEGACY_SIGNER_SHA256"
+                printf 'Signing form: v3 key rotation (dual-signed, with lineage)\n'
+              else
+                printf 'Release signer SHA-256: %s\n' "$LEGACY_SIGNER_SHA256"
+                printf 'Signing form: pre-rotation single key\n'
+              fi
+            else
+              printf 'Release signer: none (UNSIGNED build -- inspection only)\n'
+            fi
+            printf 'NDK: %s\nCMake: %s\nAndroid Build Tools: %s\n' "$NDK_VERSION" "$CMAKE_VERSION" "$BUILD_TOOLS_VERSION"
+            flutter --version
+            cargo --version
+            rustc --version
+            java -version 2>&1
+          } > build/ci-artifacts/build-info.txt
+
+      - name: Check APK size and Android media boundary
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import zipfile
+          rows = []
+          for abi in ('arm64-v8a',):
+              apk = pathlib.Path(f'build/app/outputs/flutter-apk/app-{abi}-release.apk')
+              with zipfile.ZipFile(apk) as archive:
+                  native = [name for name in archive.namelist() if name.startswith('lib/') and name.endswith('.so')]
+              # 2026-11-30 多内核定版后更新本门：MPV/media_kit 原生库是用户
+              # 点名要进包的第二内核（EXO/MPV/MDK 三核），不再算越界；真正
+              # 要拦的是已按令退役的 IJK 三件与已拆除的 TG 原生库 libtdjson。
+              unexpected = [name for name in native if any(token in name.lower() for token in ('ijk', 'libtdjson'))]
+              if unexpected:
+                  raise SystemExit(f'Android must not ship retired IJK or Telegram native libraries: {unexpected}')
+              rows.append({'abi': abi, 'size_bytes': apk.stat().st_size, 'native_libraries': native})
+          print(json.dumps(rows, indent=2))
+          pathlib.Path('build/ci-artifacts/android-media-boundary.json').write_text(json.dumps(rows, indent=2))
+          PY
+
+      - name: Upload ARM64 APK and verification reports
+        id: artifact-arm64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          # Artifacts expire after retention-days (14 days here, unchanged);
+          # download promptly -- the name carries the ref and commit so a
+          # tag build is distinguishable from a master build.
+          name: fqapp-arm64-${{ steps.artifact-ids.outputs.safe_ref }}-${{ steps.artifact-ids.outputs.short_sha }}-${{ github.run_number }}
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            app/build/ci-artifacts/app-arm64-v8a-release.apk
+            app/build/ci-artifacts/android-media-boundary.json
+            app/build/ci-artifacts/build-info.txt
+            app/build/ci-artifacts/rust-core-symbols-arm64-v8a.txt
+            app/build/ci-artifacts/rust-core-program-headers-arm64-v8a.txt
+            app/build/ci-artifacts/verification/arm64-v8a/*.json
+            app/build/ci-artifacts/verification/arm64-v8a/*.sha256
+            app/build/ci-artifacts/verification/arm64-v8a/*.log
+
+      # Tag builds publish a no-login download page: the verified, signed
+      # APK is attached to the tag's GitHub Release, which anyone can
+      # download without signing in. Branch/PR builds skip this step
+      # entirely, and an unsigned build never publishes (the signing
+      # guard below), so a fork's tag build cannot ship a package that
+      # looks like a formal release.
+      - name: Publish the signed APK to the tag's Release
+        if: github.ref_type == 'tag' && steps.signing.outputs.has_release_signing == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release_dir="$RUNNER_TEMP/release-assets"
+          mkdir -p "$release_dir"
+          apk_name="huoyi-juhe-${GITHUB_REF_NAME}-arm64.apk"
+          cp "build/ci-artifacts/app-arm64-v8a-release.apk" "$release_dir/$apk_name"
+          cp build/ci-artifacts/build-info.txt "$release_dir/"
+          (cd "$release_dir" && sha256sum "$apk_name" > "$apk_name.sha256")
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Re-run of a tag build: the Release already exists, refresh
+            # its assets instead of failing on a duplicate create.
+            gh release upload "$GITHUB_REF_NAME" --clobber \
+              "$release_dir/$apk_name" "$release_dir/$apk_name.sha256" \
+              "$release_dir/build-info.txt"
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "凡人影视 ${GITHUB_REF_NAME}" \
+              --notes "App commit: $GITHUB_SHA. Release signer SHA-256: $RELEASE_SIGNER_SHA256. 与前轮同一签名，可覆盖安装。" \
+              "$release_dir/$apk_name" "$release_dir/$apk_name.sha256" \
+              "$release_dir/build-info.txt"
+          fi
+
+      - name: Retain diagnostics if a build or APK check fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          # Diagnostics expire after 7 days (unchanged); same ref/sha naming
+          # as the main artifact so a failed run stays identifiable.
+          name: fqapp-apk-diagnostics-${{ steps.artifact-ids.outputs.safe_ref }}-${{ steps.artifact-ids.outputs.short_sha }}-${{ github.run_number }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            app/build/ci-artifacts/rust-core-symbols-*.txt
+            app/build/ci-artifacts/rust-core-program-headers-*.txt
+            app/build/ci-artifacts/verification/*/*.json
+            app/build/ci-artifacts/verification/*/*.log
+
+      - name: Write download summary
+        env:
+          ARTIFACT_URL_ARM64: ${{ steps.artifact-arm64.outputs.artifact-url }}
+          HAS_RELEASE_SIGNING: ${{ steps.signing.outputs.has_release_signing }}
+          HAS_ROTATION_SIGNING: ${{ steps.signing.outputs.has_rotation_signing }}
+        run: |
+          {
+            printf '[下载 ARM64 APK 和校验报告](%s)\n\n' "$ARTIFACT_URL_ARM64"
+            printf 'App commit: `%s`  \n' "$GITHUB_SHA"
+            printf 'Rust core: `fqapi_core` (flutter_rust_bridge `%s`)\n\n' "$FRB_VERSION"
+            printf 'Rust core library SHA-256 (arm64-v8a): `%s`\n\n' \
+              "$(sha256sum android/app/src/main/jniLibs/arm64-v8a/libfqapi_core.so | cut -d ' ' -f 1)"
+            # Only a build that actually restored the release signing identity
+            # may claim the formal release signature. Anything else (missing
+            # secrets, fork PR) is unsigned: say so plainly, print no
+            # formal-signature fingerprint, and warn it cannot upgrade a
+            # signed install.
+            if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
+              if [ "$HAS_ROTATION_SIGNING" = "true" ]; then
+                printf 'Release signer SHA-256 (API 33+): `%s`  \n' "$RELEASE_SIGNER_SHA256"
+                printf 'Release signer SHA-256 (API 24-32, lineage root): `%s`\n\n' "$LEGACY_SIGNER_SHA256"
+                printf '使用正式 release 签名（v3 密钥轮换双签，带 lineage，可从旧签名版本覆盖安装）。已验证 Rust 核心库与 APK ZIP 的 16 KiB 对齐；设备播放仍需实测。\n'
+              else
+                printf 'Release signer SHA-256: `%s`\n\n' "$LEGACY_SIGNER_SHA256"
+                printf '使用正式 release 签名（轮换前单钥形态）。已验证 Rust 核心库与 APK ZIP 的 16 KiB 对齐；设备播放仍需实测。\n'
+              fi
+            else
+              printf '未签名（UNSIGNED）构建，仅供检查。\n\n'
+              printf '未使用正式 release 签名，不可覆盖安装到已签名版本；如需安装请先卸载已签名版本。\n\n'
+              printf '已验证 Rust 核心库与 APK ZIP 的 16 KiB 对齐；设备播放仍需实测。\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary signing files
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/fqapp-release.jks" "$RUNNER_TEMP/fqapp-release-v2.jks" "$RUNNER_TEMP/fqapp-rotation-lineage.bin"
+
+  # The Dart gate used to be four steps inside `apk`. It has no dependency on
+  # the Android toolchain, the NDK, Gradle, or the Rust cross-compile -- only
+  # on the Flutter SDK and the resolved package config -- so it runs here in
+  # parallel and drops ~5.5 minutes off the wall clock of the apk job.
+  #
+  # It is NOT a reduced suite: `flutter test` with no arguments is the same
+  # full run (2000+ tests) the apk job used to execute, and scripts/test_quick.sh
+  # documents that full run as the pre-handoff gate.
+  dart-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - name: Check out app source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          persist-credentials: false
+
+      # No Rust toolchain, no NDK, no Gradle, no Node: this job only needs the
+      # SDK. test/rust_host_integration_test.dart drives a real Dart -> FRB ->
+      # Rust call, and it is built to SKIP (never fail, never silently pass)
+      # when the host cdylib is absent, which is exactly this case. The job
+      # that builds that library, `apk`, runs that test for real through
+      # scripts/run_rust_host_tests.sh.
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Resolve Dart package dependencies
+        run: flutter pub get --enforce-lockfile
+
+      # Flutter 3.50 makes info-level issues fatal by default: the
+      # flutter/material deprecation alone (464 files, still supported, only
+      # deprecated) would fail the gate with zero errors. --no-fatal-infos
+      # keeps errors and warnings fatal while letting infos through.
+      - name: Analyze
+        run: flutter analyze --no-pub --no-fatal-infos
+
+      # Size is review context, not a quality gate. Even a reporting error
+      # must not block the build; analysis and functional checks stay enforced.
+      - name: Report source sizes (informational)
+        continue-on-error: true
+        run: bash scripts/check_line_budget.sh
+
+      # --reporter compact prints progress ticks instead of one line per
+      # passing test: passing tests whose names contain "failed"/"error"
+      # (error-handling coverage) no longer look like failures in the log,
+      # while failing tests still print their full exception and stack trace.
+      # --concurrency defaults to half the cores; it was pinned to 2 when this
+      # ran alongside the Rust cross-compile in one runner. Here the suite owns
+      # the whole 4-vCPU machine, so 4 keeps every core busy.
+      - name: Install CJK test font
+        # 预览/金图测试要读 /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc；
+        # ubuntu-24.04 跑机默认没装，缺了报 PathNotFoundException。
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Test
+        run: >-
+          flutter test --no-pub --concurrency=4 --reporter compact
+
+  # 引擎外置第 0 步验证门：仅手动 dispatch 且勾选 engine_proto 时跑。
+  # 研究批 Android 工程原型（:engine 引擎插件包 + :host 宿主包）在 CI
+  # 出包，验「APK 型引擎插件包能构建＋AIDL/Chaquopy 装配成立」。
+  # 与 engine-proto.yml 同内容；借道本文件是因为新 workflow 文件在
+  # 合入 main 前无法被 dispatch，合入后以 engine-proto.yml 为准。
+  engine-proto:
+    if: inputs.engine_proto == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Build engine + host APKs
+        working-directory: tools/engine_proto
+        run: gradle :engine:assembleDebug :host:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-proto-apks
+          path: |
+            tools/engine_proto/engine/build/outputs/apk/debug/*.apk
+            tools/engine_proto/host/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  # 引擎外置第 1 步生产门：仅手动 dispatch 且勾选 engine_mpv 时跑。
+  # tools/engine_mpv 出 com.fanren.engine.mpv 生产引擎包（与主包
+  # 同钥签＋验签＋验内容）。与 engine-mpv.yml 同内容；借道本文件
+  # 是因为新 workflow 文件在合入 main 前无法被 dispatch，合入后
+  # 以 engine-mpv.yml 为准。签名材料缺失在此是硬失败：引擎包的
+  # 信任锚就是宿主签名者证书，未签名/异签名包在宿主侧一律拒绝
+  # 使用，出这种包没有用途、只有误分发风险。
+  engine-mpv:
+    if: inputs.engine_mpv == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Restore the release signing identity (same key as the host app)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Engine package requires the release signing secrets (missing: ${missing[*]}); an unsigned engine package can never pass the host trust check." >&2
+            exit 1
+          fi
+          umask 077
+          signing_path="$RUNNER_TEMP/fqapp-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_path"
+          actual_signer="$(keytool -exportcert -keystore "$signing_path" \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
+          if [[ "$actual_signer" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo 'The signing secret does not contain the expected release certificate.' >&2
+            echo "::error::Expected $RELEASE_SIGNER_SHA256 but the secret holds $actual_signer" >&2
+            exit 1
+          fi
+          {
+            printf 'RELEASE_KEYSTORE_FILE=%s\n' "$signing_path"
+            printf 'RELEASE_STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
+            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          printf 'Verified release signing certificate: %s\n' "$actual_signer"
+      - name: Build engine package (release, signed)
+        working-directory: tools/engine_mpv
+        run: gradle :app:assembleRelease --stacktrace
+      - name: Verify engine package (signer, contents, identity)
+        run: |
+          apk="tools/engine_mpv/app/build/outputs/apk/release/app-release.apk"
+          test -f "$apk"
+          apksigner_path="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner_path" verify --print-certs "$apk" | tee /tmp/engine-certs.txt
+          signer="$(grep -i 'certificate SHA-256 digest' /tmp/engine-certs.txt | head -1 | sed 's/.*: //' | tr -d ':' | tr 'A-F' 'a-f')"
+          if [[ "$signer" != "$RELEASE_SIGNER_SHA256" ]]; then
+            echo "::error::Engine package signer $signer != expected $RELEASE_SIGNER_SHA256" >&2
+            exit 1
+          fi
+          unzip -l "$apk"
+          unzip -l "$apk" | grep -F 'lib/arm64-v8a/libmpv.so'
+          if unzip -l "$apk" | grep -F 'libmediakitandroidhelper'; then
+            echo '::error::libmediakitandroidhelper.so must stay in the host, not in the engine package.' >&2
+            exit 1
+          fi
+          aapt_path="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)"
+          "$aapt_path" dump badging "$apk" | head -3
+          "$aapt_path" dump badging "$apk" | grep -F "package: name='com.fanren.engine.mpv'"
+          ls -l "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fanren-engine-mpv-apk
+          path: tools/engine_mpv/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

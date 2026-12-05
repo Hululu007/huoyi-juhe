@@ -1,0 +1,266 @@
+import 'dart:async';
+
+import 'episode_source_cache.dart';
+import 'drama_playback.dart';
+import 'drama_site_content.dart';
+
+/// 红果线路兜底（备用线，主线永远是番茄官方取流）。
+///
+/// 定位：某一集在番茄取流链上确实拿不到可播地址（`/api/v1/videos/{id}`
+/// 报错、超时、回来的地址是空的），才来问红果网页端这条线：
+///
+///   1. `GET /api/search/result?query=<剧名>` —— 同题找剧（匿名、无签名）
+///   2. 详情页内嵌数据取 `vid_list` —— 拿这一集的 vid
+///   3. `POST /api/video/protected/fallback-play-info?aid=8662` —— 取正片
+///      `main_url`（明文 http(s)，不带密钥）
+///
+/// 复用本树已有的 [HongguoContentClient]（搜索/详情/取流三个接口它都有），
+/// 不再写第二套红果请求。
+///
+/// 边界如实登记，不编造：
+/// - 红果网页端对连载/付费剧通常只放出前若干集，超出范围**没有**地址，
+///   这里返回 null 由播放页报「这一集兜不到」，不拿预告片或别集冒充。
+/// - 剧名匹配只在归一后完全一致或相似度过线时才认（宁可兜不上，也不能
+///   把另一部剧当成这一部播）。
+/// 红果兜不到的原因，只用于把播放失败的提示说得具体些。
+enum HongguoMiss {
+  /// 兜到了，或者还没问过红果。
+  none,
+
+  /// 红果搜不到同一部剧（剧名对不上，不拿别的剧顶）。
+  noSeries,
+
+  /// 红果有这部剧，但只放出前几集，这一集超出它的范围。
+  beyondEpisodeRange,
+}
+
+class HongguoFallback {
+  HongguoFallback({DramaSiteContentClient? client})
+    : _client = client ?? HongguoContentClient();
+
+  final DramaSiteContentClient _client;
+
+  /// 上一次 [resolve] 没兜到的原因。只是把话说清用，不改变「兜不到就是
+  /// 没覆盖」这个结论，也不拿别集冒充这一集。
+  HongguoMiss miss = HongguoMiss.none;
+
+  /// 红果那部剧放出多少集（[resolve] 时更新；没匹配上为 0）。
+  int coveredEpisodes = 0;
+
+  /// 剧名相似度门槛（鸿蒙同口径）：低于此值视为「不是同一部剧」。
+  static const double titleThreshold = 0.62;
+
+  /// 同一部剧的匹配结果沿用多久。短剧一集两分钟，连看几十集时只在第一集
+  /// 做一次「搜索 + 详情」，后面每集直接取流；30 分钟后重匹配一次（红果
+  /// 那边会追加集数）。
+  static const Duration seriesTtl = Duration(minutes: 30);
+
+  /// 进程内缓存：归一剧名 → 已匹配上的红果剧目。只存匹配结果，不存地址
+  /// （地址一集一个、会过期）。
+  static final Map<String, _CachedSeries> _series = <String, _CachedSeries>{};
+
+  /// 测试用：清掉跨用例的匹配缓存。
+  static void clearSeriesCacheForTests() => _series.clear();
+
+  /// 兜一集。兜不到返回 null，调用方按「没覆盖」如实提示。
+  Future<EpisodeSource?> resolve({
+    required String seriesTitle,
+    required int episodeIndex,
+  }) async {
+    miss = HongguoMiss.none;
+    coveredEpisodes = 0;
+    final title = seriesTitle.trim();
+    if (title.isEmpty || episodeIndex < 0) {
+      miss = HongguoMiss.noSeries;
+      return null;
+    }
+
+    final detail = await _detailFor(title);
+    if (detail == null || detail.episodes.isEmpty) {
+      miss = HongguoMiss.noSeries;
+      return null;
+    }
+    coveredEpisodes = detail.episodes.length;
+    if (episodeIndex >= detail.episodes.length) {
+      // 红果网页端只放前若干集：这一集确实没地址，如实登记，不拿别集顶。
+      miss = HongguoMiss.beyondEpisodeRange;
+      return null;
+    }
+
+    final playSource = await _safePlaySource(detail.episodes[episodeIndex]);
+    if (playSource == null) {
+      miss = HongguoMiss.beyondEpisodeRange;
+      return null;
+    }
+    final url = playSource.url.trim();
+    if (url.isEmpty) {
+      miss = HongguoMiss.beyondEpisodeRange;
+      return null;
+    }
+
+    return EpisodeSource(
+      url,
+      playSource.keyHex,
+      <EpisodeVariant>[
+        for (final variant in playSource.variants)
+          if (variant.url.trim().isNotEmpty)
+            EpisodeVariant(
+              name: variant.name.isEmpty ? '默认' : variant.name,
+              url: variant.url,
+              keyHex: variant.keyHex,
+              height: variant.height,
+            ),
+      ],
+      null,
+      playSource.subs,
+      playSource.headers,
+      playSource.originalUrl,
+      playSource.forceMpv,
+    );
+  }
+
+  /// 按剧名找红果那边的同一部剧，命中后连同集列表一起缓存。
+  ///
+  /// 匹配规则没变：归一后相似度过线才认，宁可兜不上也不把别的剧当这部播。
+  Future<DramaSiteDetail?> _detailFor(String title) async {
+    final key = normalizeDramaTitle(title);
+    final cached = _series[key];
+    final now = DateTime.now();
+    if (cached != null && now.difference(cached.at) < seriesTtl) {
+      return cached.detail;
+    }
+    final hits = await _safeSearch(title);
+    if (hits.isEmpty) return null;
+    DramaSiteItem? best;
+    var bestScore = 0.0;
+    for (final hit in hits) {
+      final score = titleSimilarity(title, hit.title);
+      if (score > bestScore) {
+        bestScore = score;
+        best = hit;
+      }
+    }
+    if (best == null || bestScore < titleThreshold) return null;
+    final detail = await _safeDetail(best.id);
+    if (detail == null || detail.episodes.isEmpty) return null;
+    if (_series.length >= 12) _series.remove(_series.keys.first);
+    _series[key] = _CachedSeries(now, detail);
+    return detail;
+  }
+
+  Future<List<DramaSiteItem>> _safeSearch(String title) async {
+    try {
+      return await _client.search(title).timeout(const Duration(seconds: 12));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<DramaSiteDetail?> _safeDetail(String seriesId) async {
+    try {
+      return await _client
+          .detail(seriesId)
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<DramaPlaySource?> _safePlaySource(DramaSiteEpisode episode) async {
+    try {
+      return await _client
+          .playSource(episode)
+          .timeout(const Duration(seconds: 20));
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// 剧名归一：去空白/标点/括号注释与常见后缀，只留可比对的干名。
+String normalizeDramaTitle(String raw) {
+  var text = raw.trim().toLowerCase();
+  // 全角括号注释（演员/年份/别名）整段去掉。
+  text = text.replaceAll(RegExp(r'[\(（\[【].*?[\)）\]】]'), '');
+  // 常见营销后缀。
+  for (final suffix in const [
+    '短剧版',
+    '短剧',
+    '完整版',
+    '未删减版',
+    '国语版',
+    '高清版',
+    '抢先版',
+    '大结局',
+  ]) {
+    text = text.replaceAll(suffix, '');
+  }
+  // 只留文字与数字。
+  text = text.replaceAll(RegExp(r'[^\u4e00-\u9fa5a-z0-9]'), '');
+  // 集号后缀：播放页标题常是「某某剧 第12集 / EP12 / 12话」，带着它去和
+  // 红果的剧名比，相似度会被尾数拉低到门限以下，白白兜不上。
+  text = text.replaceAll(RegExp(r'(第\d+[集话期季部]|ep\d+|d\d+集?)$'), '');
+  return text;
+}
+
+/// 剧名相似度（二元组 Dice 系数，0..1）。纯函数，可单测。
+double titleSimilarity(String a, String b) {
+  final left = normalizeDramaTitle(a);
+  final right = normalizeDramaTitle(b);
+  if (left.isEmpty || right.isEmpty) return 0;
+  if (left == right) return 1;
+  if (left.length == 1 || right.length == 1) {
+    return left == right ? 1 : 0;
+  }
+  final leftGrams = _bigrams(left);
+  final rightGrams = _bigrams(right);
+  var overlap = 0;
+  for (final gram in leftGrams) {
+    if (rightGrams.contains(gram)) overlap++;
+  }
+  return (2 * overlap) / (leftGrams.length + rightGrams.length);
+}
+
+Set<String> _bigrams(String text) {
+  final grams = <String>{};
+  for (var i = 0; i + 1 < text.length; i++) {
+    grams.add(text.substring(i, i + 2));
+  }
+  return grams;
+}
+
+/// 一部已匹配上的红果剧：记录匹配时间与集列表。
+class _CachedSeries {
+  const _CachedSeries(this.at, this.detail);
+
+  final DateTime at;
+  final DramaSiteDetail detail;
+}
+
+/// 番茄主线失败、红果兜上过的剧（按归一剧名）。同一部剧再次打开时直接先走
+/// 红果，省掉番茄那条注定失败的重试与超时；红果自己兜不到还会回番茄主线。
+/// 只为省一次等待，进程退出即清空。
+final Map<String, DateTime> _provenHongguo = <String, DateTime>{};
+
+/// 这部剧最近有没有靠红果兜上过（6 小时内有效）。
+bool hongguoProvenFor(String rawTitle) {
+  final key = normalizeDramaTitle(rawTitle);
+  if (key.isEmpty) return false;
+  final at = _provenHongguo[key];
+  if (at == null) return false;
+  if (DateTime.now().difference(at) > const Duration(hours: 6)) {
+    _provenHongguo.remove(key);
+    return false;
+  }
+  return true;
+}
+
+/// 记下这部剧是红果兜上的。
+void markHongguoProven(String rawTitle) {
+  final key = normalizeDramaTitle(rawTitle);
+  if (key.isEmpty) return;
+  if (_provenHongguo.length >= 40) {
+    _provenHongguo.remove(_provenHongguo.keys.first);
+  }
+  _provenHongguo[key] = DateTime.now();
+}

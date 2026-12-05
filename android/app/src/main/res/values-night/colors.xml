@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 夜间模式下 App 画布色（app_theme 深色 scaffoldBackground），启动
+         窗口跟它同色，切换主题后冷启动不闪。 -->
+    <color name="splash_background">#14132B</color>
+</resources>

@@ -1,0 +1,364 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
+
+import '../home/home_back_button.dart';
+import '../home/home_design.dart';
+import '../home/home_shelf.dart';
+import '../series_detail/moyi_detail_theme.dart';
+import '../shelf/shelf_design.dart';
+import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
+/// 设置类页面的共享骨架。
+///
+/// 收敛点（审查结论）：4 套设置行 / 3 套卡片（20+0.6、18+1.0、16+0.6）/
+/// 2 套开关（Material Switch、SwitchListTile）/ 5 种空错态。这里给出唯一
+/// 一套：卡片圆角 [SettingsGroupCard.radius]、行高 52/64、行内标题 15sp、
+/// 副标题 12.5sp，开关统一走 [SettingsSwitch]。颜色一律 `HomePalette`，
+/// 墨水屏自动退化为纯黑白。
+
+/// 设置页统一的 AppBar：透明底（落在渐变底上）、无 elevation / surface tint、Lucide 返回。
+AppBar settingsAppBar(
+  BuildContext context, {
+  required String title,
+  List<Widget>? actions,
+  PreferredSizeWidget? bottom,
+}) {
+  return AppBar(
+    backgroundColor: Colors.transparent,
+    foregroundColor: Colors.white,
+    surfaceTintColor: Colors.transparent,
+    elevation: 0,
+    scrolledUnderElevation: 0,
+    centerTitle: true,
+    leadingWidth: 56,
+    leading: const Padding(
+      padding: EdgeInsets.only(left: 10),
+      child: Center(child: HomeBackButton()),
+    ),
+    title: Text(title, style: const TextStyle(color: Colors.white)),
+    actions: actions,
+    bottom: bottom,
+  );
+}
+
+/// 设置页外壳：透明 Scaffold + [MoyiPageBackground] 渐变底 + [settingsAppBar]。
+class SettingsScaffold extends StatelessWidget {
+  const SettingsScaffold({
+    super.key,
+    required this.title,
+    required this.body,
+    this.actions,
+    this.bottom,
+    this.resizeToAvoidBottomInset,
+  });
+
+  final String title;
+  final Widget body;
+  final List<Widget>? actions;
+  final PreferredSizeWidget? bottom;
+  final bool? resizeToAvoidBottomInset;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: settingsAppBar(
+        context,
+        title: title,
+        actions: actions,
+        bottom: bottom,
+      ),
+      resizeToAvoidBottomInset: resizeToAvoidBottomInset,
+      body: MoyiPageBackground(child: body),
+    );
+  }
+}
+
+/// 设置分组卡片：surface 底 + 0.6dp line 描边 + 唯一圆角 token。
+///
+/// [children] 之间自动插入一条缩进 68dp 的分隔线（与 38dp 图标砖 +
+/// 12dp 间距后的文字起点对齐）；放自定义内容时可用 [showDividers] 关掉。
+class SettingsGroupCard extends StatelessWidget {
+  const SettingsGroupCard({
+    super.key,
+    required this.children,
+    this.showDividers = true,
+  });
+
+  /// 设置卡片的唯一圆角。
+  static const double radius = 20;
+
+  /// 行间分隔线的左侧缩进。
+  static const double dividerIndent = 68;
+
+  final List<Widget> children;
+  final bool showDividers;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: moyiDarkCardFill,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: const BorderSide(color: moyiDarkCardBorder, width: 0.6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0 && showDividers)
+              Divider(height: 1, indent: dividerIndent, color: moyiDarkCardBorder),
+            children[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 一行设置：可选图标 / 38dp 图标砖 + 标题 + 副标题 + 尾部控件。
+///
+/// 尾部三选一：
+/// * [trailing] 自定义（开关、按钮）；
+/// * [value] + 自动 chevron（导航行）；
+/// * 只给 [onTap] 时 auto chevron，用 [showChevron] 可关掉。
+///
+/// 最小高度 52dp（有副标题 64dp），大字号下随内容增高不裁切。
+class SettingsRow extends StatelessWidget {
+  const SettingsRow({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.iconTile = false,
+    this.trailing,
+    this.value,
+    this.onTap,
+    this.enabled = true,
+    this.showChevron,
+  }) : assert(value == null || trailing == null, 'value 与 trailing 只能二选一');
+
+  static const double minHeight = 52;
+  static const double minHeightWithSubtitle = 64;
+
+  final String title;
+  final String? subtitle;
+
+  /// 19dp 行内图标；[iconTile] 为 true 时改用 38dp soft 图标砖。
+  final IconData? icon;
+  final bool iconTile;
+  final Widget? trailing;
+  final String? value;
+  final VoidCallback? onTap;
+  final bool enabled;
+
+  /// 缺省：有 [onTap] 时显示 chevron。
+  final bool? showChevron;
+
+  @override
+  Widget build(BuildContext context) {
+    final trailing = this.trailing ?? _defaultTrailing();
+    final content = ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: subtitle == null ? minHeight : minHeightWithSubtitle,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            if (icon != null) ...[_icon(), const SizedBox(width: 12)],
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: enabled ? Colors.white : moyiMutedOnDark,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle!,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: moyiMutedOnDark,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailing != null) ...[const SizedBox(width: 12), trailing],
+          ],
+        ),
+      ),
+    );
+    if (onTap == null || !enabled) return content;
+    return HomePressable(
+      onTap: onTap!,
+      borderRadius: BorderRadius.circular(SettingsGroupCard.radius),
+      semanticLabel: subtitle == null ? title : '$title，$subtitle',
+      child: content,
+    );
+  }
+
+  Widget _icon() {
+    final icon = this.icon!;
+    if (!iconTile) return Icon(icon, size: 19, color: moyiMutedOnDark);
+    return Container(
+      width: 38,
+      height: 38,
+      decoration: BoxDecoration(
+        color: moyiSheetCardFill,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Icon(icon, size: 20, color: moyiGold),
+    );
+  }
+
+  Widget? _defaultTrailing() {
+    final chevron = (showChevron ?? onTap != null)
+        ? const Icon(LucideIcons.chevron_right, size: 18, color: moyiMutedOnDark)
+        : null;
+    if (value == null && chevron == null) return null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (value != null)
+          Text(value!, style: const TextStyle(fontSize: 13, color: moyiMutedOnDark)),
+        if (value != null && chevron != null) const SizedBox(width: 4),
+        ?chevron,
+      ],
+    );
+  }
+}
+
+/// 设置页分区头：与 [HomeSectionHeader] 同一版式。
+///
+/// 设置页的 ListView 通常已经给了 16dp 水平内边距，[gutter] 默认 0，避免
+/// 分区头再缩进一次；放在无内边距容器里时传 `homeGutter`。
+class SettingsSectionHeader extends StatelessWidget {
+  const SettingsSectionHeader({
+    super.key,
+    required this.title,
+    this.gutter = 0,
+  });
+
+  final String title;
+  final double gutter;
+
+  @override
+  Widget build(BuildContext context) =>
+      HomeSectionHeader(title: title, gutter: gutter);
+}
+
+/// 设置页开关：换肤后统一深底配色。
+///
+/// * 常规：选中 track = 魔蚁紫 [moyiPurple]、thumb 白；未选中 track = 白 12%。
+/// * 墨水屏：纯黑白（提交 46d023a 的分支，扫尾误删后恢复）——选中黑 track /
+///   白 thumb，未选中白 track / 黑 thumb + 黑描边，两种状态在灰度上完全
+///   分开，不依赖 Material 的 tonal 色。
+class SettingsSwitch extends StatelessWidget {
+  const SettingsSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.semanticLabel,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final eink = HomePalette.of(context).eink;
+    return Semantics(
+      label: semanticLabel,
+      child: Switch(
+        value: value,
+        onChanged: onChanged,
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => eink
+              ? (states.contains(WidgetState.selected)
+                    ? Colors.white
+                    : Colors.black)
+              : Colors.white,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => eink
+              ? (states.contains(WidgetState.selected)
+                    ? Colors.black
+                    : Colors.white)
+              : (states.contains(WidgetState.selected)
+                    ? moyiPurple
+                    : Colors.white.withValues(alpha: 0.12)),
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => eink ? Colors.black : Colors.transparent,
+        ),
+      ),
+    );
+  }
+}
+
+/// 设置页确认框：取消 + 确认（破坏性操作确认键用书架同款删除红）。
+///
+/// 墨水屏下删除红不进入主题（纯黑白要求），改用 [HomePalette.ink] 黑字
+/// 并给按钮加 1dp 黑描边：`secondaryContainer` 与对话框底色都是白色，
+/// 没有描边按钮边界会和对话框融为一体（提交 46d023a 的分支，扫尾误删后
+/// 恢复；对话框底仍取 [moyiSheetFill]，墨水屏深紫底是否保留未定、不动）。
+/// 对话框底取共享 [moyiSheetFill]。返回 true 仅当用户点了确认；点遮罩 /
+/// 返回键关闭按取消处理。
+Future<bool> showSettingsConfirmDialog({
+  required BuildContext context,
+  required String title,
+  String? message,
+  String confirmLabel = '确定',
+  String cancelLabel = '取消',
+  bool destructive = false,
+}) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      final palette = HomePalette.of(dialogContext);
+      return XpAlertDialog(
+        backgroundColor: moyiSheetFill,
+        title: Text(title, style: const TextStyle(color: Colors.white)),
+        content: message == null
+            ? null
+            : Text(message, style: const TextStyle(color: moyiBodyOnDark)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            style: TextButton.styleFrom(foregroundColor: moyiBodyOnDark),
+            child: Text(cancelLabel),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: destructive
+                ? FilledButton.styleFrom(
+                    foregroundColor: palette.eink
+                        ? palette.ink
+                        : ShelfTokens.deleteRed,
+                    side: palette.eink
+                        ? const BorderSide(color: Colors.black)
+                        : null,
+                  )
+                : null,
+            child: Text(confirmLabel),
+          ),
+        ],
+      );
+    },
+  );
+  return confirmed ?? false;
+}
