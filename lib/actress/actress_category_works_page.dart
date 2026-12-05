@@ -20,8 +20,9 @@ import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
 import 'javdb_view.dart';
 import 'missav_categories.dart';
+import 'actress_library_db.dart' show ActressLibraryDbFallback;
+import 'actress_work_detail_page.dart';
 import 'mounted_library.dart';
-import 'mounted_library_detail_page.dart';
 import 'whos_fallback.dart';
 import 'whos_local_library.dart';
 
@@ -311,12 +312,13 @@ class _ActressCategoryWorksPageState
     if (mountedItem != null) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => MountedLibraryDetailPage(
+          settings: const RouteSettings(name: 'detail'),
+          builder: (_) => ActressWorkDetailPage.mounted(
+            item: mountedItem,
             mountPath: item.mountPath,
             mountName: item.mountName,
-            item: mountedItem,
+            fallback: ActressLibraryDbFallback.shared,
             repository: widget.repository,
-            store: widget.store,
           ),
         ),
       );

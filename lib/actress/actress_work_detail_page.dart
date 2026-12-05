@@ -37,6 +37,7 @@ import 'actress_crosssite_probe.dart'
         CrossSiteProbeService,
         CrossSiteRowPlan,
         CrossSiteVersion,
+        extractAvId,
         planCrossSiteRows;
 import 'actress_javdb_api.dart';
 import 'actress_javdb_image.dart';
@@ -47,12 +48,17 @@ import 'actress_still_capture.dart';
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
 import 'actress_magnet_state.dart';
 import 'actress_magnet_web_sources.dart';
-import 'actress_models.dart' show actressCanonicalCode, actressNameKey;
+import 'actress_models.dart'
+    show actressCanonicalCode, actressNameKey, avCodeKeysOverlap;
 import 'actress_neon.dart';
 import 'actress_online_parse.dart' show OnlineDetailInfo, OnlineVideoCard;
 import 'actress_online_sources.dart';
 import 'actress_py_lines.dart';
-import 'code_meta_section.dart' show loadCodeMetaForDrama;
+import 'actress_online_detail.dart' show actressJavdbStillsSupplement;
+import 'code_meta_section.dart' show emptyDbCodeCast, loadCodeMetaForDrama;
+import 'jav_code_meta.dart' show CodeMeta;
+import 'javdb_api.dart' as javdb_api;
+import 'mounted_library.dart';
 import 'whos_fallback.dart' show whosSourceId;
 
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
@@ -73,7 +79,50 @@ class ActressPlayTarget {
 typedef ActressPlayUrlPrep =
     Future<String> Function(String url, Map<String, String> headers);
 
+/// 挂载形态的演员主链注入口（自原挂载详情页迁来）：生产走
+/// [loadCodeMetaForDrama]＋空 dbCastLoader（挂载库不参与已
+/// 导入库的演员账，口径与原挂载页一致）。
+typedef MountedCodeMetaLoader =
+    Future<CodeMeta?> Function({
+      required String dramaId,
+      required String title,
+      required String sourceId,
+    });
+
+/// 挂载形态的剧照补链注入口（自原挂载详情页迁来）：生产
+/// 走 [actressJavdbStillsSupplement]（它吃的是 javdb_api
+/// 那套客户端，与本页 JavDB 补全链的 actress_javdb_api
+/// 客户端是两套，别混）。
+typedef MountedStillsLoader =
+    Future<List<String>> Function({
+      required String code,
+      javdb_api.JavdbApiClient? client,
+    });
+
 enum _LineStatus { searching, ready, failed, empty }
+
+/// 挂载集分组（纯函数）：按集名保序分组——同名多址是同一
+/// 集的多条线路（MacCMS 多线路打包即此形），异名是不同
+/// 集；磁力集不进组（走库内磁力区）。同址在组内去重。
+List<({String name, List<MountedPlayEpisode> episodes})>
+_groupMountedEpisodes(List<MountedPlayEpisode> episodes) {
+  final groups = <({String name, List<MountedPlayEpisode> episodes})>[];
+  for (final episode in episodes) {
+    if (episode.isMagnet) continue;
+    final index = groups.indexWhere((group) => group.name == episode.name);
+    if (index < 0) {
+      groups.add((name: episode.name, episodes: [episode]));
+      continue;
+    }
+    final group = groups[index];
+    if (group.episodes.any((row) => row.url == episode.url)) continue;
+    groups[index] = (
+      name: group.name,
+      episodes: [...group.episodes, episode],
+    );
+  }
+  return groups;
+}
 
 /// 详情页里的一条播放线路：本地库线路开页即 ready；在线线路
 /// （123AV / PH）打开详情后按番号后台搜，搜到才 ready。
@@ -159,6 +208,9 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.onActress,
     this.onTag,
     this.onSearchCode,
+    this.mountedOverlayStore,
+    this.mountedCodeMetaLoader,
+    this.mountedStillsLoader,
     this.raceGate = const Duration(seconds: 40),
     this.lateLineWindow = const Duration(seconds: 35),
   }) : localVodId = vodId,
@@ -166,7 +218,10 @@ class ActressWorkDetailPage extends StatefulWidget {
        onlineCard = null,
        entryCode = null,
        entryTitle = '',
-       entryPoster = '';
+       entryPoster = '',
+       mountedItem = null,
+       mountedPath = '',
+       mountedName = '';
 
   const ActressWorkDetailPage.online({
     super.key,
@@ -193,6 +248,9 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.onActress,
     this.onTag,
     this.onSearchCode,
+    this.mountedOverlayStore,
+    this.mountedCodeMetaLoader,
+    this.mountedStillsLoader,
     this.raceGate = const Duration(seconds: 40),
     this.lateLineWindow = const Duration(seconds: 35),
   }) : localVodId = null,
@@ -200,7 +258,10 @@ class ActressWorkDetailPage extends StatefulWidget {
        onlineCard = card,
        entryCode = null,
        entryTitle = '',
-       entryPoster = '';
+       entryPoster = '',
+       mountedItem = null,
+       mountedPath = '',
+       mountedName = '';
 
   /// 按番号入口（只有番号与标题/封面的场合）：没有自有源
   /// 线路，全部线路（123AV / PH / 本地库）打开后按番号
@@ -231,6 +292,9 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.onActress,
     this.onTag,
     this.onSearchCode,
+    this.mountedOverlayStore,
+    this.mountedCodeMetaLoader,
+    this.mountedStillsLoader,
     this.raceGate = const Duration(seconds: 40),
     this.lateLineWindow = const Duration(seconds: 35),
   }) : localVodId = null,
@@ -238,7 +302,59 @@ class ActressWorkDetailPage extends StatefulWidget {
        onlineCard = null,
        entryCode = code,
        entryTitle = title,
-       entryPoster = poster;
+       entryPoster = poster,
+       mountedItem = null,
+       mountedPath = '',
+       mountedName = '';
+
+  /// 挂载喂数入口（2026-12-05 挂载详情统一令）：挂载库作品
+  /// 改走本页本体——直接吃 [MountedLibraryItem] 的现成字段
+  /// （标题/封面/分类/集列表）起页，播放集成本页线路在海报
+  /// 区内嵌播，不许先灌本地库、更不许跳独立播放页。挂载页
+  /// 独有能力（覆盖层按需补全、死链探活＋跨站替换落盘、磁
+  /// 力、挂载续播作用域）都在本形态里落位（见
+  /// _setupMountedEntry 一带），原自有页 MountedLibrary-
+  /// DetailPage 随之退役。
+  const ActressWorkDetailPage.mounted({
+    super.key,
+    required MountedLibraryItem item,
+    required String mountPath,
+    required String mountName,
+    required this.fallback,
+    required this.repository,
+    this.onlineFetch,
+    this.javdbClient,
+    this.javdbProbeService,
+    this.stillCapturer,
+    this.stillCache,
+    this.probeFetch,
+    this.playerFactory,
+    this.playUrlPrep,
+    this.lineCache,
+    this.lineReservation,
+    this.magnetOffline,
+    this.autoOffline,
+    this.drivePlayFinder,
+    this.magnetPlay,
+    this.magnetStateResolver,
+    this.pan115VipProbe,
+    this.onActress,
+    this.onTag,
+    this.onSearchCode,
+    this.mountedOverlayStore,
+    this.mountedCodeMetaLoader,
+    this.mountedStillsLoader,
+    this.raceGate = const Duration(seconds: 40),
+    this.lateLineWindow = const Duration(seconds: 35),
+  }) : localVodId = null,
+       onlineSource = null,
+       onlineCard = null,
+       entryCode = null,
+       entryTitle = '',
+       entryPoster = '',
+       mountedItem = item,
+       mountedPath = mountPath,
+       mountedName = mountName;
 
   final String? localVodId;
   final ActressOnlineSource? onlineSource;
@@ -246,6 +362,21 @@ class ActressWorkDetailPage extends StatefulWidget {
   final String? entryCode;
   final String entryTitle;
   final String entryPoster;
+
+  /// 挂载形态入参（仅 .mounted 构造非空）：挂载条目本体、
+  /// 挂载库路径（覆盖层与续播作用域的键）、库名。
+  final MountedLibraryItem? mountedItem;
+  final String mountedPath;
+  final String mountedName;
+
+  /// 挂载覆盖层存储（测试注入；生产缺省走
+  /// [MountedOverlayStore.instance]）。
+  final MountedOverlayStore? mountedOverlayStore;
+
+  /// 挂载补全的演员主链/剧照补链注入口（测试注入；生产走
+  /// 默认接线，见 _mountedEnrich）。
+  final MountedCodeMetaLoader? mountedCodeMetaLoader;
+  final MountedStillsLoader? mountedStillsLoader;
   final ActressLibraryDbFallback fallback;
   final AppRepository repository;
   final ActressOnlineFetch? onlineFetch;
@@ -386,6 +517,28 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   String? _playingLineId;
   String? _playingUrl;
 
+  // —— 挂载形态状态（仅 .mounted 入口用） ——
+
+  bool get _isMountedEntry => widget.mountedItem != null;
+
+  /// 当前覆盖层（条目自带的或开页后从存储回读/补全写回的）。
+  MountedRowOverlay? _mountedOverlay;
+
+  /// 挂载集分组：按集名保序分组（同名多址＝同一集的多条线
+  /// 路、异名＝不同集）；磁力集不进组（走库内磁力区）。
+  List<({String name, List<MountedPlayEpisode> episodes})> _mountedGroups =
+      const [];
+
+  /// 当前选中的集下标（多集时选集区点按切换、页内起播）。
+  var _mountedEpisodeIndex = 0;
+
+  /// 封面真加载失败的替换只跑一次（修过的别再折腾）。
+  var _mountedCoverRepairStarted = false;
+
+  /// 正在播的挂载集地址：续播落盘时记作 episodeId（与原挂
+  /// 载链章节 itemId 同值），换集读断点时按它对位、不串集。
+  String? _mountedPlayingEpisodeUrl;
+
   /// 当前起播线路的原始目标（代理加工前的 url + 请求头）：
   /// 线路缓存落存时按它记账，见 _handlePlaybackStarted。
   ActressPlayTarget? _playingTarget;
@@ -469,7 +622,18 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 记忆播放的历史键：与全屏 PlayerPage 打开本作品时用的
   /// bookId 逐字一致（全屏那边就是这个式子），内嵌与全屏共用
   /// 同一条目、互相续得上。
-  String get _historyBookId => 'actress:work:${widget.localVodId ?? _code}';
+  ///
+  /// 挂载形态例外：沿用原挂载详情页经 pushPlayer 落的键
+  /// （'actress:'＋其 drama.id 'mounted:<路径>|<行键>'，名义
+  /// 作用域串 'mounted|<路径>|<行键>'）——续播作用域保持不
+  /// 变，存量断点不因详情页统一而 orphan。
+  String get _historyBookId {
+    final item = widget.mountedItem;
+    if (item != null) {
+      return 'actress:mounted:${widget.mountedPath}|${item.rowKey}';
+    }
+    return 'actress:work:${widget.localVodId ?? _code}';
+  }
 
   /// 从整页播放器退回详情页时的续播位置：全屏往返的恢复起播
   /// 与新线路起播都从历史条目按统一判定算（见 _startPlayback /
@@ -511,6 +675,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       _appendOnlineLines();
       _startSupplements();
       _kickAutoPlay();
+    } else if (_isMountedEntry) {
+      _setupMountedEntry();
     } else {
       unawaited(_loadLocalDetail());
     }
@@ -624,6 +790,538 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         _loadError = actressErrorText(error, fallback: '详情没拉到，点按重试');
       });
     }
+  }
+
+  // ================= 挂载喂数形态 =================
+  //
+  // 数据面：条目四样（标题/封面/分类/播放链接）开页即在，
+  // 不查库、不灌库；四样之外走原挂载页的按需补全（覆盖层
+  // 只补缺/坏、settled 防重查、修过落盘不再重取）。
+  // 播放面：当前集的自带链接成本页线路（id 前缀 mounted-，
+  // 与数据库线路同层 tier 0）进竞速池——探活就是竞速的验
+  // 活段、自带线全灭时在线搜线赢家接管即跨站替换，赢家真
+  // 出画后把替换地址落覆盖层（见 _persistMountedReplacement）。
+  // 磁力集不进线路池，走本页既有库内磁力区（115 链）。
+
+  MountedOverlayStore get _mountedStore =>
+      widget.mountedOverlayStore ?? MountedOverlayStore.instance;
+
+  /// 剧照补链专用客户端（javdb_api 那套，与 actressJavdb-
+  /// StillsSupplement 同源；原挂载页同一个接法）。
+  late final javdb_api.JavdbApiClient _mountedJavdb =
+      javdb_api.JavdbApiClient();
+
+  void _setupMountedEntry() {
+    _mountedOverlay = widget.mountedItem!.overlay;
+    _code = _resolveMountedCode(_mountedOverlay);
+    _typeName = widget.mountedItem!.category;
+    _applyMountedOverlayToDisplay();
+    _loading = false;
+    _appendOnlineLines();
+    // 条目自带覆盖层＝集表已是修后的终态，进页即踢自动播；
+    // 没带覆盖层时集表还只是 db 原值（可能正是待替换的死
+    // 链），抢踢会把一次性自动播浪费在死集上——等
+    // _mountedBoot 回读覆盖层、换上替换集后再踢。
+    if (_mountedGroups.isNotEmpty && widget.mountedItem!.overlay != null) {
+      _kickAutoPlay();
+    }
+    unawaited(_loadAlsoStarred());
+    unawaited(_mountedBoot());
+  }
+
+  /// 番号认定（与原挂载页同口径）：覆盖层记过的优先，其次
+  /// 从条目的番号栏位/标题提取，再退到覆盖层标题提取。
+  String _resolveMountedCode(MountedRowOverlay? overlay) {
+    final fromOverlay = overlay?.code.trim() ?? '';
+    if (fromOverlay.isNotEmpty) return fromOverlay;
+    final item = widget.mountedItem!;
+    return extractAvId(title: item.title, id: item.code, sourceId: item.code) ??
+        extractAvId(title: overlay?.title ?? '', id: '', sourceId: '') ??
+        '';
+  }
+
+  /// 覆盖层 → 展示态（只改字段、不自带 setState：initState
+  /// 里裸调，异步落点由调用方包 setState）。标题/封面以覆
+  /// 盖层叠加后的条目值为准（修过的不再回 db 原值）；补全
+  /// 字段以覆盖层为权威（挂载形态不跑标准 JavDB 补全链，
+  /// 同番号互补只填简介/头像、不相撞）；集表随覆盖层重建，
+  /// 播放已起时不动线路池（起播中的集表下次打开生效）。
+  void _applyMountedOverlayToDisplay() {
+    final item = widget.mountedItem!;
+    final overlay = _mountedOverlay ?? const MountedRowOverlay();
+    final effective = item.withOverlay(_mountedOverlay);
+    _title = effective.displayTitle;
+    _poster = effective.displayCover;
+    if (overlay.synopsis.isNotEmpty) _synopsis = overlay.synopsis;
+    if (overlay.dateText.isNotEmpty) _date = overlay.dateText;
+    if (overlay.scoreText.isNotEmpty && _score.isEmpty) {
+      final scoreMatch = RegExp(
+        r'[0-9]+(?:\.[0-9]+)?',
+      ).firstMatch(overlay.scoreText);
+      if (scoreMatch != null) _score = scoreMatch.group(0)!;
+      final countMatch = RegExp(r'共\s*(\d+)\s*人').firstMatch(overlay.scoreText);
+      if (countMatch != null) {
+        _scoreCount = int.tryParse(countMatch.group(1)!) ?? 0;
+      }
+    }
+    if (overlay.tags.isNotEmpty) {
+      _tags = [for (final tag in overlay.tags) if (tag.isNotEmpty) tag];
+    }
+    if (overlay.cast.isNotEmpty) _cast = [...overlay.cast];
+    if (overlay.stills.isNotEmpty) {
+      for (final still in overlay.stills) {
+        if (still.isNotEmpty && !_stills.contains(still)) _stills.add(still);
+      }
+    }
+    for (final (label, value) in overlay.extraInfo) {
+      if (value.isEmpty) continue;
+      if (label == '制作商') _maker = value;
+      if (label == '导演') _director = value;
+      if (label == '系列') _series = value;
+    }
+    _mountedGroups = _groupMountedEpisodes(effective.episodes);
+    if (_mountedEpisodeIndex >= _mountedGroups.length) {
+      _mountedEpisodeIndex = 0;
+    }
+    final magnets = <String>[];
+    for (final episode in effective.episodes) {
+      if (episode.isMagnet && !magnets.contains(episode.url)) {
+        magnets.add(episode.url);
+      }
+    }
+    _dbMagnets = magnets;
+    if (_playingUrl == null && !_playBusy) _setupMountedLines();
+    if (_dbMagnets.isNotEmpty) unawaited(_resolveDbMagnetState());
+  }
+
+  /// 当前集的线路重建：挂载线恒排池首；在线/网盘竞速线保
+  /// 留不动（切集只换本集的自带线）。
+  void _setupMountedLines() {
+    _lines.removeWhere((line) => line.id.startsWith('mounted-'));
+    if (_mountedGroups.isEmpty) return;
+    final group = _mountedGroups[_mountedEpisodeIndex];
+    _lines.insertAll(0, [
+      for (var i = 0; i < group.episodes.length; i++)
+        _Line(
+          id: 'mounted-$i',
+          label: group.episodes[i].displayName,
+          target: ActressPlayTarget(group.episodes[i].url),
+        ),
+    ]);
+  }
+
+  /// 选集（多集时）：停掉当前内嵌播放、换上目标集的自带线
+  /// 重新竞速——全程在本页海报区内嵌起播，不跳播放页。点
+  /// 的就是正在播的这一集时不打断；停着的时候点当前集即
+  /// 重试本集。
+  void _selectMountedEpisode(int index) {
+    if (index < 0 || index >= _mountedGroups.length) return;
+    if (index == _mountedEpisodeIndex) {
+      if (_playingUrl == null && !_playBusy) unawaited(_playBest());
+      return;
+    }
+    setState(() {
+      _mountedEpisodeIndex = index;
+      _playingUrl = null;
+      _playingLineId = null;
+      _playingTarget = null;
+      _mountedPlayingEpisodeUrl = null;
+      _playError = null;
+      _playBusy = false;
+      _autoTried.clear();
+      for (final line in _lines) {
+        line.nowPlaying = false;
+      }
+      _setupMountedLines();
+    });
+    unawaited(_playBest());
+  }
+
+  /// 开页收尾：覆盖层回读（条目没带时）→ 按需补全 → 同番
+  /// 号互补与磁力补位 → 底线落定。全程后台跑、不挡播放。
+  Future<void> _mountedBoot() async {
+    if (widget.mountedItem!.overlay == null) {
+      try {
+        final stored = await _mountedStore.read(
+          widget.mountedPath,
+          widget.mountedItem!.rowKey,
+        );
+        if (!mounted) return;
+        if (stored != null) {
+          _mountedOverlay = stored;
+          setState(_applyMountedOverlayToDisplay);
+        }
+      } catch (_) {
+        // 覆盖层读不到不挡页：按条目原值起页，补全照常。
+      }
+      // 集表落定（替换集或原值）后才踢自动播：进页时没带
+      // 覆盖层的条目不在 _setupMountedEntry 抢踢，防一次性
+      // 自动播浪费在待替换的死集上（见彼处注释）。
+      if (_mountedGroups.isNotEmpty) _kickAutoPlay();
+    }
+    await Future.wait([_mountedEnrich(), _loadSameCodeFill()]);
+    if (!mounted) return;
+    unawaited(_loadAlsoStarred());
+    if (_magnets.isEmpty && _dbMagnets.isEmpty) {
+      await _loadWebMagnetSupplement();
+    }
+    if (mounted) setState(() => _fillSettled = true);
+  }
+
+  Future<CodeMeta?> _loadMountedCodeMeta({
+    required String title,
+    required String sourceId,
+  }) {
+    final injected = widget.mountedCodeMetaLoader;
+    if (injected != null) {
+      return injected(
+        dramaId: 'mounted:${widget.mountedItem!.rowKey}',
+        title: title,
+        sourceId: sourceId,
+      );
+    }
+    return loadCodeMetaForDrama(
+      dramaId: 'mounted:${widget.mountedItem!.rowKey}',
+      title: title,
+      sourceId: sourceId,
+      dbCastLoader: (_) async => emptyDbCodeCast,
+    );
+  }
+
+  // —— 按需补全：只补缺/坏且未查结的字段（自原挂载页迁入，
+  // 口径逐字沿用：总原则「只替换失效的、按需获取」） ——
+
+  Future<void> _mountedEnrich() async {
+    final item = widget.mountedItem!;
+    var overlay = _mountedOverlay ?? const MountedRowOverlay();
+    final settled = {...overlay.settled};
+    var dirty = false;
+    void mark(String field) {
+      if (settled.add(field)) dirty = true;
+    }
+
+    final code = _code.isEmpty ? null : _code;
+    final titleBroken =
+        overlay.title == null && mountedTitleLooksBroken(item.title);
+    final coverBroken =
+        overlay.cover == null && mountedCoverLooksBroken(item.cover);
+    final needJavdb =
+        titleBroken ||
+        coverBroken ||
+        !settled.contains('date') ||
+        !settled.contains('score') ||
+        !settled.contains('tags') ||
+        !settled.contains('stills') ||
+        !settled.contains('extra') ||
+        !settled.contains('cast');
+
+    if (needJavdb) {
+      final client = _javdb;
+      final hit = await _findJavdbMovie(client, code, item.title);
+      if (hit != null) {
+        // 按标题命中才认出的番号：记下并补开在线竞速池
+        // （死链替换与 JavDB 区都靠它）。
+        if (code == null && hit.number.trim().isNotEmpty) {
+          overlay = overlay.copyWith(code: hit.number.trim());
+          dirty = true;
+          if (mounted) {
+            setState(() => _code = hit.number.trim());
+            _appendOnlineLines();
+          }
+        }
+        JavdbMovieExtra? extra;
+        try {
+          extra = await client.movieExtra(hit.id);
+        } catch (_) {
+          extra = null;
+        }
+        if (titleBroken) {
+          final siteTitle = hit.title.trim();
+          if (siteTitle.isNotEmpty && !mountedTitleLooksBroken(siteTitle)) {
+            overlay = overlay.copyWith(title: siteTitle);
+            dirty = true;
+          }
+        }
+        if (coverBroken) {
+          var poster = hit.coverUrl.trim();
+          final extraPoster = (extra?.poster ?? '').trim();
+          if (extraPoster.isNotEmpty) poster = extraPoster;
+          if (poster.isNotEmpty && !mountedCoverLooksBroken(poster)) {
+            overlay = overlay.copyWith(cover: poster);
+            dirty = true;
+          }
+        }
+        if (!settled.contains('date')) {
+          if (hit.releaseDate.trim().isNotEmpty) {
+            overlay = overlay.copyWith(dateText: hit.releaseDate.trim());
+            dirty = true;
+          }
+          mark('date');
+        }
+        if (extra != null) {
+          if (!settled.contains('score')) {
+            final score = extra.score.trim();
+            if (score.isNotEmpty) {
+              overlay = overlay.copyWith(
+                scoreText: extra.scoreCount > 0
+                    ? '评分 $score（共 ${extra.scoreCount} 人评分）'
+                    : '评分 $score',
+              );
+              dirty = true;
+            }
+            mark('score');
+          }
+          if (!settled.contains('tags')) {
+            if (extra.tags.isNotEmpty) {
+              overlay = overlay.copyWith(tags: extra.tags);
+              dirty = true;
+            }
+            mark('tags');
+          }
+          if (!settled.contains('extra')) {
+            if (extra.extraInfo.isNotEmpty) {
+              overlay = overlay.copyWith(extraInfo: extra.extraInfo);
+              dirty = true;
+            }
+            mark('extra');
+          }
+          if (!settled.contains('stills')) {
+            final stills = <String>{
+              ...extra.stills,
+              ...hit.previewImages,
+            }.where((url) => url.trim().isNotEmpty).toList();
+            if (stills.isNotEmpty) {
+              overlay = overlay.copyWith(stills: stills);
+              dirty = true;
+            }
+            mark('stills');
+          }
+          if (!settled.contains('cast') && extra.actors.isNotEmpty) {
+            overlay = overlay.copyWith(
+              cast: [
+                for (final actor in extra.actors)
+                  (name: actor.name, avatar: actor.avatarUrl),
+              ],
+            );
+            dirty = true;
+            mark('cast');
+          }
+        }
+        // 下载链接（JavDB 磁力）：命中即取，与标准形态的下
+        // 载区同一份数据；取不到不挡补全。
+        if (_magnets.isEmpty) {
+          try {
+            final magnets = await client.movieMagnets(hit.id);
+            if (magnets.isNotEmpty && mounted) {
+              setState(() => _magnets = magnets);
+              unawaited(_runAutoOffline());
+              _probeVipOnce();
+            }
+          } catch (_) {
+            // 磁力取不到不挡补全。
+          }
+        }
+      }
+    }
+
+    // 演员主链（与演员库/播放页补全同一套 CodeMeta 链，演
+    // 员库已导入库不参与：dbCastLoader 传空实现）。
+    if (!settled.contains('cast')) {
+      CodeMeta? meta;
+      try {
+        meta = await _loadMountedCodeMeta(
+          title: overlay.title ?? item.title,
+          sourceId: code ?? '',
+        );
+      } catch (_) {
+        meta = null;
+      }
+      if (meta != null) {
+        final cast = <({String name, String avatar})>[
+          for (var i = 0; i < meta.female.length; i++)
+            (
+              name: meta.female[i],
+              avatar: i < meta.femaleAvatars.length
+                  ? meta.femaleAvatars[i]
+                  : '',
+            ),
+          for (var i = 0; i < meta.male.length; i++)
+            (
+              name: meta.male[i],
+              avatar: i < meta.maleAvatars.length ? meta.maleAvatars[i] : '',
+            ),
+        ];
+        if (cast.isNotEmpty) {
+          overlay = overlay.copyWith(cast: cast);
+          dirty = true;
+        }
+        mark('cast');
+        if (!settled.contains('date') && meta.year != null) {
+          overlay = overlay.copyWith(dateText: '${meta.year}');
+          dirty = true;
+          mark('date');
+        }
+        if (!settled.contains('extra')) {
+          final rows = <(String, String)>[
+            if (meta.director.trim().isNotEmpty) ('导演', meta.director.trim()),
+            if (meta.maker.trim().isNotEmpty) ('制作商', meta.maker.trim()),
+          ];
+          if (rows.isNotEmpty) {
+            overlay = overlay.copyWith(extraInfo: rows);
+            dirty = true;
+          }
+          mark('extra');
+        }
+      }
+    }
+
+    // 剧照补链（JavDB 详情页剧照，与详情页补全同一函数）。
+    if (!settled.contains('stills') && code != null) {
+      List<String> stills = const [];
+      try {
+        final injected = widget.mountedStillsLoader;
+        stills = injected != null
+            ? await injected(code: code, client: _mountedJavdb)
+            : await actressJavdbStillsSupplement(
+                current: const [],
+                code: code,
+                client: _mountedJavdb,
+              );
+      } catch (_) {
+        stills = const [];
+      }
+      if (stills.isNotEmpty) {
+        overlay = overlay.copyWith(stills: stills);
+        dirty = true;
+        mark('stills');
+      }
+    }
+
+    if (dirty) {
+      overlay = overlay.copyWith(settled: settled);
+      await _mountedStore.write(
+        widget.mountedPath,
+        widget.mountedItem!.rowKey,
+        overlay,
+      );
+      if (!mounted) return;
+      _mountedOverlay = overlay;
+      setState(_applyMountedOverlayToDisplay);
+    }
+  }
+
+  /// 站点认亲：有番号按番号搜＋番号重合认亲；无番号按标题
+  /// 搜＋标题归一等值/包含认亲（保守，宁缺勿错认）。
+  Future<JavdbMovie?> _findJavdbMovie(
+    JavdbApiClient client,
+    String? code,
+    String dbTitle,
+  ) async {
+    try {
+      if (code != null && code.isNotEmpty) {
+        final movies = await client.searchMovies(code);
+        for (final movie in movies) {
+          if (avCodeKeysOverlap(movie.number, code)) return movie;
+        }
+        return null;
+      }
+      final query = dbTitle.trim();
+      if (query.isEmpty || mountedTitleLooksBroken(query)) return null;
+      final movies = await client.searchMovies(query);
+      final wanted = _normalizeForMatch(query);
+      for (final movie in movies) {
+        final got = _normalizeForMatch(movie.title);
+        if (got.isEmpty) continue;
+        if (got == wanted ||
+            (wanted.length >= 8 &&
+                (got.contains(wanted) || wanted.contains(got)))) {
+          return movie;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _normalizeForMatch(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9\u4e00-\u9fff]+'), '');
+
+  /// 封面字段看着没坏、但图真加载失败时走这里：按番号/标
+  /// 题去 JavDB 取海报替换（只跑一次，修过的不再折腾）。
+  void _onMountedCoverLoadError() {
+    if (_mountedCoverRepairStarted || !mounted) return;
+    if ((_mountedOverlay?.cover ?? '').isNotEmpty) return;
+    _mountedCoverRepairStarted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_repairMountedCoverFromSite());
+    });
+  }
+
+  Future<void> _repairMountedCoverFromSite() async {
+    final client = _javdb;
+    final hit = await _findJavdbMovie(
+      client,
+      _code.isEmpty ? null : _code,
+      widget.mountedItem!.title,
+    );
+    if (hit == null) return;
+    var poster = hit.coverUrl.trim();
+    try {
+      final extra = await client.movieExtra(hit.id);
+      if (extra.poster.trim().isNotEmpty) {
+        poster = extra.poster.trim();
+      }
+    } catch (_) {
+      // 海报取不到就用搜索命中的封面。
+    }
+    if (poster.isEmpty || mountedCoverLooksBroken(poster)) return;
+    final overlay = (_mountedOverlay ?? const MountedRowOverlay()).copyWith(
+      cover: poster,
+    );
+    await _mountedStore.write(
+      widget.mountedPath,
+      widget.mountedItem!.rowKey,
+      overlay,
+    );
+    if (!mounted) return;
+    _mountedOverlay = overlay;
+    setState(_applyMountedOverlayToDisplay);
+  }
+
+  /// 跨站替换落盘（挂载形态）：本集自带线路全灭、搜线赢家
+  /// 真出画后，把赢家地址写进覆盖层作替换集（原挂载页「修
+  /// 过不再重取」同口径），下次打开直接用新链接。只对单
+  /// 集作品落：跨站按番号找的是同一部作品（单片），多集
+  /// 剧集的集表不许被一条地址整表顶掉。
+  void _persistMountedReplacement(String lineId, ActressPlayTarget target) {
+    final sourceId = lineId.startsWith(_cacheLinePrefix)
+        ? lineId.substring(_cacheLinePrefix.length)
+        : lineId;
+    if (!_isSearchLineId(sourceId)) return;
+    if (_mountedGroups.length != 1) return;
+    final group = _mountedGroups.single;
+    if (group.episodes.any((episode) => episode.url == target.url)) return;
+    final line = _lines.where((row) => row.id == lineId).firstOrNull;
+    final overlay = (_mountedOverlay ?? const MountedRowOverlay()).copyWith(
+      playEpisodes: [
+        MountedPlayEpisode(
+          name: group.name,
+          url: target.url,
+          sourceLabel: line?.label ?? '',
+        ),
+      ],
+      code: _code,
+    );
+    _mountedOverlay = overlay;
+    unawaited(
+      _mountedStore.write(
+        widget.mountedPath,
+        widget.mountedItem!.rowKey,
+        overlay,
+      ),
+    );
   }
 
   void _setupLinesForOnlineEntry() {
@@ -1790,7 +2488,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 暂存，高层线路全部落定（验活过或全灭）才轮得到它；
     // 高层有验活者立即胜出。总闸到点时已有候选就用候选，
     // 不把已验活的线路白白丢掉。
-    int tierOf(_Line line) => line.id.startsWith('local-')
+    int tierOf(_Line line) =>
+        line.id.startsWith('local-') || line.id.startsWith('mounted-')
         ? 0
         : line.id.startsWith(_cacheLinePrefix)
         ? 1
@@ -1947,13 +2646,30 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 位置（看完/开头几秒不续）。此前这里恒清零，内嵌面永远
     // 从头播——全屏存下的进度也接不上。
     Duration? resume;
+    Map<String, dynamic>? savedEntry;
     try {
-      final saved = await PlayerHistory(
+      savedEntry = await PlayerHistory(
         LibraryStore.instance,
       ).load(_historyBookId);
-      resume = PlaybackResume.resumePositionFromEntry(saved);
+      resume = PlaybackResume.resumePositionFromEntry(savedEntry);
     } catch (_) {
       // 历史读不到不挡起播：从头播。
+    }
+    _mountedPlayingEpisodeUrl = null;
+    if (_isMountedEntry) {
+      // 挂载断点按集对位：历史条目的 episodeId 记的是上次
+      // 那一集的地址（原挂载链章节 itemId 同值）或本页线路
+      // id；两者都对不上当前赢家时，那是别集的断点，不许
+      // 串到这一集头上。
+      final savedEpisode = (savedEntry?['episodeId'] ?? '').toString();
+      if (savedEpisode.isNotEmpty &&
+          savedEpisode != target.url &&
+          savedEpisode != line.id) {
+        resume = null;
+      }
+      if (line.id.startsWith('mounted-')) {
+        _mountedPlayingEpisodeUrl = target.url;
+      }
     }
     if (!mounted) return;
     _autoTried
@@ -2003,6 +2719,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         ),
       ),
     );
+    // 挂载形态：搜线赢家真出画＝跨站替换成立，赢家地址落
+    // 覆盖层作替换集（本集自带线赢的不走这里，见
+    // _persistMountedReplacement 的自检）。
+    if (_isMountedEntry) _persistMountedReplacement(lineId, target);
   }
 
   /// 页内播放器报错：自动换线——判死切线序（裁决 #6）：
@@ -2112,6 +2832,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       0,
       durationMs > 0 ? durationMs : position.inMilliseconds,
     );
+    // 挂载形态：episodeId 记正在播的那一集地址（与原挂载
+    // 链章节 itemId 同值），换集读断点时按它对位、不串集；
+    // 其余形态照旧记线路 id。
+    final episodeKey = _isMountedEntry && _mountedPlayingEpisodeUrl != null
+        ? _mountedPlayingEpisodeUrl!
+        : (_playingLineId ?? bookId);
     unawaited(
       PlayerHistory(LibraryStore.instance).save({
         'id': bookId,
@@ -2119,8 +2845,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         'title': _title.isEmpty ? _code : _title,
         'bookId': bookId,
         'seriesId': bookId,
-        'episodeId': _playingLineId ?? bookId,
-        'chapterId': _playingLineId ?? bookId,
+        'episodeId': episodeKey,
+        'chapterId': episodeKey,
         'episode': 0,
         'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
         'position': positionMs / 1000,
@@ -2423,6 +3149,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                           : ActressNetImage(
                               url: _poster,
                               onRetry: () => setState(() {}),
+                              // 挂载形态：封面字段没坏但图真
+                              // 加载失败 → 走覆盖层封面替换链
+                              // （原挂载页同能力）。
+                              onError: _isMountedEntry
+                                  ? _onMountedCoverLoadError
+                                  : null,
                             ),
                     ),
                   ),
@@ -2563,6 +3295,28 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         ),
         const SizedBox(height: 12),
         _infoCard(),
+        // 选集（仅挂载形态多集时）：标准页的作品是单片多线
+        // 路、没有集的概念；挂载条目带多集时在这里选集，点
+        // 按换集后仍在本页海报区内嵌起播，不跳播放页（挂载
+        // 详情统一令）。单集作品不出本区，与标准形态一致。
+        if (_isMountedEntry && _mountedGroups.length > 1) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('选集'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (var i = 0; i < _mountedGroups.length; i++)
+                ActressNeonPill(
+                  key: ValueKey('mounted-episode-$i'),
+                  label: _mountedGroups[i].name,
+                  selected: i == _mountedEpisodeIndex,
+                  onTap: () => _selectMountedEpisode(i),
+                ),
+            ],
+          ),
+        ],
         // 底线（2026-11-27 用户实报详情页全空白后定）：补全
         // 链全部落定、仍没补到任何资料时，给一行中文说明，
         // 不留海报标题以下全空白；番号信息卡与播放入口在
@@ -2724,7 +3478,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// target）或按番号反查线已解出地址。
   bool get _hasPlayableDbLine {
     for (final line in _lines) {
-      if (line.id.startsWith('local-') && line.target != null) return true;
+      if ((line.id.startsWith('local-') || line.id.startsWith('mounted-')) &&
+          line.target != null) {
+        return true;
+      }
     }
     return false;
   }
@@ -2879,6 +3636,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       if (_typeName.isNotEmpty) ('类型', _typeName, false),
       if (_score.isNotEmpty)
         ('评分', _scoreCount > 0 ? '$_score（共 $_scoreCount 人评分）' : _score, false),
+      // 挂载形态标出来源库（原自有页副标「来自挂载库 · 库
+      // 名」的落点）：多库同番号时分得清这份是哪家的。
+      if (_isMountedEntry && widget.mountedName.isNotEmpty)
+        ('来源', '挂载库 · ${widget.mountedName}', false),
     ];
     if (rows.isEmpty) return const SizedBox.shrink();
     return Stack(

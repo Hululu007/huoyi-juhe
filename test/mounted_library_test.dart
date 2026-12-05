@@ -14,7 +14,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/mounted_library.dart';
-import 'package:fqapp/actress/mounted_library_detail_page.dart';
+import 'package:fqapp/actress/actress_work_detail_page.dart';
 import 'package:fqapp/actress/mounted_library_page.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:path/path.dart' as path;
@@ -574,8 +574,8 @@ void main() {
       await tester.tap(find.text('浏览作品乙'));
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
-      // 进了详情页（两页顶栏同名，转场中会同屏，用类型断言）。
-      expect(find.byType(MountedLibraryDetailPage), findsOneWidget);
+      // 进了详情页（统一后的标准作品详情页挂载形态）。
+      expect(find.byType(ActressWorkDetailPage), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
