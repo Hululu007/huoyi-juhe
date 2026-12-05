@@ -20,6 +20,7 @@ import 'actress_magnet_library.dart';
 import 'import_job_service.dart';
 import 'mounted_library.dart';
 import 'mounted_library_page.dart';
+import 'actress_host_swap_dialog.dart';
 import 'actress_mytv_bind.dart';
 import 'actress_neon.dart';
 import 'all_files_access_prompt.dart';
@@ -386,6 +387,18 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     await _refreshMounts();
   }
 
+  /// 挂载库「更换播放源码链接」：挂载库本来只读直读，换域名
+  /// 是受控写路（改前自动备份、只换 who's 老域名、其余域名
+  /// 只展示不给换），走统一对话框（actress_host_swap.dart）。
+  /// 换完文件戳变了，挂载读取器下次打开自动重探，不用这里刷。
+  Future<void> _swapMountedHost(MountedLibraryEntry entry) async {
+    await showHostSwapDialog(
+      context,
+      dbPath: entry.path,
+      libraryName: entry.name,
+    );
+  }
+
   void _openMounted(MountedLibraryEntry entry) {
     final repository = widget.repository;
     final store = widget.store;
@@ -462,6 +475,19 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                   child: const Text('取消挂载', style: TextStyle(fontSize: 12)),
                 ),
               ],
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: ValueKey('mount-hostswap-${entry.path}'),
+                onPressed: _mountBusy
+                    ? null
+                    : () => unawaited(_swapMountedHost(entry)),
+                child: const Text(
+                  '更换播放源码链接',
+                  style: TextStyle(fontSize: 12, color: Neon.cyan),
+                ),
+              ),
             ),
           ],
           const SizedBox(height: 8),
