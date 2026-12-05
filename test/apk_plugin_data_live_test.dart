@@ -7,8 +7,9 @@
 // 3. 直播包（m3u 载荷/liveM3u 行）能装，组装成直播源进
 //    LiveSources.builtin，频道表能从落盘文件解析；远程行
 //    （无载荷、homeUrl 直链）同样能装能组装；卸载后源消失。
-// 4. 鸿蒙模块包载荷给明确中文原因；市场可见条目过滤掉凡人
-//    装不了的 module/hiker 命名空间条目。
+// 4. 模块包载荷误入站点链仍给明确中文原因（模块正路在
+//    module_install 的消费链）；市场条目全列——module 命名
+//    空间 2026-12-05 起判绿可装、hiker 命名空间仍红点给原因。
 // 5. 重启恢复：清内存账后从 installed.json 恢复数据包/直播包
 //    账目，直播源按磁盘账重组装。
 import 'dart:convert';
@@ -283,9 +284,12 @@ void main() {
       );
     });
 
-    test('市场可见条目全列（module/hiker 改红点可见）、可装判定与原因钉死', () {
+    test('市场可见条目全列、可装判定与原因钉死（module 判绿、hiker 仍红点）', () {
       // 2026-12-03 20:47 定版：装不了的条目不再摘掉，改可见
       // ＋红点、点开给中文原因（fanrenBlockReasonOf）。
+      // 2026-12-05 口径变更：模块消费链回贴后 .module. 条目
+      // 判绿可装（认不认由模块安装器按模块 id 白名单在装时
+      // 判）；.hiker. 仍无消费端、保持红点。
       ApkRepoEntry entry(String pluginId) => ApkRepoEntry(
         pluginId: pluginId,
         name: pluginId,
@@ -306,11 +310,10 @@ void main() {
         uninstalledVersions: const {},
       );
       expect(visible.map((e) => e.pluginId), all.map((e) => e.pluginId));
-      expect(
-        apkRepoEntrySupportedInFanren(all[0]),
-        isFalse,
-      );
-      expect(fanrenBlockReasonOf(all[0]), contains('模块包，凡人影视不支持安装'));
+      expect(apkRepoEntrySupportedInFanren(all[0]), isTrue);
+      expect(fanrenBlockReasonOf(all[0]), isEmpty);
+      expect(apkRepoEntrySupportedInFanren(all[1]), isTrue);
+      expect(fanrenBlockReasonOf(all[1]), isEmpty);
       expect(fanrenBlockReasonOf(all[2]), contains('海阔规则包，凡人影视不支持安装'));
       expect(apkRepoEntrySupportedInFanren(all[3]), isTrue);
       expect(fanrenBlockReasonOf(all[3]), isEmpty);
