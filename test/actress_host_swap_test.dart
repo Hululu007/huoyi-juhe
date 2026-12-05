@@ -467,5 +467,228 @@ void main() {
       expect(find.textContaining('更换播放源码链接'), findsOneWidget);
       expect(find.textContaining('不用换'), findsWidgets);
     });
+
+    testWidgets('老域名只藏在其他字段：提示一并换、换完单独报数', (
+      tester,
+    ) async {
+      late Directory dir;
+      late String dbPath;
+      await tester.runAsync(() async {
+        dir = await _tempDir('dlg_hidden');
+        dbPath = await _makeDb(dir, 'h.db', _fixtureHiddenOnly());
+      });
+      addTearDown(() => dir.delete(recursive: true));
+      await openDialog(
+        tester,
+        dbPath: dbPath,
+        backupDir: Directory(path.join(dir.path, 'bk')),
+      );
+      await until(
+        tester,
+        () => find.textContaining('其他字段里也查到').evaluate().isNotEmpty,
+      );
+      expect(find.textContaining('其他字段里也查到'), findsOneWidget);
+      expect(find.textContaining('tasks.url'), findsWidgets);
+      final button = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, '批量替换'),
+      );
+      expect(button.onPressed, isNotNull);
+      await tester.tap(find.widgetWithText(TextButton, '批量替换'));
+      await until(
+        tester,
+        () => find.textContaining('其他字段也换了').evaluate().isNotEmpty,
+      );
+      expect(find.textContaining('已换 2 条'), findsOneWidget);
+      expect(find.textContaining('其他字段也换了'), findsOneWidget);
+      expect(find.textContaining('tasks.url 2 条'), findsOneWidget);
+    });
+  });
+
+  group('全表全列扫描', () {
+    test('扫描清单：文本列全收、映射列除外、BLOB/数值列不扫', () async {
+      final dir = await _tempDir('scan_cols');
+      addTearDown(() => dir.delete(recursive: true));
+      final dbPath = await _makeDb(dir, 's.db', _fixtureFullScan());
+      final db = await FfiDatabase.open(dbPath);
+      try {
+        final mapped = await discoverHostSwapColumns(db);
+        final scan = await discoverHostSwapScanColumns(db, mapped);
+        final keys = {for (final f in scan) '${f.table}.${f.column}'};
+        // 隐藏残留列与无类型列都在扫描清单里。
+        expect(keys, contains('tasks.url'));
+        expect(keys, contains('results.url'));
+        expect(keys, contains('results.title'));
+        expect(keys, contains('results.extra'));
+        // BLOB 列、数值列不扫。
+        expect(keys, isNot(contains('results.payload')));
+        expect(keys, isNot(contains('results.score')));
+        expect(keys, isNot(contains('results.id')));
+        // 映射列不重复进扫描清单。
+        for (final col in mapped) {
+          expect(keys, isNot(contains('${col.table}.${col.column}')));
+        }
+      } finally {
+        await db.close();
+      }
+    });
+
+    test('夹具D：隐藏残留列换净、未动列逐字不变、字段级报数对平', () async {
+      final dir = await _tempDir('d');
+      addTearDown(() => dir.delete(recursive: true));
+      final dbPath = await _makeDb(dir, 'd.db', _fixtureFullScan());
+      final backupDir = Directory(path.join(dir.path, 'bk'));
+      final resultsBefore = await _dump(dbPath, 'results', 'id');
+      final tasksBefore = await _dump(dbPath, 'tasks', 'id');
+
+      final result = await rewriteWhosHostInDbFile(
+        dbPath,
+        toHost: whosCurrentPlayHost,
+        opener: _ffiOpener,
+        backupDirResolver: () async => backupDir,
+      );
+      expect(result.error, isNull);
+      // 总账：播放 1＋results.url 3＋results.title 1＋results
+      // .extra（无类型列）1＋tasks.url 2 ＝ 8。
+      expect(result.rowsChanged, 8, reason: '${result.rowsByField}');
+      expect(result.rowsByField['results.video_url'], 1);
+      expect(result.rowsByField['results.url'], 3);
+      expect(result.rowsByField['results.title'], 1);
+      expect(result.rowsByField['results.extra'], 1);
+      expect(result.rowsByField['tasks.url'], 2);
+      // 角色小计只记映射列；其余全进「其他字段」账。
+      expect(result.rowsByColumn[hostSwapRolePlay], 1);
+      expect(
+        result.rowsByOtherField.values.fold(0, (a, b) => a + b),
+        result.rowsChanged - (result.rowsByColumn[hostSwapRolePlay] ?? 0),
+      );
+      expect(result.rowsByOtherField['tasks.url'], 2);
+
+      // 换后逐列复核：全库文本列老域名子串归零。
+      final db = await FfiDatabase.open(dbPath);
+      try {
+        final scan = await discoverHostSwapScanColumns(db, const []);
+        final left = await prescreenHostInFields(
+          db,
+          scan,
+          fromKey: whosLegacyPlayHost,
+        );
+        expect(left, isEmpty, reason: '残留：$left');
+        final mapped = await discoverHostSwapColumns(db);
+        final stats = await inventoryHostSwap(db, mapped);
+        expect(hostSwapSourceOf(stats), isNull);
+      } finally {
+        await db.close();
+      }
+
+      // 未动列逐字不变：磁力/番号/状态/分数/整行别家的行。
+      final resultsAfter = await _dump(dbPath, 'results', 'id');
+      final tasksAfter = await _dump(dbPath, 'tasks', 'id');
+      for (var i = 0; i < resultsBefore.length; i++) {
+        for (final col in ['fanhao', 'magnet_list', 'score']) {
+          expect(
+            resultsAfter[i][col]?.toString(),
+            resultsBefore[i][col]?.toString(),
+            reason: 'results.${resultsBefore[i]['id']}.$col 不该动',
+          );
+        }
+        // BLOB 列字节不变（内容里有老域名字样也不算链接）。
+        expect(
+          (resultsAfter[i]['payload'] as List<int>?)?.join(','),
+          (resultsBefore[i]['payload'] as List<int>?)?.join(','),
+          reason: 'results.${resultsBefore[i]['id']}.payload 不该动',
+        );
+      }
+      for (var i = 0; i < tasksBefore.length; i++) {
+        expect(tasksAfter[i]['status'], tasksBefore[i]['status']);
+      }
+      expect(tasksAfter[2]['url'], tasksBefore[2]['url']); // 别家整行
+      expect(resultsAfter[1]['video_url'], 'https://cdn.other.net/v/2.m3u8');
+      // 换到的行落新域名、路径不动。
+      expect(resultsAfter[0]['video_url'], 'https://v.hersav.me/v/1.m3u8');
+      expect(resultsAfter[0]['url'], 'https://v.hersav.me/detail/1.html');
+      expect(resultsAfter[0]['extra'], 'https://v.hersav.me/x/1');
+      expect(resultsAfter[2]['url'], 'https://v.hersav.me/detail/3.html');
+      expect(tasksAfter[0]['url'], 'https://v.hersav.me/task/1');
+      expect(tasksAfter[1]['url'], 'https://v.hersav.me/task/2');
+
+      // 二次替换：无可换 → 不用换、零写入、不再备份。
+      final afterBytes = await File(dbPath).readAsBytes();
+      final backupsBefore = await backupDir.list().length;
+      final again = await rewriteWhosHostInDbFile(
+        dbPath,
+        toHost: whosCurrentPlayHost,
+        opener: _ffiOpener,
+        backupDirResolver: () async => backupDir,
+      );
+      expect(again.noLegacy, isTrue);
+      expect(again.rowsChanged, 0);
+      expect(await File(dbPath).readAsBytes(), afterBytes);
+      expect(await backupDir.list().length, backupsBefore);
+    });
+
+    test('夹具E：老域名只在隐藏列 → 不误判不用换、照样换净', () async {
+      final dir = await _tempDir('e');
+      addTearDown(() => dir.delete(recursive: true));
+      final dbPath = await _makeDb(dir, 'e.db', _fixtureHiddenOnly());
+      final result = await rewriteWhosHostInDbFile(
+        dbPath,
+        toHost: whosCurrentPlayHost,
+        opener: _ffiOpener,
+        backupDirResolver: () async => Directory(path.join(dir.path, 'bk')),
+      );
+      expect(result.error, isNull);
+      expect(result.noLegacy, isFalse);
+      expect(result.rowsChanged, 2);
+      expect(result.rowsByColumn, isEmpty);
+      expect(result.rowsByOtherField, {'tasks.url': 2});
+      final tasks = await _dump(dbPath, 'tasks', 'id');
+      expect(tasks[0]['url'], 'https://v.hersav.me/task/1');
+      expect(tasks[1]['url'], 'https://v.hersav.me/task/2');
+    });
   });
 }
+
+/// results＋tasks 形态夹具（仿 AV 总库）：老域名分布在映射播
+/// 放列 1、results.url 3（含大写/带空格变体）、results.title
+/// 内嵌 1、无类型列 results.extra 1、tasks.url 2（含大写变
+/// 体）；BLOB 列 payload 塞了老域名字样作诱饵、数值列与别家
+/// 行作未动对照。
+List<String> _fixtureFullScan() => [
+  'CREATE TABLE results (id INTEGER PRIMARY KEY, fanhao TEXT, '
+      'title TEXT, video_url TEXT, url TEXT, magnet_list TEXT, '
+      'payload BLOB, score REAL, extra)',
+  'CREATE TABLE tasks (id INTEGER PRIMARY KEY, url TEXT, status TEXT)',
+  "INSERT INTO results VALUES (1, 'ABC-001', '普通标题', "
+      "'https://v-proxy.imgcaches.cc/v/1.m3u8', "
+      "'https://v-proxy.imgcaches.cc/detail/1.html', "
+      "'magnet:?xt=urn:btih:AAA', "
+      "X'68747470733A2F2F762D70726F78792E696D676361636865732E6363', "
+      "9.5, 'https://v-proxy.imgcaches.cc/x/1')",
+  "INSERT INTO results VALUES (2, 'ABC-002', "
+      "'标题内嵌 https://v-proxy.imgcaches.cc/t/2 说明', "
+      "'https://cdn.other.net/v/2.m3u8', "
+      "'https://V-PROXY.IMGCACHES.CC/detail/2.html', "
+      "'magnet:?xt=urn:btih:BBB', X'00', 8.0, '无')",
+  "INSERT INTO results VALUES (3, 'ABC-003', '三', '', "
+      "'https://v-proxy.imgcaches.cc /detail/3.html', '', X'00', "
+      "7.0, '')",
+  "INSERT INTO tasks VALUES (1, "
+      "'https://v-proxy.imgcaches.cc/task/1', 'completed')",
+  "INSERT INTO tasks VALUES (2, "
+      "'https://V-PROXY.IMGCACHES.CC/task/2', 'completed')",
+  "INSERT INTO tasks VALUES (3, "
+      "'https://jobs.other.net/task/3', 'pending')",
+];
+
+/// 老域名只藏在 tasks.url、映射列一条没有的夹具。
+List<String> _fixtureHiddenOnly() => [
+  'CREATE TABLE videos (vod_id INTEGER PRIMARY KEY, title TEXT, '
+      'pic_url TEXT, m3u8_url TEXT, vod_play_url TEXT)',
+  'CREATE TABLE tasks (id INTEGER PRIMARY KEY, url TEXT, status TEXT)',
+  "INSERT INTO videos VALUES (1, '片', '', "
+      "'https://cdn.other.net/p.m3u8', '')",
+  "INSERT INTO tasks VALUES (1, "
+      "'https://v-proxy.imgcaches.cc/task/1', 'completed')",
+  "INSERT INTO tasks VALUES (2, "
+      "'https://v-proxy.imgcaches.cc/task/2', 'completed')",
+];

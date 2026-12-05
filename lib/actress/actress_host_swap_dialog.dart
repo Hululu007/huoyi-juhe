@@ -1,8 +1,10 @@
 // 「更换播放源码链接」对话框（挂载库与导入工作库共用）：盘点
-// 库里全部 URL 列的域名给用户看清来源，只给 who's 老域名一条
-// 换的路——其余域名是别家来源/CDN、只展示不给换（用户
-// 2026-12-05 14:37 定版）。换完不关窗：清单就地刷新、结果按
-// 列报数（播放/封面/头像），可接着再换。
+// 库里 URL 列的域名给用户看清来源，只给 who's 老域名一条换
+// 的路——其余域名是别家来源/CDN、只展示不给换（用户
+// 2026-12-05 14:37 定版）。替换覆盖全部字段：URL 列之外其他
+// 字段里藏的老域名（盘点清单不列它们）替换时一并清掉、单独
+// 一行报数。换完不关窗：清单就地刷新、结果按列报数（播放/
+// 封面/头像＋其他字段），可接着再换。
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -57,10 +59,15 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
     text: whosCurrentPlayHost,
   );
   List<HostSwapStat>? _stats;
+
+  /// 全列扫描预筛命中（「表.列」→ 候选行数）：URL 列盘点里没
+  /// 有老域名时才查——老域名只藏在其他字段里也算有、可换。
+  Map<String, int> _scanHits = const {};
   String? _loadError;
   var _busy = false;
   var _changedAny = false;
   String? _resultLine;
+  String? _otherLine;
   String? _errorLine;
 
   @override
@@ -82,21 +89,33 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
     return openDatabase(dbPath, readOnly: readOnly, singleInstance: false);
   }
 
-  /// 盘点（只读）：扫全部 URL 列按域名分组。换完也走这里就地
-  /// 刷新清单，窗不关。
+  /// 盘点（只读）：URL 列按域名分组出展示清单；清单里没有老
+  /// 域名时再全列预筛一遍——老域名只藏在其他字段里（如
+  /// tasks.url）也算有、可换，命中字段记下来给用户看。换完
+  /// 也走这里就地刷新清单，窗不关。
   Future<void> _reloadHosts() async {
     try {
       final db = await _open(widget.dbPath, readOnly: true);
       try {
         final columns = await discoverHostSwapColumns(db);
+        final scanColumns = await discoverHostSwapScanColumns(db, columns);
         final stats = columns.isEmpty
             ? const <HostSwapStat>[]
             : await inventoryHostSwap(db, columns);
+        var scanHits = const <String, int>{};
+        if (hostSwapSourceOf(stats) == null && scanColumns.isNotEmpty) {
+          scanHits = await prescreenHostInFields(
+            db,
+            scanColumns,
+            fromKey: whosLegacyPlayHost,
+          );
+        }
         if (!mounted) return;
         setState(() {
           _stats = stats;
-          _loadError = columns.isEmpty
-              ? '这个库没有认得出的播放/封面链接列，换不了域名'
+          _scanHits = scanHits;
+          _loadError = columns.isEmpty && scanColumns.isEmpty
+              ? '这个库没有认得出的链接字段，换不了域名'
               : null;
         });
       } finally {
@@ -109,7 +128,11 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
   }
 
   bool get _hasLegacy =>
-      _stats != null && hostSwapSourceOf(_stats!) != null;
+      _stats != null &&
+      (hostSwapSourceOf(_stats!) != null || _scanHits.isNotEmpty);
+
+  int get _scanHitTotal =>
+      _scanHits.values.fold(0, (sum, n) => sum + n);
 
   /// 换不了的原因（按钮上方明示；为空 = 可以换）。
   String? get _blockReason {
@@ -129,6 +152,7 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
     setState(() {
       _busy = true;
       _resultLine = null;
+      _otherLine = null;
       _errorLine = null;
     });
     final outcome = await rewriteWhosHostInDbFile(
@@ -158,6 +182,16 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
         if ((outcome.rowsByColumn[role] ?? 0) > 0)
           '${hostSwapRoleLabel(role)} ${outcome.rowsByColumn[role]} 条',
     ];
+    // 映射外字段（全列扫描兜底换到的）单独一行：字段多时只列
+    // 前几名＋总数，别把窗撑爆。
+    String? otherLine;
+    if (outcome.rowsByOtherField.isNotEmpty) {
+      final fields = outcome.rowsByOtherField.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final shown = fields.take(5).map((e) => '${e.key} ${e.value} 条');
+      otherLine = '其他字段也换了：${shown.join('、')}'
+          '${fields.length > 5 ? '，等 ${fields.length} 个字段' : ''}';
+    }
     setState(() {
       _busy = false;
       _changedAny = true;
@@ -165,6 +199,7 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
           '$whosLegacyPlayHost → ${outcome.toHost}'
           '${parts.isEmpty ? '' : '（${parts.join('、')}）'}'
           '${outcome.backupPath == null ? '' : '；原库已备份'}';
+      _otherLine = otherLine;
     });
     // 换完不关窗：清单就地刷新（老域名消失后自动落到不用换态）。
     await _reloadHosts();
@@ -182,7 +217,8 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '只换 who\'s 老域名 $whosLegacyPlayHost 一个；'
+              '只换 who\'s 老域名 $whosLegacyPlayHost 一个（播放、封面、'
+              '头像以及其他任何字段里含它的都换）；'
               '其他域名是别家来源、只看不换。换前会自动备份原库。',
               style: TextStyle(color: Neon.textDim, fontSize: 12),
             ),
@@ -194,7 +230,7 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
               )
             else if (stats == null)
               const Center(child: CircularProgressIndicator())
-            else if (stats.isEmpty)
+            else if (stats.isEmpty && _scanHits.isEmpty)
               const Text(
                 '这个库里没有带域名的链接，不用换',
                 style: TextStyle(color: Neon.textDim, fontSize: 13),
@@ -255,6 +291,16 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
                   ],
                 ),
               ),
+            if (_scanHits.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '另外在其他字段里也查到 who\'s 老域名共 $_scanHitTotal 条'
+                '（${_scanHits.keys.take(3).join('、')}'
+                '${_scanHits.length > 3 ? ' 等' : ''}），'
+                '批量替换时会一并换掉。',
+                style: const TextStyle(color: Neon.textDim, fontSize: 12),
+              ),
+            ],
             const SizedBox(height: 12),
             TextField(
               controller: _newHostController,
@@ -278,6 +324,13 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
               Text(
                 _resultLine!,
                 style: const TextStyle(color: Neon.cyan, fontSize: 13),
+              ),
+            ],
+            if (_otherLine != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _otherLine!,
+                style: const TextStyle(color: Neon.cyan, fontSize: 12),
               ),
             ],
             if (_errorLine != null) ...[
