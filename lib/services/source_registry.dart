@@ -1071,6 +1071,114 @@ class SourceRegistry {
     return entry;
   }
 
+  /// 模块包 py 源登记（2026-12-05 演员库模块消费链回贴，
+  /// 源出换底段3 R23）：与 [addPyImport] 的区别是 id 由调用
+  /// 方钉死（模块 module.json 的源文件 stem 加 `seed_` 前缀，
+  /// 如 seed_missav——演员库 py 桥按这个 id 找站）、同 id
+  /// 重登先摘旧行再落新行（模块升级即覆盖），且行上带
+  /// moduleManaged 标记与所属模块包 id，卸载模块时按标记
+  /// 成批摘除。源文件落 `imported_py/module_<id>.py`，覆盖
+  /// 写（模块目录才是源文件的正本，这里是运行时副本）。
+  ///
+  /// 老树适配：seed_missav/seed_chaoliu 在老树是内置种子行
+  /// （builtinManaged，文件归 BuiltinStations 物化所有）——
+  /// 顶替内置行时只摘行：不删它的文件、不记内置墓碑（文件
+  /// 与复活都归物化层管）；内置对账侧按 moduleManaged 标记
+  /// 跳过同 id（见 BuiltinStations 对账口径），模块卸载摘行
+  /// 后对账自动把内置行补回。被顶替行的 enabled 与
+  /// internal 标记由模块行继承——用户开关与演员库内部借用
+  /// 语义不因装模块而变。
+  Future<SourceEntry> addModulePyImport({
+    required String id,
+    required String name,
+    required String source,
+    required String modulePluginId,
+    String homeUrl = '',
+    ContentType contentType = ContentType.video,
+  }) async {
+    await load();
+    final text = source.trim();
+    if (text.isEmpty) {
+      throw StateError('蜘蛛源码不能为空');
+    }
+    final existing = customById(id);
+    var enabled = true;
+    var internal = false;
+    if (existing != null) {
+      enabled = existing.enabled;
+      internal = existing.extra['internal'] == true;
+      if (existing.extra['moduleManaged'] == true) {
+        // 上一版模块行：整行走 removeCustom 摘除（其文件是
+        // imported_py/module_*.py、本就归模块所有）。
+        await removeCustom(id);
+      } else {
+        // 内置行/其它行：只摘行——文件归其原主所有，不删
+        // 文件、不记墓碑；py 引擎缓存按旧路径释放。
+        _custom = [
+          for (final entry in _custom)
+            if (entry.id != id) entry,
+        ];
+        if (existing.kind == SourceKind.pyImport) {
+          final oldPath = existing.extra['path'] as String? ?? '';
+          if (oldPath.isNotEmpty) await PyBridge.dispose(oldPath);
+        }
+        _registerCustomSites();
+        await _persist();
+      }
+    }
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_py');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final fileName = 'module_${_sanitizeFileBase(id)}.py';
+    final file = File('${dir.path}/$fileName');
+    await file.writeAsString(text);
+    final effectiveType = detectPyContentType(text) ?? contentType;
+    var detail = 'Python 蜘蛛 · 模块「$modulePluginId」供给';
+    final validation = await PyBridge.validate(text);
+    if (validation == null) {
+      detail = 'Python 蜘蛛 · 已导入，当前安装包无 Python 桥，暂不可播放';
+    } else if (!validation.ok) {
+      detail = 'Python 蜘蛛 · 校验未通过：${validation.error}';
+    }
+    final entry = SourceEntry(
+      id: id,
+      name: name.trim().isEmpty ? fileName : name.trim(),
+      kind: SourceKind.pyImport,
+      address: fileName,
+      detail: detail,
+      enabled: enabled,
+      extra: {
+        'path': file.path,
+        'ext': '',
+        'contentType': effectiveType.key,
+        'moduleManaged': true,
+        'modulePluginId': modulePluginId,
+        if (internal) 'internal': true,
+        if (homeUrl.isNotEmpty) 'homeUrl': homeUrl,
+      },
+    );
+    _custom = [..._custom, entry];
+    _registerCustomSites();
+    await _persist();
+    _triggerCategoryExtraction(entry.id);
+    return entry;
+  }
+
+  /// 摘除某模块包登记的全部源行（模块卸载时调）：按
+  /// modulePluginId 标记成批摘，逐行走 [removeCustom] 的
+  /// 文件清理口径。回实际摘掉的行数。
+  Future<int> removeModuleSources(String modulePluginId) async {
+    await load();
+    final ids = [
+      for (final entry in _custom)
+        if (entry.extra['modulePluginId'] == modulePluginId) entry.id,
+    ];
+    for (final id in ids) {
+      await removeCustom(id);
+    }
+    return ids.length;
+  }
+
   /// 换域名重生成用的就地更新：只改 py 站，不新建站。
   /// 先校验源码再覆写原文件：校验不过时原文件与登记一字不动；
   /// 校验过（或当前包无桥时）才覆写 extra['path'] 指向的文件，

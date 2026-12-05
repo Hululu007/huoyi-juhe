@@ -457,6 +457,7 @@ List<int> buildFxpPackageBytes({
   List<Map<String, dynamic>> stations = const [],
   required List<({String type, String name, List<int> bytes})> payloads,
   String? createdAt,
+  Map<String, dynamic>? module,
 }) {
   // 头长与载荷 offset 互相依赖：先用占位头算一版长度，头 JSON 的
   // 长度只由字段值决定（offset/length 都是数字、位数可变），迭代
@@ -485,6 +486,7 @@ List<int> buildFxpPackageBytes({
       'createdAt': createdAt ?? DateTime.now().toIso8601String(),
       'stations': stations,
       'payloads': payloadMeta,
+      if (module != null) 'module': module,
       'signature': null,
     };
     headerBytes = utf8.encode(jsonEncode(header));

@@ -604,9 +604,19 @@ class BuiltinStations {
         // 撤行护栏：包内 manifest 本程读失败——保留存量行原样。
         return;
       }
+      // 模块包顶替中的 id（模块消费链装上同 id 模块行时，
+      // 如演员库模块的 seed_missav）：对账跳过这些 id——
+      // 模块行不是 builtinManaged、对账本就不动它；但若
+      // 照常把内置行补回就会同 id 双行。模块卸载摘行后
+      // 标记消失，下一程对账自动把内置行补回。
+      final moduleHeldIds = <String>{
+        for (final entry in registry.custom)
+          if (entry.extra['moduleManaged'] == true) entry.id,
+      };
       final wanted = <String, SourceEntry>{};
       final oldById = {for (final entry in registry.custom) entry.id: entry};
       for (final entry in _entries) {
+        if (moduleHeldIds.contains(entry.id)) continue;
         final old = oldById[entry.id];
         var merged = entry;
         final extracted = old?.extra['extractedCategories'];
