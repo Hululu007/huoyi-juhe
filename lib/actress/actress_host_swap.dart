@@ -5,9 +5,13 @@
 // - 替换源**锁定 who's 老域名 [whosLegacyPlayHost] 一个**：多
 //   域名库里其余域名是别家来源/CDN，只在清单里展示、不给换，
 //   从数据层杜绝误伤（点名别家域名直接中文拒绝、一行不动）；
-// - 字段覆盖所有含老域名的列：播放（m3u8_url/vod_play_url/
-//   play_url）＋封面（pic_url/分类封面 cover_image）＋头像
-//   （avatar），结果按列（角色）报数；
+// - 字段覆盖所有含老域名的字段（用户定版原话是「数据库字
+//   段」）：两段覆盖——先换认得出的 URL 列（播放 m3u8_url/
+//   vod_play_url/play_url＋封面 pic_url/分类封面 cover_image
+//   ＋头像 avatar），再全表全列扫描兜底（全部表的全部文本
+//   列），映射外的残留列（results 形态库的 results.url、
+//   tasks.url 这类）一并换净；结果按「表.列」报总账、按角色
+//   （播放/封面/头像）报小计，映射外字段单独成账；
 // - 只换 `://` 后的 authority 段（域名[:端口]），路径、参数、
 //   集名一字不动；比较按归一化口径（全小写、去两端空白），
 //   大写域名、域名后带空格、无路径整段域名等变体行也认得出
@@ -189,6 +193,96 @@ Future<List<HostSwapColumn>> discoverHostSwapColumns(Database db) async {
   return out;
 }
 
+/// 一个字段坐标：（表, 列）。全表全列扫描清单与字段级报数用。
+typedef HostSwapField = ({String table, String column});
+
+/// 声明类型算不算文本列：含 TEXT/CHAR/CLOB，或没写类型
+/// （SQLite 弱类型、没类型的列照样能存文本）算；BLOB 与数值
+/// 列不算——全列扫描只扫文本列（二进制列里碰巧有域名字节不
+/// 算链接）。
+bool _isTextDeclaredType(String declared) {
+  final t = declared.trim().toUpperCase();
+  if (t.isEmpty) return true;
+  if (t.contains('BLOB')) return false;
+  return t.contains('TEXT') || t.contains('CHAR') || t.contains('CLOB');
+}
+
+/// 全表文本列清单：表名 → 文本列（原名、PRAGMA 顺序）。
+/// WITHOUT ROWID 的表不在内：变体慢路按 rowid 捞行，这类表
+/// 没有 rowid；映射 URL 列的替换不受影响，只是全列扫描跳过
+/// 它们。
+Future<Map<String, List<String>>> discoverAllTextColumns(Database db) async {
+  final rows = await db.rawQuery(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+    "AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  );
+  final out = <String, List<String>>{};
+  for (final row in rows) {
+    final name = row['name']?.toString() ?? '';
+    if (name.isEmpty) continue;
+    final sql = row['sql']?.toString().toUpperCase() ?? '';
+    if (sql.contains('WITHOUT ROWID')) continue;
+    try {
+      final cols = await db.rawQuery(
+        'PRAGMA table_info(${_quoteIdent(name)})',
+      );
+      final text = <String>[
+        for (final col in cols)
+          if (_isTextDeclaredType(col['type']?.toString() ?? ''))
+            col['name']?.toString() ?? '',
+      ]..removeWhere((c) => c.isEmpty);
+      if (text.isNotEmpty) out[name] = text;
+    } catch (_) {
+      // 读不出结构的表跳过，不挡其他表。
+    }
+  }
+  return out;
+}
+
+/// 替换盘点的全列扫描清单：（表, 列）——全部表的全部文本列，
+/// 减去映射 URL 列（那些走角色口径、已在 [discoverHostSwap-
+/// Columns] 里）。固定列清单会漏映射外的残留列：AV 总库的
+/// tasks.url（59,156 行）、results.url（361,681 行）都含老域
+/// 名、都不在映射 URL 列里（鸿蒙影视/番茄对账实证）。
+Future<List<HostSwapField>> discoverHostSwapScanColumns(
+  Database db,
+  List<HostSwapColumn> mapped,
+) async {
+  final textColumns = await discoverAllTextColumns(db);
+  final skip = {for (final c in mapped) '${c.table}\x00${c.column}'};
+  return [
+    for (final entry in textColumns.entries)
+      for (final column in entry.value)
+        if (!skip.contains('${entry.key}\x00$column'))
+          (table: entry.key, column: column),
+  ];
+}
+
+/// 扫描预筛：逐字段用 SQL 侧 LIKE 数一遍含 [fromKey] 子串的
+/// 行数，只回非零的（「表.列」→ 候选行数）。LIKE 对 ASCII 大
+/// 小写不敏感，大写变体也数得到；这只是候选数——真改还要过
+/// [rewriteHostInColumn] 的 authority 复核，子串碰巧像老域名
+/// 的别家链接换不动也不计数。零命中的字段不真改、不把数据
+/// 拉进内存逐行扫，大库也跑得动。
+Future<Map<String, int>> prescreenHostInFields(
+  DatabaseExecutor db,
+  List<HostSwapField> fields, {
+  required String fromKey,
+}) async {
+  final out = <String, int>{};
+  if (fromKey.isEmpty) return out;
+  for (final field in fields) {
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM ${_quoteIdent(field.table)} '
+      'WHERE ${_quoteIdent(field.column)} LIKE ?',
+      ['%$fromKey%'],
+    );
+    final n = (rows.first['c'] as num?)?.toInt() ?? 0;
+    if (n > 0) out['${field.table}.${field.column}'] = n;
+  }
+  return out;
+}
+
 String _hostExpr(String column) =>
     "CASE WHEN instr(substr($column, instr($column,'://')+3),'/')>0 "
     "THEN substr(substr($column, instr($column,'://')+3),1,"
@@ -315,17 +409,31 @@ class HostSwapResult {
     required this.rowsChanged,
     required this.toHost,
     this.rowsByColumn = const {},
+    this.rowsByField = const {},
+    this.rowsByOtherField = const {},
     this.backupPath,
     this.error,
     this.noLegacy = false,
   });
 
-  /// 改动条数（按列累计：一行里播放列与封面列都换了算 2 条，
-  /// 与 [rowsByColumn] 拆分口径一致）。
+  /// 改动条数（按字段累计：一行里播放列与封面列都换了算 2
+  /// 条，与 [rowsByField] 的拆分口径一致——[rowsChanged]＝各
+  /// 字段之和）。
   final int rowsChanged;
 
-  /// 按角色拆分：'play' 播放 / 'cover' 封面 / 'avatar' 头像。
+  /// 按角色拆分（仅映射 URL 列）：'play' 播放 / 'cover' 封面
+  /// / 'avatar' 头像。作界面首行人话小计用。
   final Map<String, int> rowsByColumn;
+
+  /// 按字段拆分（全部改动字段）：键是「表.列」（如
+  /// 'videos.vod_play_url'、'tasks.url'），与鸿蒙影视/番茄对
+  /// 账口径一致。总账以这份为准。
+  final Map<String, int> rowsByField;
+
+  /// [rowsByField] 里映射 URL 列之外的字段（全列扫描兜底换
+  /// 到的，如 tasks.url、results.url）：界面单独一行报出
+  /// 来，让用户看见残留列也被清了。
+  final Map<String, int> rowsByOtherField;
   final String toHost;
 
   /// 改前备份的落点（真改了才有；备份在应用文档目录
@@ -363,8 +471,10 @@ Future<Directory> defaultHostSwapBackupDir() async {
 ///
 /// 替换源锁死 [whosLegacyPlayHost]：[fromHost] 传了别家域名直
 /// 接中文拒绝、不动库。库里没有老域名 → [HostSwapResult.
-/// noLegacy]、零写入。真要改之前先备份原库（备份失败不动
-/// 库），替换在单个事务里完成。
+/// noLegacy]、零写入（老域名只藏在映射外残留列里也算有，不
+/// 许误判不用换）。真要改之前先备份原库（备份失败不动库），
+/// 替换在单个事务里完成：先换映射 URL 列，再全表全列扫描
+/// 兜底（见 [discoverHostSwapScanColumns]）。
 Future<HostSwapResult> rewriteWhosHostInDbFile(
   String dbPath, {
   required String toHost,
@@ -404,20 +514,37 @@ Future<HostSwapResult> rewriteWhosHostInDbFile(
   final open = opener ?? _defaultHostSwapOpener;
 
   // 先只读盘点：没有老域名就不用换（零写入、连备份都不做）。
+  // 盘点分两层：映射 URL 列的展示盘点＋全列扫描预筛——老域名
+  // 只藏在残留列（如 tasks.url）里、映射列一条没有时，预筛
+  // 命中也算「有」，不许误判不用换。
   List<HostSwapColumn> columns;
+  List<HostSwapField> scanColumns;
   try {
     final readDb = await open(dbPath, readOnly: true);
     try {
       columns = await discoverHostSwapColumns(readDb);
-      if (columns.isEmpty) {
+      scanColumns = await discoverHostSwapScanColumns(readDb, columns);
+      if (columns.isEmpty && scanColumns.isEmpty) {
         return HostSwapResult(
           rowsChanged: 0,
           toHost: target,
-          error: '这个库没有认得出的播放/封面链接列，换不了域名',
+          error: '这个库没有认得出的链接字段，换不了域名',
         );
       }
-      final stats = await inventoryHostSwap(readDb, columns);
-      if (hostSwapSourceOf(stats) == null) {
+      var hasLegacy = false;
+      if (columns.isNotEmpty) {
+        final stats = await inventoryHostSwap(readDb, columns);
+        hasLegacy = hostSwapSourceOf(stats) != null;
+      }
+      if (!hasLegacy && scanColumns.isNotEmpty) {
+        final hits = await prescreenHostInFields(
+          readDb,
+          scanColumns,
+          fromKey: whosLegacyPlayHost,
+        );
+        hasLegacy = hits.isNotEmpty;
+      }
+      if (!hasLegacy) {
         return HostSwapResult(rowsChanged: 0, toHost: target, noLegacy: true);
       }
     } finally {
@@ -457,10 +584,13 @@ Future<HostSwapResult> rewriteWhosHostInDbFile(
 
   var changed = 0;
   final byRole = <String, int>{};
+  final byField = <String, int>{};
+  final byOtherField = <String, int>{};
   try {
     final db = await open(dbPath, readOnly: false);
     try {
       await db.transaction((txn) async {
+        // 第一段：映射 URL 列（角色口径）。
         for (final col in columns) {
           final n = await rewriteHostInColumn(
             txn,
@@ -471,6 +601,33 @@ Future<HostSwapResult> rewriteWhosHostInDbFile(
           );
           if (n > 0) {
             byRole[col.role] = (byRole[col.role] ?? 0) + n;
+            byField['${col.table}.${col.column}'] = n;
+            changed += n;
+          }
+        }
+        // 第二段：全表全列扫描兜底——映射外的文本列先预筛，
+        // 有候选才真改；命中行还要过 rewriteHostInColumn 的
+        // authority 复核，子串碰巧像老域名的别家链接换不动、
+        // 也不计数。
+        final hits = await prescreenHostInFields(
+          txn,
+          scanColumns,
+          fromKey: whosLegacyPlayHost,
+        );
+        for (final field in scanColumns) {
+          if (!hits.containsKey('${field.table}.${field.column}')) {
+            continue;
+          }
+          final n = await rewriteHostInColumn(
+            txn,
+            table: field.table,
+            column: field.column,
+            fromKey: whosLegacyPlayHost,
+            toHost: target,
+          );
+          if (n > 0) {
+            byField['${field.table}.${field.column}'] = n;
+            byOtherField['${field.table}.${field.column}'] = n;
             changed += n;
           }
         }
@@ -483,6 +640,8 @@ Future<HostSwapResult> rewriteWhosHostInDbFile(
       rowsChanged: changed,
       toHost: target,
       rowsByColumn: byRole,
+      rowsByField: byField,
+      rowsByOtherField: byOtherField,
       backupPath: backupPath,
       error: '换域名失败（原库备份在 $backupPath）：$e',
     );
@@ -491,6 +650,8 @@ Future<HostSwapResult> rewriteWhosHostInDbFile(
     rowsChanged: changed,
     toHost: target,
     rowsByColumn: byRole,
+    rowsByField: byField,
+    rowsByOtherField: byOtherField,
     backupPath: backupPath,
   );
 }
