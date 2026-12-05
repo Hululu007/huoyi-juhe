@@ -218,6 +218,7 @@ class HaikuoProgram {
     String? origin,
     HaikuoKind? kind,
     int? entries,
+    DateTime? importedAt,
   }) {
     return HaikuoProgram(
       id: id ?? this.id,
@@ -233,7 +234,7 @@ class HaikuoProgram {
       origin: origin ?? this.origin,
       rawJson: rawJson,
       entries: entries ?? this.entries,
-      importedAt: importedAt ?? DateTime.now(),
+      importedAt: importedAt ?? this.importedAt ?? DateTime.now(),
       group: group,
       ruleType: ruleType,
     );
@@ -247,11 +248,18 @@ class HaikuoImportResult {
     required this.updated,
     this.notes = const [],
     this.cancelled = false,
+    this.replacedNames = const [],
   });
 
   final List<HaikuoProgram> added;
   final List<HaikuoProgram> updated;
   final List<String> notes;
+
+  /// 本次发生「同名替换」的名字（同名不同内容、新规则原位替换
+  /// 旧规则）：是 [updated] 的子集，单列出来供界面给用户一句
+  /// 「已替换同名规则「X」」的明示（用户 2026-12-05 口径）。
+  /// 同 id 同内容的重复导入只是更新、不算替换、不进此列。
+  final List<String> replacedNames;
 
   /// 用户在重复提示里选了取消：整批导入未写入。
   final bool cancelled;
@@ -266,6 +274,77 @@ class HaikuoImportResult {
       if (updated.isNotEmpty) '更新 ${updated.length} 个',
     ];
     return parts.join('，');
+  }
+}
+
+/// 批量导入里一条口令的逐条结果。
+class HaikuoBatchEntryResult {
+  const HaikuoBatchEntryResult({
+    required this.label,
+    required this.code,
+    this.result,
+    this.error,
+  });
+
+  /// 显示名：名牌提示优先，其次导入到的规则名，再其次口令本身。
+  final String label;
+
+  /// 这条的口令原文。
+  final String code;
+
+  /// 成功时的导入结果；失败为 null。
+  final HaikuoImportResult? result;
+
+  /// 失败原因（中文）；成功为 null。
+  final String? error;
+
+  bool get ok => result != null;
+}
+
+/// 一次批量导入的总结果：逐条成败分列，界面据此出中文汇总
+/// （成功 N 条逐条列名、失败 M 条列名＋原因）。
+class HaikuoBatchImportResult {
+  const HaikuoBatchImportResult({required this.entries});
+
+  final List<HaikuoBatchEntryResult> entries;
+
+  int get successCount => entries.where((e) => e.ok).length;
+  int get failureCount => entries.length - successCount;
+
+  List<String> get successLabels => [
+    for (final e in entries)
+      if (e.ok) e.label,
+  ];
+
+  List<HaikuoBatchEntryResult> get failures => [
+    for (final e in entries)
+      if (!e.ok) e,
+  ];
+
+  /// 整批实际落库的条目数（新增＋更新，含同名替换）。
+  int get totalImported =>
+      entries.fold(0, (sum, e) => sum + (e.result?.total ?? 0));
+
+  /// 整批发生同名替换的名字（逐条替换口径的汇总）。
+  List<String> get replacedNames => [
+    for (final e in entries)
+      if (e.result != null) ...e.result!.replacedNames,
+  ];
+
+  /// 中文汇总：成功逐条列名、失败逐条列名＋原因。
+  String get summary {
+    final parts = <String>[];
+    if (successCount > 0) {
+      parts.add('成功 $successCount 条：${successLabels.join('、')}');
+    }
+    if (failureCount > 0) {
+      parts.add(
+        '失败 $failureCount 条：'
+        '${failures.map((e) => '${e.label}（${e.error ?? '导入失败'}）').join('；')}',
+      );
+    }
+    if (parts.isEmpty) return '没有可导入的口令';
+    return parts.join('\n');
   }
 }
 

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'haikuo_clipboard.dart';
 import 'haikuo_codec.dart';
 import 'haikuo_helpers.dart';
 import 'haikuo_program.dart';
@@ -118,6 +119,7 @@ class HaikuoStore {
     }
     final added = <HaikuoProgram>[];
     final updated = <HaikuoProgram>[];
+    final replacedNames = <String>[];
     final duplicates = <HaikuoDuplicate>[];
     for (final program in incoming) {
       final tagged = program.copyWith(
@@ -125,9 +127,14 @@ class HaikuoStore {
       );
       final previous = byId[tagged.id];
       if (previous != null) {
-        updated.add(tagged);
-        byId[tagged.id] = tagged;
-        byName[tagged.name] = tagged;
+        // 同 id 重复导入只是更新：保住旧条目的 importedAt，
+        // 免得它在列表里跳到最前面（原位更新口径）。
+        final kept = previous.importedAt == null
+            ? tagged
+            : tagged.copyWith(importedAt: previous.importedAt);
+        updated.add(kept);
+        byId[kept.id] = kept;
+        byName[kept.name] = kept;
         continue;
       }
       final sameName = byName[tagged.name];
@@ -162,9 +169,13 @@ class HaikuoStore {
           for (final duplicate in effective) {
             // 新条目挂回旧条目的 id：登记保持同一条，与同 id 更新
             // 路径语义一致（除 id 外其余字段全用新条目的）。
+            // importedAt 也沿用旧条目的：列表位置原位不动
+            // （用户 2026-12-05「换规则不换壳位」口径）。
             final tagged = duplicate.incoming.copyWith(
               id: duplicate.existing.id,
+              importedAt: duplicate.existing.importedAt,
             );
+            replacedNames.add(tagged.name);
             // 按名字清掉全部同名旧项（含旧逻辑无提示堆出的重复项），
             // 只留新导入的这一份。
             byId.removeWhere(
@@ -199,7 +210,12 @@ class HaikuoStore {
         return right.compareTo(left);
       });
     await _writeAll(merged);
-    return HaikuoImportResult(added: added, updated: updated, notes: notes);
+    return HaikuoImportResult(
+      added: added,
+      updated: updated,
+      notes: notes,
+      replacedNames: replacedNames,
+    );
   }
 
   /// 批量入库（跳过式，zip 备份导入专用）：同 id 或同标题已存在时
@@ -619,6 +635,112 @@ class HaikuoStore {
     throw HaikuoFormatException(
       errors.isEmpty ? '口令里没有可用的海阔小程序' : '口令解析失败：${errors.first}',
     );
+  }
+
+  /// 批量导入一段含多条口令的文本（用户 2026-12-05 口径）：
+  /// 逐条抽出、逐条走 [importText] 同一条链——同名替换逐条
+  /// 生效、同名多条时后者胜出；一条失败只记这一条的账，
+  /// 不中断整批。抽不出多条时整段按一条走老路、结果包成
+  /// 单条账，调用方口径统一。
+  Future<HaikuoBatchImportResult> importTextBatch(
+    String text, {
+    String origin = '文本',
+  }) async {
+    final entries = _batchEntriesOf(text);
+    if (entries.length < 2) {
+      final label = entries.isEmpty ? '口令' : entries.single.label;
+      final code = entries.isEmpty ? text : entries.single.code;
+      try {
+        final result = await importText(code, origin: origin);
+        return HaikuoBatchImportResult(
+          entries: [
+            HaikuoBatchEntryResult(
+              label: _batchLabel(label, result),
+              code: code,
+              result: result,
+            ),
+          ],
+        );
+      } on HaikuoFormatException catch (e) {
+        return HaikuoBatchImportResult(
+          entries: [
+            HaikuoBatchEntryResult(label: label, code: code, error: e.message),
+          ],
+        );
+      } catch (_) {
+        return HaikuoBatchImportResult(
+          entries: [
+            HaikuoBatchEntryResult(label: label, code: code, error: '导入失败'),
+          ],
+        );
+      }
+    }
+    final out = <HaikuoBatchEntryResult>[];
+    for (final entry in entries) {
+      try {
+        final result = await importText(entry.code, origin: origin);
+        out.add(
+          HaikuoBatchEntryResult(
+            label: _batchLabel(entry.label, result),
+            code: entry.code,
+            result: result,
+          ),
+        );
+      } on HaikuoFormatException catch (e) {
+        out.add(
+          HaikuoBatchEntryResult(
+            label: entry.label,
+            code: entry.code,
+            error: e.message,
+          ),
+        );
+      } catch (_) {
+        out.add(
+          HaikuoBatchEntryResult(
+            label: entry.label,
+            code: entry.code,
+            error: '导入失败',
+          ),
+        );
+      }
+    }
+    return HaikuoBatchImportResult(entries: out);
+  }
+
+  /// 批量条目抽取：先认批量分享格式（名牌＋云短码），只有一条
+  /// 时也回这一条（单条账口径）；没有云短码再看通用扫描的
+  /// 多候选；都凑不齐就回空，整段走单条老路。
+  List<({String label, String code})> _batchEntriesOf(String text) {
+    final share = HaikuoCodec.extractShareEntries(text);
+    if (share.isNotEmpty) {
+      return [
+        for (final entry in share)
+          (label: entry.nameHint ?? entry.code, code: entry.code),
+      ];
+    }
+    final candidates = HaikuoClipboardScan.extract(text);
+    if (candidates.length >= 2) {
+      return [
+        for (final candidate in candidates)
+          (label: candidate.label, code: candidate.text),
+      ];
+    }
+    return const [];
+  }
+
+  /// 批量账上的显示名：没名牌时账面先记的是口令原文，导入
+  /// 成功后换成真规则名；有名牌时以名牌为准（与用户粘贴时
+  /// 看到的名单一致）。
+  String _batchLabel(String fallback, HaikuoImportResult result) {
+    final programs = [...result.added, ...result.updated];
+    if (programs.isEmpty) return fallback;
+    final name = programs.first.name.trim();
+    if (name.isEmpty) return fallback;
+    final looksLikeCode =
+        fallback.contains('oooole') ||
+        fallback.contains('￥') ||
+        fallback.contains('://');
+    return looksLikeCode ? name : fallback;
   }
 
   Future<List<HaikuoProgram>> _importCandidate(

@@ -12,6 +12,16 @@ import 'haikuo_program.dart';
 /// 规则清单，外面还可能套一层 `{data: [...]}` / `{sites: [...]}`；
 /// 口令又可能是纯 JSON、URL、base64、gzip+base64 或 zip。
 /// 这里统一做「尽量认出来」，认不出就抛一句人话，不让调用方崩。
+/// 批量分享文本里抽出的一条口令：[code] 是单条口令原文
+/// （云短码整段匹配），[nameHint] 是它上方「小程序：名称」
+/// 名牌给出的名字（供批量名单/汇总显示；真名以导入解析为准）。
+class HaikuoShareEntry {
+  const HaikuoShareEntry({required this.code, this.nameHint});
+
+  final String code;
+  final String? nameHint;
+}
+
 abstract final class HaikuoCodec {
   static const _wrapperKeys = <String>[
     'data',
@@ -681,6 +691,38 @@ abstract final class HaikuoCodec {
   /// 供剪贴板自动检测用；取回地址的判定仍走 [cloudApiUrl]。
   static Iterable<RegExpMatch> cloudCodeMatches(String text) =>
       _cloudCodePattern.allMatches(text);
+
+  /// 批量分享文本里的名牌行：`小程序：<名称>`（用户从海阔官方
+  /// 分享/收藏列表整段粘贴出来的格式，名牌行紧跟一条云口令）。
+  static final _shareNameLinePattern = RegExp(r'小程序\s*[:：]\s*([^\r\n]+)');
+
+  /// 从整段粘贴文本里逐条抽出云口令短码，并把每条与它上方最近
+  /// 的一条「小程序：名称」名牌配对（批量导入的解析层，用户
+  /// 2026-12-05 口径）。同码重复出现只算一条，顺序按文本序。
+  /// 名牌缺失时 [HaikuoShareEntry.nameHint] 为 null，界面回落
+  /// 显示口令本身。只抽取、不联网、不校验云编号。
+  static List<HaikuoShareEntry> extractShareEntries(String text) {
+    final names = <({int end, String name})>[
+      for (final match in _shareNameLinePattern.allMatches(text))
+        (end: match.end, name: match.group(1)!.trim()),
+    ];
+    final seen = <String>{};
+    final out = <HaikuoShareEntry>[];
+    for (final match in cloudCodeMatches(text)) {
+      final code = match.group(0)!;
+      if (!seen.add(code)) continue;
+      String? hint;
+      for (final name in names) {
+        if (name.end <= match.start) {
+          hint = name.name;
+        } else {
+          break;
+        }
+      }
+      out.add(HaikuoShareEntry(code: code, nameHint: hint));
+    }
+    return out;
+  }
 
   /// 从文本里找云口令短码，返回取回用的接口地址；没有短码返回 null。
   ///

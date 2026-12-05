@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../hiker/haikuo_clipboard.dart';
+import '../hiker/haikuo_codec.dart';
 import '../hiker/haikuo_program.dart';
 import '../hiker/hiker_sites.dart';
 import '../services/file_text_picker.dart';
@@ -195,7 +197,9 @@ Future<SiteImportFlowResult> _importHikerFlow(BuildContext context) async {
   }
   final importedIds = <String>[];
   final failures = <String>[];
+  final replacedNames = <String>[];
   var importedCount = 0;
+  HaikuoBatchImportResult? batchResult;
 
   void collect(HaikuoImportResult result) {
     importedCount += result.total;
@@ -203,6 +207,15 @@ Future<SiteImportFlowResult> _importHikerFlow(BuildContext context) async {
       importedIds.add(hikerSiteIdOf(program));
     }
     failures.addAll(result.notes);
+    replacedNames.addAll(result.replacedNames);
+  }
+
+  void collectBatch(HaikuoBatchImportResult batch) {
+    batchResult = batch;
+    for (final entry in batch.entries) {
+      final result = entry.result;
+      if (result != null) collect(result);
+    }
   }
 
   try {
@@ -234,7 +247,15 @@ Future<SiteImportFlowResult> _importHikerFlow(BuildContext context) async {
           actionLabel: '导入',
         );
         if (text != null && text.trim().isNotEmpty) {
-          collect(await haikuoStore.importText(text, origin: '口令'));
+          // 整段里有多条口令（批量分享格式：名牌＋云短码成段，
+          // 或多条口令混排）走批量路：逐条导、逐条同名替换、
+          // 成败逐条记账；单条仍走老路不回归。
+          if (HaikuoCodec.extractShareEntries(text).length >= 2 ||
+              HaikuoClipboardScan.extract(text).length >= 2) {
+            collectBatch(await haikuoStore.importTextBatch(text, origin: '口令'));
+          } else {
+            collect(await haikuoStore.importText(text, origin: '口令'));
+          }
         }
       case 'url':
         final url = await _promptHikerText(
@@ -253,12 +274,28 @@ Future<SiteImportFlowResult> _importHikerFlow(BuildContext context) async {
     failures.add('导入失败，请换个文件或口令再试');
   }
   if (!context.mounted) return SiteImportFlowResult(importedIds);
+  if (batchResult != null) {
+    // 批量路汇总：成功逐条列名、失败逐条列名＋原因（batch.summary
+    // 已组好），同名替换逐条点名。
+    final batch = batchResult!;
+    await _showImportMessageDialog(
+      context,
+      batch.failureCount == 0 ? '导入完成' : '批量导入结果',
+      [
+        batch.summary,
+        for (final name in batch.replacedNames) '已替换同名规则「$name」',
+        if (batch.totalImported > 0) '导入的站在站点列表「插件区」里',
+      ].join('\n'),
+    );
+    return SiteImportFlowResult(importedIds);
+  }
   if (importedCount > 0) {
     await _showImportMessageDialog(
       context,
       '导入完成',
       '已导入 $importedCount 个海阔站，在站点列表「插件区」里'
-      '${failures.isEmpty ? '' : '\\n另有 ${failures.length} 条没导成：${failures.first}'}',
+          '${replacedNames.isEmpty ? '' : '\\n${replacedNames.map((name) => '已替换同名规则「$name」').join('\\n')}'}'
+          '${failures.isEmpty ? '' : '\\n另有 ${failures.length} 条没导成：${failures.first}'}',
     );
   } else if (failures.isNotEmpty) {
     await _showImportMessageDialog(context, '没导成', failures.first);
@@ -319,9 +356,7 @@ Future<String?> _promptHikerText(
 
 /// 本地多选支路：选文件（多选）→ 进度框（第 i/N 个：文件名）→
 /// 逐个登记 → 汇总框（成功/失败计数 + 未成功文件名与原因）。
-Future<SiteImportFlowResult> _importLocalFilesFlow(
-  BuildContext context,
-) async {
+Future<SiteImportFlowResult> _importLocalFilesFlow(BuildContext context) async {
   List<PickedTextFile> files;
   try {
     files = await pickTextFiles(
@@ -330,11 +365,7 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(
     );
   } catch (e) {
     if (context.mounted) {
-      await _showImportMessageDialog(
-        context,
-        '选文件失败',
-        importFailureZh(e),
-      );
+      await _showImportMessageDialog(context, '选文件失败', importFailureZh(e));
     }
     return const SiteImportFlowResult([]);
   }
@@ -585,10 +616,7 @@ class _RemoteConfigDialogState extends State<_RemoteConfigDialog> {
                   child: Text(
                     picked?.name ?? '',
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: moyiBodyOnDark,
-                      fontSize: 12,
-                    ),
+                    style: const TextStyle(color: moyiBodyOnDark, fontSize: 12),
                   ),
                 ),
               ],
