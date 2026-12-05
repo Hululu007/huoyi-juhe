@@ -5,9 +5,9 @@ import 'package:flutter/material.dart';
 import '../services/source_file_intake.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 
-/// 应用模块（插件）设置页（2026-12-02）。
+/// 应用模块设置页（2026-12-02 立、2026-12-05 指引改指市场模块包）。
 ///
-/// 形态照用户口径：模块插件装上后，底部导航对应入口才出现；入口
+/// 形态照用户口径：模块包装上后，底部导航对应入口才出现；入口
 /// 在这里可以随时关闭/打开，关了只是收入口，模块数据一条不动。
 /// 目前只有「演员库」一个模块；未安装时本页显示安装指引与重新检测，
 /// 不假装能开关。
@@ -79,7 +79,8 @@ class _ModuleSettingsPageState extends State<ModuleSettingsPage> {
                     installed
                         ? '已安装${version == null ? '' : ' · v$version'}，'
                               '底部导航会出现「演员库」入口'
-                        : '未安装：装上模块插件后，底部导航才出「演员库」入口',
+                        : '未安装：去「我的 → 插件市场」装上「演员库」模块包后，'
+                              '底部导航才出「演员库」入口',
                     style: const TextStyle(color: moyiMutedOnDark),
                   ),
                 ),
@@ -116,13 +117,14 @@ class _ModuleSettingsPageState extends State<ModuleSettingsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  '装/卸模块插件后',
+                  '装/卸模块包后',
                   style: TextStyle(color: moyiBodyOnDark, fontSize: 14),
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  '装完回到本页会自己刷新；没刷新就点下面的「重新检测」。'
-                  '卸载插件后入口会自动从底部导航消失，演员库数据仍保留在本机。',
+                  '在插件市场里装完/卸完，本页和底部导航会自己刷新；'
+                  '没刷新就点下面的「重新检测」。'
+                  '卸载模块包后入口会自动从底部导航消失，演员库数据仍保留在本机。',
                   style: TextStyle(color: moyiMutedOnDark, fontSize: 12.5),
                 ),
                 const SizedBox(height: 12),
