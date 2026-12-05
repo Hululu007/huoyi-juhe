@@ -9,6 +9,8 @@ import 'package:sqflite/sqflite.dart';
 import 'actress_database.dart';
 import 'actress_db_meta.dart';
 import 'actress_generic_db.dart';
+import 'actress_host_swap.dart';
+import 'actress_host_swap_dialog.dart';
 import 'actress_json_fallback.dart';
 import 'actress_magnet_library.dart';
 import 'actress_magnet_play.dart';
@@ -690,7 +692,11 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return hosts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
   }
 
-  /// 批量替换播放地址域名：只换域名部分，路径与 hash 不动。
+  /// 批量替换播放地址域名：只换 `://` 后的 authority 段（域名
+  /// [:端口]），路径、参数与 hash 一字不动——2026-12-05 锚定
+  /// 改口径：旧版全字段子串 REPLACE 会误伤路径里含域名串的
+  /// 行、又漏掉大写/带空格等变体行，现统一走 [rewriteHostIn-
+  /// Columns] 的两段式（SQL 快路＋归一化慢路捞变体）。
   /// 严格结构换 videos 三列 + actresses 头像 + index_categories 封面；
   /// 通用结构换映射里的播放地址列与封面列。返回每列改的行数。
   Future<Map<String, int>> replaceDomain(
@@ -708,53 +714,106 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       singleInstance: false,
     );
     try {
-      final out = <String, int>{};
+      // 列存在性按开库时探到的结构过滤：严格结构不保证每张
+      // 候选表都在（如 index_categories），打空表会整批报错。
+      bool colExists(String table, String column) {
+        final schema = _schema;
+        if (schema == null) return true;
+        for (final t in schema.tables) {
+          if (t.table == table) return t.allColumns.contains(column);
+        }
+        return false;
+      }
+
       if (isStrict) {
         // 瘦身库换域名落点：播放地址全在 video_play_urls、
         // 封面 videos.pic_url、头像 actresses.avatar（没有
         // 双胞胎列、没有 index_categories 表）。
-        final columns = _isSlim
-            ? [
-                ('video_play_urls', 'play_url'),
-                ('videos', 'pic_url'),
-                ('actresses', 'avatar'),
+        final columns = (_isSlim
+            ? <HostSwapColumn>[
+                (
+                  role: hostSwapRolePlay,
+                  table: 'video_play_urls',
+                  column: 'play_url',
+                ),
+                (
+                  role: hostSwapRoleCover,
+                  table: 'videos',
+                  column: 'pic_url',
+                ),
+                (
+                  role: hostSwapRoleAvatar,
+                  table: 'actresses',
+                  column: 'avatar',
+                ),
               ]
-            : [
-                ('videos', 'm3u8_url'),
-                ('videos', 'vod_play_url'),
-                ('videos', 'pic_url'),
-                ('actresses', 'avatar'),
-                ('index_categories', 'cover_image'),
-              ];
-        for (final (table, column) in columns) {
-          final changed = await writer.rawUpdate(
-            'UPDATE "$table" SET "$column" = REPLACE("$column", ?, ?) '
-            'WHERE "$column" LIKE ?',
-            [oldHost, newHost, '%$oldHost%'],
-          );
-          out['$table.$column'] = changed;
-        }
-        return out;
+            : <HostSwapColumn>[
+                (
+                  role: hostSwapRolePlay,
+                  table: 'videos',
+                  column: 'm3u8_url',
+                ),
+                (
+                  role: hostSwapRolePlay,
+                  table: 'videos',
+                  column: 'vod_play_url',
+                ),
+                (
+                  role: hostSwapRoleCover,
+                  table: 'videos',
+                  column: 'pic_url',
+                ),
+                (
+                  role: hostSwapRoleAvatar,
+                  table: 'actresses',
+                  column: 'avatar',
+                ),
+                (
+                  role: hostSwapRoleCover,
+                  table: 'index_categories',
+                  column: 'cover_image',
+                ),
+              ])
+            .where((c) => colExists(c.table, c.column))
+            .toList();
+        if (columns.isEmpty) return {};
+        return await writer.transaction(
+          (txn) => rewriteHostInColumns(
+            txn,
+            columns,
+            fromHost: oldHost,
+            toHost: newHost,
+          ),
+        );
       }
       final works = _schema?.worksTable;
       if (works == null) return {};
+      final columns = <HostSwapColumn>[];
       final playCol = works.columnFor(GenericDbRole.playUrl);
       if (playCol != null) {
-        out['${works.table}.$playCol'] = await writer.rawUpdate(
-          'UPDATE "${works.table}" SET "$playCol" = '
-          'REPLACE("$playCol", ?, ?) WHERE "$playCol" LIKE ?',
-          [oldHost, newHost, '%$oldHost%'],
-        );
+        columns.add((
+          role: hostSwapRolePlay,
+          table: works.table,
+          column: playCol,
+        ));
       }
       final coverCol = works.columnFor(GenericDbRole.cover);
       if (coverCol != null && coverCol != playCol) {
-        out['${works.table}.$coverCol'] = await writer.rawUpdate(
-          'UPDATE "${works.table}" SET "$coverCol" = '
-          'REPLACE("$coverCol", ?, ?) WHERE "$coverCol" LIKE ?',
-          [oldHost, newHost, '%$oldHost%'],
-        );
+        columns.add((
+          role: hostSwapRoleCover,
+          table: works.table,
+          column: coverCol,
+        ));
       }
-      return out;
+      if (columns.isEmpty) return {};
+      return await writer.transaction(
+        (txn) => rewriteHostInColumns(
+          txn,
+          columns,
+          fromHost: oldHost,
+          toHost: newHost,
+        ),
+      );
     } finally {
       await writer.close();
       // 替换改了文件：让绑定层下次打开重读（清掉通用读缓存）。
@@ -2848,34 +2907,20 @@ class _FilmLibraryPageState extends State<FilmLibraryPage> {
   }
 
 
-  /// 手动“更新域名”：当前域名与爬虫最近见到的域名不一样时，
-  /// 批量替换库里全部播放地址的域名并记数。
+  /// 手动“更换播放源码链接”：打开统一换域名对话框（与挂载库
+  /// 同一个，见 actress_host_swap_dialog.dart）——盘点全部 URL
+  /// 列的域名、只换 who's 老域名、按列报数、换完不关窗就地刷
+  /// 新。旧口径（旧域名写死 sidecar 当前域名、新域名写死爬虫
+  /// 观测域名、用户不能选不能填）已废。换过后重开库刷新列表。
   Future<void> _updateDomain() async {
-    final state = _service.stateStore;
-    final fingerprint = _service.fingerprint;
-    if (state == null || fingerprint.isEmpty || !mounted) return;
-    final stored = state.currentDomain(fingerprint);
-    final observed = state.observedDomain(fingerprint);
-    if (observed.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('还没见过新域名：爬虫取到新播放地址后才会记下')),
-      );
-      return;
-    }
-    if (stored == observed) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('域名一致，无需更新（当前：$stored）')),
-      );
-      return;
-    }
-    final counts = await _service.replaceDomain(stored, observed);
-    state.saveCurrentDomain(fingerprint, observed);
-    if (!mounted) return;
-    final changed = counts.values.fold(0, (a, b) => a + b);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('域名已更新 $stored → $observed，共改 $changed 处')),
+    final dbPath = _service.dbPath;
+    if (dbPath.isEmpty || !mounted) return;
+    final changed = await showHostSwapDialog(
+      context,
+      dbPath: dbPath,
+      libraryName: '影视库',
     );
-    await _reload();
+    if (changed && mounted) await _reload();
   }
 
   Future<void> _openFilm(FilmLibraryEntry entry) async {
@@ -2905,7 +2950,7 @@ class _FilmLibraryPageState extends State<FilmLibraryPage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.sync_alt),
-            tooltip: '更新域名',
+            tooltip: '更换播放源码链接',
             onPressed: _updateDomain,
           ),
           IconButton(
