@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -380,28 +381,28 @@ bool apkRepoEntryHiddenAfterUninstall({
       0;
 }
 
-/// 条目在凡人里是否可装：共用仓里混着鸿蒙专用的模块包
-/// （com.fanren.plugin.module.*）与海阔规则包
+/// 条目在凡人里是否可装：共用仓里混着海阔规则包
 /// （com.fanren.plugin.hiker.*），凡人装载器没有对应装载路。
 /// 2026-12-03 20:47 用户定版后口径变更：这类条目不再从市场
 /// 列表摘掉，而是**可见＋红点**，点开给中文原因（见
 /// [fanrenBlockReasonOf]，与装载器 parseFxpPackage 的拒装
 /// 文案同口径）；本函数只答「能不能装」供标记与点装分流。
+/// 模块包（com.fanren.plugin.module.*）不在此列：2026-12-05
+/// 模块消费链回贴后（module_install.dart），自家模块条目走
+/// 市场 module 分流点装，认不认由安装器按模块 id 白名单在
+/// 装时判（与核心三道门「下载前/装时分层判」同形态）。
 bool apkRepoEntrySupportedInFanren(ApkRepoEntry entry) =>
     fanrenBlockReasonOf(entry).isEmpty;
 
 /// 红点原因（凡人格式条目）：可装回空串；不可装回中文原因，
 /// 市场点卡时原样提示。判定顺序：分发格式 → 校验登记 →
-/// 模块/海阔专用包（与装载器拒装同口径）。
+/// 海阔专用包（与装载器拒装同口径）。
 String fanrenBlockReasonOf(ApkRepoEntry entry) {
   if (entry.format != 'fxp1') {
     return '这个包的分发格式是「${entry.format}」，本机只认 fxp1 格式的包';
   }
   if (entry.sha256.isEmpty) {
     return '这条登记缺文件校验信息，暂时装不了';
-  }
-  if (entry.pluginId.contains('.module.')) {
-    return '这是模块包，凡人影视不支持安装这种包';
   }
   if (entry.pluginId.contains('.hiker.')) {
     return '这是海阔规则包，凡人影视不支持安装这种包';
@@ -437,11 +438,17 @@ class ApkPluginRepo {
     this.indexUrl = apkPluginRepoIndexUrl,
   }) : _indexFetcher = indexFetcher ?? _defaultFetchIndex,
        _packageFetcher = packageFetcher ?? _defaultFetchPackage,
+       _customPackageFetcher = packageFetcher != null,
        _stations = stations ?? ApkPluginStations.instance;
 
   final String indexUrl;
   final ApkRepoIndexFetcher _indexFetcher;
   final ApkRepoPackageFetcher _packageFetcher;
+
+  /// 是否注入了自定义整包取数（测试假包）：注入时下载走
+  /// 字节路（取数方自备字节）；未注入的生产路走流式落盘
+  /// （见 [downloadToTempFile]）。
+  final bool _customPackageFetcher;
   final ApkPluginStations _stations;
 
   static Future<String> _defaultFetchIndex(Uri uri) async {
@@ -464,6 +471,48 @@ class ApkPluginRepo {
     return response.bodyBytes;
   }
 
+  /// 流式下载落盘（与数据库包 ActressDbMarketImport 同一
+  /// 口径，2026-12-05 对齐）：边下边写文件边算 sha256，不
+  /// 整包进内存、不设总时长上限——只有停滞超时（120 秒没
+  /// 有新数据才判失败），慢网长下不误报。下完即验整包哈希
+  /// （[expectedSha256] 非空时），不符抛中文原因；临时文件
+  /// 的清理归调用方。
+  static Future<void> _defaultFetchPackageToFile(
+    Uri uri,
+    File target,
+    String expectedSha256,
+  ) async {
+    final client = http.Client();
+    try {
+      final response = await client.send(http.Request('GET', uri));
+      if (response.statusCode != 200) {
+        throw FormatException('插件包下载失败（HTTP ${response.statusCode}）');
+      }
+      final hashAccumulator = AccumulatorSink<Digest>();
+      final hashSink = sha256.startChunkedConversion(hashAccumulator);
+      final out = target.openWrite();
+      try {
+        await for (final chunk in response.stream.timeout(
+          const Duration(seconds: 120),
+        )) {
+          out.add(chunk);
+          hashSink.add(chunk);
+        }
+      } finally {
+        await out.close();
+      }
+      hashSink.close();
+      if (expectedSha256.isNotEmpty &&
+          hashAccumulator.events.single.toString() != expectedSha256) {
+        throw const FormatException(
+          '插件包校验失败：下载内容与仓库登记不一致，已取消安装',
+        );
+      }
+    } finally {
+      client.close();
+    }
+  }
+
   /// 拉索引并解析。失败抛中文 FormatException，调用方提示即可。
   Future<ApkRepoIndex> fetchIndex() async {
     final text = await _indexFetcher(Uri.parse(indexUrl));
@@ -477,17 +526,26 @@ class ApkPluginRepo {
   /// 下载 → 校验 sha256 与索引一致 → 落临时文件（供仓库点装
   /// 向导用：下载完的文件再走安装向导的批量队列，仍汇到
   /// installFromFile 同一条链）。哈希不符直接抛、不留半成品；
-  /// 调用方用完删临时文件所在目录。
+  /// 调用方用完删临时文件所在目录。生产路走流式落盘
+  /// （[_defaultFetchPackageToFile]：不整包进内存、无总时长
+  /// 上限，治 34MB 级数据包慢网下 60 秒整包超时误报失败）；
+  /// 注入了自定义取数的（测试）仍走字节路、校验口径不变。
   Future<File> downloadToTempFile(ApkRepoEntry entry) async {
-    final bytes = await _packageFetcher(entry.url);
-    final actual = sha256.convert(bytes).toString();
-    if (actual != entry.sha256) {
-      throw const FormatException('插件包校验失败：下载内容与仓库登记不一致，已取消安装');
-    }
     final tempDir = await Directory.systemTemp.createTemp('apk_plugin_repo');
     try {
       final tempFile = File('${tempDir.path}/package.exe');
-      await tempFile.writeAsBytes(bytes, flush: true);
+      if (_customPackageFetcher) {
+        final bytes = await _packageFetcher(entry.url);
+        final actual = sha256.convert(bytes).toString();
+        if (actual != entry.sha256) {
+          throw const FormatException(
+            '插件包校验失败：下载内容与仓库登记不一致，已取消安装',
+          );
+        }
+        await tempFile.writeAsBytes(bytes, flush: true);
+      } else {
+        await _defaultFetchPackageToFile(entry.url, tempFile, entry.sha256);
+      }
       return tempFile;
     } catch (_) {
       if (await tempDir.exists()) await tempDir.delete(recursive: true);

@@ -16,6 +16,7 @@ import '../services/core_library_manager.dart';
 import '../services/core_market.dart';
 import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
+import '../services/module_install.dart';
 import '../services/ds_app_installer.dart';
 import '../services/ds_resource_packs.dart';
 import '../services/plugin_market_store.dart';
@@ -959,6 +960,10 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   /// 「已导入」判定：与条目 version 对上才算已导入）。
   String _dbLibraryVersion = '';
 
+  /// 模块包已装账（模块条目卡面的「已安装」判定与长按
+  /// 卸载入口都读它，账本在 FxpModuleInstaller）。
+  Map<String, FxpModuleRecord> _moduleRecords = const {};
+
   ImportJobPhase? _lastJobPhase;
 
   /// 核心条目（索引 cores 段）的槽位状态与点装忙碌集：状态读
@@ -1028,6 +1033,11 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
       final accounts = await _stations.listInstalled();
       final uninstalled = await _stations.readUninstalledVersions();
       final packRecords = await _resourceStore.listInstalled();
+      // 模块账顺带刷新（读已装账，失败不拦仓库列表）。
+      var moduleRecords = _moduleRecords;
+      try {
+        moduleRecords = await FxpModuleInstaller.ledger();
+      } catch (_) {}
       final activation = await ActressDbSource.instance.loadActivation();
       // 核心槽位状态顺带刷新（读登记文件，失败不拦仓库列表）。
       try {
@@ -1042,6 +1052,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
         _dsPackRecords = {
           for (final record in packRecords) record.id: record,
         };
+        _moduleRecords = moduleRecords;
         _dbLibraryVersion = activation?.libraryVersion ?? '';
         _error = null;
         _loading = false;
@@ -1393,6 +1404,14 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
                   entry.version,
                 ) >=
                 0;
+      case MarketEntryRoute.modulePackage:
+        final record = _moduleRecords[entry.repoEntry!.pluginId];
+        return record != null &&
+            IdjPluginManifest.compareVersions(
+                  record.version,
+                  entry.version,
+                ) >=
+                0;
       case MarketEntryRoute.blocked:
         return false;
     }
@@ -1401,7 +1420,8 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   bool _isEntryBusy(MarketEntry entry) {
     if (entry.isDb && ImportJobService.instance.isRunning) return true;
     return switch (entry.route) {
-      MarketEntryRoute.stationPackage => _busy.contains(
+      MarketEntryRoute.stationPackage ||
+      MarketEntryRoute.modulePackage => _busy.contains(
         entry.repoEntry!.pluginId,
       ),
       MarketEntryRoute.dsApp => _dsBusy.contains(entry.dsEntry!.id),
@@ -1412,7 +1432,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   }
 
   int get _installedCount {
-    var count = _accounts.length + _dsPackRecords.length;
+    var count = _accounts.length + _dsPackRecords.length + _moduleRecords.length;
     final index = _index;
     if (index != null) {
       final dbEntry = index.byPluginId(ActressDbPackage.packageId);
@@ -1792,6 +1812,7 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
         'ds-app-install-${entry.dsEntry!.id}',
       ),
       MarketEntryRoute.stationPackage ||
+      MarketEntryRoute.modulePackage ||
       MarketEntryRoute.dbPackage => ValueKey(
         'apk-repo-install-${entry.repoEntry!.pluginId}',
       ),
@@ -1922,8 +1943,9 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
   }
 
   VoidCallback? _longPressOf(MarketEntry entry) {
-    // 长按卸载（2026-11-27 定版保住）：站点包与 DS 资源包有
-    // 本地账、可卸；其余形态长按无动作（卸载去处在各自管理面）。
+    // 长按卸载（2026-11-27 定版保住）：站点包、DS 资源包与
+    // 模块包有本地账、可卸；其余形态长按无动作（卸载去处
+    // 在各自管理面）。
     if (entry.route == MarketEntryRoute.stationPackage) {
       final account = _accountOf(entry.repoEntry!.pluginId);
       if (account == null) return null;
@@ -1932,6 +1954,10 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
     if (entry.route == MarketEntryRoute.dsPack &&
         _dsPackRecords.containsKey(entry.dsEntry!.id)) {
       return () => unawaited(_uninstallResourcePack(entry.dsEntry!));
+    }
+    if (entry.route == MarketEntryRoute.modulePackage &&
+        _moduleRecords.containsKey(entry.repoEntry!.pluginId)) {
+      return () => unawaited(_uninstallModuleEntry(entry));
     }
     return null;
   }
@@ -1976,7 +2002,49 @@ class _ApkPluginRepoSectionState extends State<ApkPluginRepoSection> {
       case MarketEntryRoute.stationPackage:
         await _installEntry(entry.repoEntry!);
         return;
+      case MarketEntryRoute.modulePackage:
+        await _installModuleEntry(entry);
+        return;
     }
+  }
+
+  /// 模块条目点装：走 store 的 module 分流（下载→校验→
+  /// 模块安装器解包登记），进度窗与站点包同款；装完演员库
+  /// 的 MissAV/潮流两源即刻可用（登记在安装器里当场落）。
+  Future<void> _installModuleEntry(MarketEntry entry) async {
+    final pluginId = entry.repoEntry!.pluginId;
+    if (_busy.contains(pluginId)) return;
+    setState(() => _busy.add(pluginId));
+    final outcome = await _runMarketInstallWithProgress(
+      entry,
+      title: '正在安装 ${entry.name}',
+    );
+    if (!mounted) return;
+    setState(() => _busy.remove(pluginId));
+    if (outcome.ok) {
+      widget.onChanged();
+      await _load();
+    }
+    if (!mounted) return;
+    _showSnack(context, outcome.message);
+  }
+
+  /// 模块条目长按卸载：确认后走 store 卸载（摘源＋删目录
+  /// ＋销账，被顶替的内置种子由对账补回）。
+  Future<void> _uninstallModuleEntry(MarketEntry entry) async {
+    final confirmed = await confirmUninstallApkPluginPackage(
+      context,
+      entry.name,
+    );
+    if (!confirmed || !mounted) return;
+    final outcome = await _store.uninstall(entry);
+    if (!mounted) return;
+    if (outcome.ok) {
+      widget.onChanged();
+      await _load();
+    }
+    if (!mounted) return;
+    _showSnack(context, outcome.message);
   }
 
   /// 一键安装（模板同款）：当前筛选下所有「可装且未装」的

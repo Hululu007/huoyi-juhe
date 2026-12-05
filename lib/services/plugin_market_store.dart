@@ -12,6 +12,7 @@ import 'apk_plugin_stations.dart';
 import 'core_market.dart';
 import 'ds_app_installer.dart';
 import 'ds_resource_packs.dart';
+import 'module_install.dart';
 import 'source_registry.dart';
 
 /// 三端统一市场 · 凡人侧 store（2026-12-04 用户定版「三端通用
@@ -62,6 +63,10 @@ enum MarketEntryRoute {
 
   /// 女优库数据库包：下载→导入任务→统一导入分发。
   dbPackage,
+
+  /// 模块包（如演员库模块）：下载→校验→模块安装器解包
+  /// 登记（module_install.dart），不走站点包装载器。
+  modulePackage,
 
   /// DS 独立应用：下载→系统安装器。
   dsApp,
@@ -132,19 +137,26 @@ List<MarketEntry> buildMarketEntries(
   final entries = <MarketEntry>[];
   for (final entry in index.entries) {
     final isDb = entry.pluginId == ActressDbPackage.packageId;
+    final isModule = entry.pluginId.contains('.module.');
     final reason = fanrenBlockReasonOf(entry);
     entries.add(
       MarketEntry(
         key: 'pkg:${entry.pluginId}',
         name: entry.name,
         version: entry.version,
-        categoryLabel: entry.category.isNotEmpty
+        // 模块条目的索引分类是原始值「app」（不在分类序
+        // 里）：归到「模块」正经类目，不单独露一个 app 页签。
+        categoryLabel: isModule
+            ? '模块'
+            : entry.category.isNotEmpty
             ? entry.category
             : (isDb ? '数据库' : '站点包'),
         route: reason.isNotEmpty
             ? MarketEntryRoute.blocked
             : isDb
             ? MarketEntryRoute.dbPackage
+            : isModule
+            ? MarketEntryRoute.modulePackage
             : MarketEntryRoute.stationPackage,
         usable: reason.isEmpty,
         blockReason: reason,
@@ -222,6 +234,7 @@ const List<String> kMarketCategoryOrder = [
   '漫画',
   '数据',
   '数据库',
+  '模块',
   'DS 应用',
   '运行时组件',
   '核心库',
@@ -394,6 +407,23 @@ class PluginMarketStore {
             ok: true,
             message: apkPluginInstallSummaryOf(install),
           );
+        case MarketEntryRoute.modulePackage:
+          onProgress?.call(0.05, '正在连接插件源…');
+          final tempFile = await _repo.downloadToTempFile(entry.repoEntry!);
+          try {
+            onProgress?.call(0.6, '正在安装模块…');
+            final result = await FxpModuleInstaller.installFromFile(tempFile);
+            onProgress?.call(1, '安装完成');
+            return MarketInstallOutcome(
+              ok: true,
+              message: result.sources > 0
+                  ? '模块「${entry.name}」已安装，${result.sources} 个源已接入，演员库里能直接用'
+                  : '模块「${entry.name}」已安装',
+            );
+          } finally {
+            final tempDir = tempFile.parent;
+            if (await tempDir.exists()) await tempDir.delete(recursive: true);
+          }
         case MarketEntryRoute.dsApp:
           onProgress?.call(0.3, '正在下载…');
           final failure = await _dsInstaller.downloadAndLaunchInstall(
@@ -436,6 +466,14 @@ class PluginMarketStore {
       switch (entry.route) {
         case MarketEntryRoute.stationPackage:
           await _stations.uninstall(entry.repoEntry!.pluginId);
+          return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
+        case MarketEntryRoute.modulePackage:
+          final removed = await FxpModuleInstaller.uninstall(
+            entry.repoEntry!.pluginId,
+          );
+          if (removed < 0) {
+            return const MarketInstallOutcome(ok: false, message: '这个模块还没装过');
+          }
           return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
         case MarketEntryRoute.dsPack:
           await _resourceStore.uninstall(entry.dsEntry!.id);
@@ -542,6 +580,17 @@ class PluginMarketStore {
           ok: true,
           message: '数据库开始导入，进度在导入窗里看',
           routedToDbJob: true,
+        );
+      }
+      if (peek != null && peek.pluginId.contains('.module.')) {
+        // 本地模块包（链接直装/投放向导同路）：走模块安装器
+        // 自解析，不进站点包装载器（它对 module 载荷只会拒装）。
+        final result = await FxpModuleInstaller.installFromFile(file);
+        return MarketInstallOutcome(
+          ok: true,
+          message: result.sources > 0
+              ? '模块已安装，${result.sources} 个源已接入，演员库里能直接用'
+              : '模块已安装',
         );
       }
       final install = await _stations.installFromFile(file);
