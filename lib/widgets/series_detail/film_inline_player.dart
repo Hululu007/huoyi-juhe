@@ -14,8 +14,6 @@ import '../../services/native_player.dart';
 import '../../services/pip_window.dart';
 import '../../services/player_history.dart';
 import '../../services/shell_proxy_url.dart';
-import '../../watch_party/watch_party_launch_sheet.dart';
-import '../../watch_party/watch_party_protocol.dart';
 
 /// 影视区详情页顶部的内联播放器：照火蚁TV播放详情页的版式。
 ///
@@ -24,9 +22,8 @@ import '../../watch_party/watch_party_protocol.dart';
 /// 池，不碰短剧区那个共享会话），取流走调用方给的 [contentLoader]（影视区
 /// 是站客户端的取流，短剧区默认的番茄接口不走这里）。
 ///
-/// 顶栏（返回 / MPV 徽标 / 方向 / 一起看 / 全屏）与底部控制行（倍速 /
-/// 画质 / 选集 / 画中画 / 全屏）照目标截图摆；一起看在修仙版还没接通，
-/// 点按只给一句实话，不留静默死入口。播放器后端是原生
+/// 顶栏（返回 / MPV 徽标 / 方向 / 全屏）与底部控制行（倍速 /
+/// 画质 / 选集 / 画中画 / 全屏）照目标截图摆。播放器后端是原生
 /// ExoPlayer（MPV 徽标只是照火蚁TV的版式画的标签，引擎没换——第 14 轮
 /// 撤 libmpv 时云端门禁要求 Android 保留 ExoPlayer）。
 ///
@@ -826,24 +823,6 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     );
   }
 
-  /// 「推送到一起看」：用当前这部的剧集清单开房，房主这边本地起播并广播
-  /// 地址与进度，客人跟着走。剧集没取流时房间页会按需向站点取。
-  void _openWatchParty() {
-    unawaited(
-      WatchPartyLaunchSheet.openRoom(
-        context,
-        seriesTitle: widget.title,
-        tab: '短剧',
-        startIndex: widget.episodeIndex,
-        contentLoader: widget.contentLoader,
-        tracks: <WatchPartyTrack>[
-          for (final Chapter chapter in widget.episodes)
-            WatchPartyTrack(title: chapter.title, itemId: chapter.itemId),
-        ],
-      ),
-    );
-  }
-
   Widget _topBar() {
     return Positioned(
       top: 0,
@@ -876,12 +855,6 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
               tooltip: '方向控制',
               onPressed: _openOrientationMenu,
               icon: Icons.screen_rotation_alt_rounded,
-            ),
-            _barButton(
-              key: const ValueKey('film-inline-watchroom'),
-              tooltip: '推送到一起看',
-              onPressed: _openWatchParty,
-              icon: Icons.home_rounded,
             ),
             _barButton(
               key: const ValueKey('film-inline-fullscreen-top'),
