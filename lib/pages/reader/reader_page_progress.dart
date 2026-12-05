@@ -146,8 +146,7 @@ extension _ReaderPageProgress on _ReaderPageState {
             .accumulateReadTime(widget.bookId, 'book', delta)
             .catchError((_) {}),
       );
-      // 阅读时长只记进阅读统计；修为记账已随 2026-11-29
-      // 燃料更换摘除（修为只来自游戏爆女优入库）。
+      // 阅读时长只记进阅读统计，不再另行记账。
     }
     _readStart = now;
   }
@@ -354,8 +353,7 @@ extension _ReaderPageProgress on _ReaderPageState {
       _settleReadTime();
       await _persistProgress();
       if (!mounted) return;
-      // 读完一章不再加修为（2026-11-29 燃料更换，修为只来自
-      // 游戏爆女优入库）。
+      // 读完一章不再另行记账。
       final turn = _captureChapterTurn(1);
       _setState(() => _index++);
       await _load(chapterTurn: turn);

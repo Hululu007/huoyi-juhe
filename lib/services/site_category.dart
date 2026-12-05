@@ -8,9 +8,8 @@
 /// 再按来源形态（kind）二级分组：Python 站 / Jar 站 / 书源站 /
 /// 原生站 / 直播源。
 ///
-/// 本模块只做分类与分组，不决定可见性：成人站的境界分档门禁仍由
-/// 调用方原有逻辑（visibleSiteIds 等）在组表前过滤，分类只对已
-/// 可见的站排版，绝不把未解锁的站带进列表。
+/// 本模块只做分类与分组，不决定可见性：所有站一律直通显示
+/// （境界分档门禁已随修仙体系整套摘除），分类只对站排版分组。
 enum SiteCategory {
   film,
   adultFilm,
@@ -49,8 +48,7 @@ typedef SiteCategoryMeta = ({String zone, bool adult, String kind});
 /// - video：非成人 → 影视，成人 → 成人影视；
 /// - drama：短剧（短剧区自有分档，不按成人拆）；
 /// - novel / comic / audio：按成人标记拆普通 / 成人两类；
-/// - live：直播（直播站的成人标记在登记里恒为真，单成一类，
-///   可见性仍归直播页与境界门禁原有逻辑管）；
+/// - live：直播（直播站的成人标记在登记里恒为真，单成一类）；
 /// - 未知分区 → 其他（对账时点名，不许静默吞掉）。
 SiteCategory siteCategoryOf({required String zone, required bool adult}) {
   switch (zone) {
@@ -157,7 +155,5 @@ List<SiteKindSection<T>> groupStationsByKind<T>(
   }
   final kinds = byKind.keys.toList()
     ..sort((a, b) => _kindRank(a).compareTo(_kindRank(b)));
-  return [
-    for (final kind in kinds) SiteKindSection(kind, byKind[kind]!),
-  ];
+  return [for (final kind in kinds) SiteKindSection(kind, byKind[kind]!)];
 }

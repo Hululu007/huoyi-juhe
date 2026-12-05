@@ -1,5 +1,6 @@
 import '../services/desktop_platform.dart';
 import '../widgets/desktop_settings_body.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -26,7 +27,6 @@ import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
-import 'cultivation_titles_page.dart';
 import 'hongguo_login_page.dart';
 import 'library_backup_page.dart';
 import 'onekey_py_page.dart';
@@ -34,7 +34,9 @@ import 'settings_category_page.dart';
 import 'source_management_page.dart';
 import 'system_tts_settings_page.dart';
 import 'text_replacement_page.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import '../widgets/xp/xp_dialog_shell.dart';
 
 /// Settings home: a list of category entries (PiliPlus multi-level
@@ -70,9 +72,7 @@ class SettingsPage extends StatelessWidget {
               subtitle: '排序、隐藏与恢复底栏页签',
               onTap: (context, _) => Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => const BottomNavManagePage(),
-                ),
+                MaterialPageRoute(builder: (_) => const BottomNavManagePage()),
               ),
             ),
         ],
@@ -131,29 +131,9 @@ class SettingsPage extends StatelessWidget {
               subtitle: '验随包转码器在本机能否落盘、执行与真转码（43 轮验证）',
               onTap: (context, _) => Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => const Bytevc2VerifyPage(),
-                ),
+                MaterialPageRoute(builder: (_) => const Bytevc2VerifyPage()),
               ),
             ),
-        ],
-      ),
-      SettingsCategory(
-        icon: LucideIcons.sparkles,
-        title: '修仙',
-        subtitle: '修为与境界',
-        items: [
-          SettingsItem(
-            icon: LucideIcons.trophy,
-            title: '称号排行',
-            subtitle: '按修为排的 14 档称号，前三是特效称号',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const CultivationTitlesPage(),
-              ),
-            ),
-          ),
         ],
       ),
       SettingsCategory(
@@ -167,9 +147,7 @@ class SettingsPage extends StatelessWidget {
             subtitle: '手机号登录 / 扫码登录，云端收藏、历史与预约',
             onTap: (context, _) => Navigator.push(
               context,
-              MaterialPageRoute(
-                builder: (_) => const HongguoLoginPage(),
-              ),
+              MaterialPageRoute(builder: (_) => const HongguoLoginPage()),
             ),
           ),
         ],
@@ -185,9 +163,7 @@ class SettingsPage extends StatelessWidget {
             subtitle: '开关站源、检测可用性、添加 MacCMS 与远程 JSON 站源',
             onTap: (context, _) => Navigator.push(
               context,
-              MaterialPageRoute(
-                builder: (_) => const SourceManagementPage(),
-              ),
+              MaterialPageRoute(builder: (_) => const SourceManagementPage()),
             ),
           ),
           SettingsItem(
@@ -384,10 +360,7 @@ class SettingsPage extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   pickError,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Colors.redAccent,
-                  ),
+                  style: const TextStyle(fontSize: 12, color: Colors.redAccent),
                 ),
               ],
               if (!jsonOnly) ...[
@@ -415,8 +388,7 @@ class SettingsPage extends StatelessWidget {
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed:
-                  (text.isEmpty && urlController.text.trim().isEmpty)
+              onPressed: (text.isEmpty && urlController.text.trim().isEmpty)
                   ? null
                   : () => Navigator.of(dialogContext).pop(true),
               child: const Text('导入'),
@@ -442,34 +414,34 @@ class SettingsPage extends StatelessWidget {
         }
         final entries = await registry.addLegadoImport(effective);
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已导入 ${entries.length} 个书源')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
         return;
       }
       switch (classifyBookSourceInput(effective)) {
         case BookSourceImportKind.invalid:
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('输入内容不是有效的书源')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
         case BookSourceImportKind.remote:
           final entries = await registry.addLegadoRemote(effective.trim());
           if (!context.mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已导入 ${entries.length} 个书源')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
         case BookSourceImportKind.json:
           final entries = await registry.addLegadoImport(effective);
           if (!context.mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已导入 ${entries.length} 个书源')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
       }
     } catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('导入失败：$e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('导入失败：$e')));
     }
   }
 
@@ -696,7 +668,10 @@ class SettingsPage extends StatelessWidget {
                 ),
               ListTile(
                 leading: const Icon(LucideIcons.image, color: moyiBodyOnDark),
-                title: const Text('从相册选图', style: TextStyle(color: Colors.white)),
+                title: const Text(
+                  '从相册选图',
+                  style: TextStyle(color: Colors.white),
+                ),
                 onTap: () => Navigator.pop(context, 'custom'),
               ),
             ],
@@ -736,9 +711,9 @@ class SettingsPage extends StatelessWidget {
         imagePath = dest.path;
       } catch (_) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('图片保存失败，背景未改')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
         }
         return;
       }
@@ -759,15 +734,14 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('背景已更新，但未能保存')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
       }
     }
   }
 
   // ── 阅读 ──────────────────────────────────────────────────────────────
-
 
   /// 默认关＝现有行为（先进详情页）。听书/短剧与加载失败时仍停留在详情页。
   ///
@@ -943,7 +917,6 @@ class SettingsPage extends StatelessWidget {
   }
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
-
 
   // ── 数据 ──────────────────────────────────────────────────────────────
 

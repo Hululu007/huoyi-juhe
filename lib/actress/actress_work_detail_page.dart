@@ -18,7 +18,6 @@ import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart' show Chapter;
 import '../pages/hongguo_login_page.dart';
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
-import '../services/cultivation.dart' show CultivationCategory;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
 import '../services/native_player.dart' show NativePlayer;
@@ -50,13 +49,14 @@ import 'actress_magnet_state.dart';
 import 'actress_magnet_web_sources.dart';
 import 'actress_models.dart' show actressCanonicalCode, actressNameKey;
 import 'actress_neon.dart';
-import 'actress_online_parse.dart'
-    show OnlineDetailInfo, OnlineVideoCard;
+import 'actress_online_parse.dart' show OnlineDetailInfo, OnlineVideoCard;
 import 'actress_online_sources.dart';
 import 'actress_py_lines.dart';
 import 'code_meta_section.dart' show loadCodeMetaForDrama;
 import 'whos_fallback.dart' show whosSourceId;
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 // whosSourceId 只用于本地库番号元数据（code_meta_section 的
 // 三站元数据按 whos 源 id 索引），是本地库数据管线，不是
 // 在线 who's 线路（2026-11-27 已按令删除，见 _appendOnlineLines）。
@@ -81,12 +81,8 @@ enum _LineStatus { searching, ready, failed, empty }
 /// 重复取。线路列表自 2026-11-27 起不上屏（用户令隐藏），
 /// 线路只作竞速与自动换线的内部结构，状态文案不上屏。
 class _Line {
-  _Line({
-    required this.id,
-    required this.label,
-    this.target,
-    this.resolver,
-  }) : status = target != null ? _LineStatus.ready : _LineStatus.searching;
+  _Line({required this.id, required this.label, this.target, this.resolver})
+    : status = target != null ? _LineStatus.ready : _LineStatus.searching;
 
   final String id;
   final String label;
@@ -575,8 +571,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             ..addAll(localStills);
         }
         _tags = [
-          for (final row in (item['tags'] as List? ?? const []))
-            row.toString(),
+          for (final row in (item['tags'] as List? ?? const [])) row.toString(),
         ];
         _cast = [
           for (final row in (item['actressInfo'] as List? ?? const []))
@@ -626,10 +621,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _loading = false;
-        _loadError = actressErrorText(
-          error,
-          fallback: '详情没拉到，点按重试',
-        );
+        _loadError = actressErrorText(error, fallback: '详情没拉到，点按重试');
       });
     }
   }
@@ -671,11 +663,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 池，不拖慢其余两池。
     if (!_lines.any((line) => line.id == 'cloud-pan115')) {
       _lines.add(
-        _Line(
-          id: 'cloud-pan115',
-          label: '115网盘',
-          resolver: _resolveDriveLine,
-        ),
+        _Line(id: 'cloud-pan115', label: '115网盘', resolver: _resolveDriveLine),
       );
     }
     for (final source in kActressLineSources) {
@@ -722,11 +710,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     );
     if (_isOnlineEntry || widget.entryCode != null) {
       _lines.add(
-        _Line(
-          id: 'local-by-code',
-          label: '女优库',
-          resolver: _resolveLocalByCode,
-        ),
+        _Line(id: 'local-by-code', label: '女优库', resolver: _resolveLocalByCode),
       );
     }
     for (final line in _lines) {
@@ -942,8 +926,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       });
     }
     final urls = [
-      for (final row in (item['playUrls'] as List? ?? const []))
-        row.toString(),
+      for (final row in (item['playUrls'] as List? ?? const [])) row.toString(),
     ];
     if (urls.isEmpty) return null;
     return ActressPlayTarget(urls.first);
@@ -1159,14 +1142,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       // JavDB 的相关推荐 / 演员其他作品只填空位：本地库已给
       // 的两排横卡优先，不覆盖。
       if (_mayLike.isEmpty && extra.relativeMovies.isNotEmpty) {
-        _mayLike = [
-          for (final row in extra.relativeMovies) _javdbRow(row),
-        ];
+        _mayLike = [for (final row in extra.relativeMovies) _javdbRow(row)];
       }
       if (_alsoStarred.isEmpty && extra.actorMovies.isNotEmpty) {
-        _alsoStarred = [
-          for (final row in extra.actorMovies) _javdbRow(row),
-        ];
+        _alsoStarred = [for (final row in extra.actorMovies) _javdbRow(row)];
       }
       if (extra.actors.isNotEmpty) {
         final byName = {for (final actor in extra.actors) actor.name: actor};
@@ -1296,8 +1275,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 网盘按番号搜；指纹落 SharedPreferences。测试经
   /// widget.autoOffline 注入假件。
   late final ActressAutoOffline _prodAutoOffline = ActressAutoOffline(
-    isEnabled: () async =>
-        (await CloudDriveSettings.load()).actressAutoOffline,
+    isEnabled: () async => (await CloudDriveSettings.load()).actressAutoOffline,
     isLoggedIn: () async {
       final engine = await CloudDriveFactory.engine();
       return engine.pan115LoggedIn;
@@ -1482,8 +1460,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   Future<void> _resolveDbMagnetState() async {
     if (_dbMagnets.isEmpty || _code.isEmpty) return;
     try {
-      final resolver =
-          widget.magnetStateResolver ?? MagnetDriveStateResolver();
+      final resolver = widget.magnetStateResolver ?? MagnetDriveStateResolver();
       final state = await resolver.resolveForWork(
         code: _code,
         magnetUrls: _dbMagnets,
@@ -1536,9 +1513,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       case MagnetPlayPhase.ready:
         // 网盘那一份已就绪：库内磁力副标同步升「网盘可播」。
         if (_dbMagnets.isNotEmpty) {
-          setState(
-            () => _dbMagnetState = MagnetDriveState.drivePlayable,
-          );
+          setState(() => _dbMagnetState = MagnetDriveState.drivePlayable);
         }
         await _playMagnetDriveHit(result);
       case MagnetPlayPhase.notLoggedIn:
@@ -1636,9 +1611,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       ),
     );
     if (go != true || !mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const HongguoLoginPage()),
-    );
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const HongguoLoginPage()));
   }
 
   void _snack(String text) {
@@ -1675,9 +1650,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
     for (final line in _lines) {
       try {
-        final found = await line.resolve().timeout(
-          const Duration(seconds: 35),
-        );
+        final found = await line.resolve().timeout(const Duration(seconds: 35));
         if (found == null) continue;
         if (!await _verify(found)) continue;
         target = found;
@@ -2130,7 +2103,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 写的逐字同形、同一个键（[_historyBookId]），两个面共用
   /// 一条记忆。episodeId 记当次线路 id（与全屏面一致）；恢复
   /// 时不按线路对位——同一作品换线路也续同一时间轴。
-  /// watchedSeconds 不传：观看时长/修为由全屏面与会话各自的
+  /// watchedSeconds 不传：观看时长由全屏面与会话各自的
   /// 既有记账负责，这里不重复记。
   void _saveInlineProgress(Duration position, Duration duration) {
     final bookId = _historyBookId;
@@ -2173,7 +2146,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           kind: 'video',
           title: title,
           cover: _poster,
-          eps: [Chapter(itemId: lineId ?? bookId, title: title, volumeName: '')],
+          eps: [
+            Chapter(itemId: lineId ?? bookId, title: title, volumeName: ''),
+          ],
           startIndex: 0,
           startPosition: position,
           openFullScreen: true,
@@ -2181,7 +2156,6 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           // 舞台续播（下方 push 返回后的恢复逻辑接住）。
           popOnFullscreenExit: true,
           shortSeries: false,
-          cultivationCategory: CultivationCategory.video,
           contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
           playerFactory: widget.playerFactory,
         ),
@@ -2195,8 +2169,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // 有条目就按统一判定：看完/开头几秒回零，不再把满位
         // 位置原样塞回内嵌面（此前读裸 position，看完一遍再
         // 回来会停在片尾）。
-        back =
-            PlaybackResume.resumePositionFromEntry(saved) ?? Duration.zero;
+        back = PlaybackResume.resumePositionFromEntry(saved) ?? Duration.zero;
       }
     } catch (_) {
       // 历史读不到不挡恢复：用进全屏时的进度兜底。
@@ -2307,10 +2280,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             if (_code.isNotEmpty)
               ListTile(
                 leading: const Icon(Icons.copy_rounded, color: Neon.cyan),
-                title: const Text(
-                  '复制番号',
-                  style: TextStyle(color: Neon.text),
-                ),
+                title: const Text('复制番号', style: TextStyle(color: Neon.text)),
                 onTap: () async {
                   await Clipboard.setData(ClipboardData(text: _code));
                   if (!sheetContext.mounted) return;
@@ -2470,27 +2440,27 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                 Center(
                   child: IgnorePointer(
                     child: Container(
-                    key: const ValueKey('work-detail-play-button'),
-                    width: 54,
-                    height: 54,
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: .45),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white24),
-                    ),
-                    child: _playBusy
-                        ? const Padding(
-                            padding: EdgeInsets.all(15),
-                            child: CircularProgressIndicator(
+                      key: const ValueKey('work-detail-play-button'),
+                      width: 54,
+                      height: 54,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: .45),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white24),
+                      ),
+                      child: _playBusy
+                          ? const Padding(
+                              padding: EdgeInsets.all(15),
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2.5,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.play_arrow_rounded,
                               color: Colors.white,
-                              strokeWidth: 2.5,
+                              size: 32,
                             ),
-                          )
-                        : const Icon(
-                            Icons.play_arrow_rounded,
-                            color: Colors.white,
-                            size: 32,
-                          ),
                     ),
                   ),
                 ),
@@ -2580,8 +2550,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             if (_altTitle.isNotEmpty)
               InkWell(
                 key: const ValueKey('work-detail-translate-toggle'),
-                onTap: () =>
-                    setState(() => _showAltTitle = !_showAltTitle),
+                onTap: () => setState(() => _showAltTitle = !_showAltTitle),
                 child: const Padding(
                   padding: EdgeInsets.fromLTRB(8, 4, 0, 4),
                   child: Text(
@@ -2768,8 +2737,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (_dbMagnets.isNotEmpty) return true;
     if (_hasPlayableDbLine) return true;
     for (final line in _lines) {
-      if (line.id == 'local-by-code' &&
-          line.status == _LineStatus.searching) {
+      if (line.id == 'local-by-code' && line.status == _LineStatus.searching) {
         return true;
       }
     }
@@ -2910,11 +2878,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       if (_director.isNotEmpty) ('导演', _director, false),
       if (_typeName.isNotEmpty) ('类型', _typeName, false),
       if (_score.isNotEmpty)
-        (
-          '评分',
-          _scoreCount > 0 ? '$_score（共 $_scoreCount 人评分）' : _score,
-          false,
-        ),
+        ('评分', _scoreCount > 0 ? '$_score（共 $_scoreCount 人评分）' : _score, false),
     ];
     if (rows.isEmpty) return const SizedBox.shrink();
     return Stack(
@@ -2989,9 +2953,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               padding: const EdgeInsets.fromLTRB(8, 6, 8, 10),
               decoration: const BoxDecoration(
                 color: Color(0xFFF2B33D),
-                borderRadius: BorderRadius.vertical(
-                  bottom: Radius.circular(4),
-                ),
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(4)),
               ),
               child: Text(
                 _score,
@@ -3074,16 +3036,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   Expanded(
                     child: Text(
                       _magnetPlayProgress!.message,
-                      style: const TextStyle(
-                        color: Neon.textDim,
-                        fontSize: 12,
-                      ),
+                      style: const TextStyle(color: Neon.textDim, fontSize: 12),
                     ),
                   ),
                   TextButton(
-                    key: const ValueKey(
-                      'work-detail-magnet-play-cancel-note',
-                    ),
+                    key: const ValueKey('work-detail-magnet-play-cancel-note'),
                     onPressed: _cancelMagnetPlay,
                     child: const Text('取消等待', style: TextStyle(fontSize: 12)),
                   ),
@@ -3132,72 +3089,72 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                             ),
                           ),
                         ),
-                    if (_magnets[i].hd)
-                      Container(
-                        margin: const EdgeInsets.only(left: 8),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: const Color(0xFF55B16C)),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text(
-                          '高清',
-                          style: TextStyle(
-                            color: Color(0xFF55B16C),
-                            fontSize: 11,
+                        if (_magnets[i].hd)
+                          Container(
+                            margin: const EdgeInsets.only(left: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: const Color(0xFF55B16C),
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              '高清',
+                              style: TextStyle(
+                                color: Color(0xFF55B16C),
+                                fontSize: 11,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    if (_magnets[i].cnsub)
-                      Container(
-                        margin: const EdgeInsets.only(left: 6),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Neon.cyan),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text(
-                          '字幕',
-                          style: TextStyle(color: Neon.cyan, fontSize: 11),
-                        ),
-                      ),
-                    if (_submittedMagnetRows.contains(i))
-                      Container(
-                        key: ValueKey('work-detail-magnet-submitted-$i'),
-                        margin: const EdgeInsets.only(left: 6),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: const Color(0xFF55B16C),
+                        if (_magnets[i].cnsub)
+                          Container(
+                            margin: const EdgeInsets.only(left: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Neon.cyan),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              '字幕',
+                              style: TextStyle(color: Neon.cyan, fontSize: 11),
+                            ),
                           ),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text(
-                          '已提交',
-                          style: TextStyle(
-                            color: Color(0xFF55B16C),
-                            fontSize: 11,
+                        if (_submittedMagnetRows.contains(i))
+                          Container(
+                            key: ValueKey('work-detail-magnet-submitted-$i'),
+                            margin: const EdgeInsets.only(left: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: const Color(0xFF55B16C),
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              '已提交',
+                              style: TextStyle(
+                                color: Color(0xFF55B16C),
+                                fontSize: 11,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
                         if (_magnetBusyIndex == i)
                           const Padding(
                             padding: EdgeInsets.only(left: 8),
                             child: SizedBox(
                               width: 16,
                               height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                              ),
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             ),
                           ),
                         IconButton(
@@ -3322,18 +3279,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   Expanded(
                     child: Text(
                       _magnetPlayProgress!.message,
-                      style: const TextStyle(
-                        color: Neon.textDim,
-                        fontSize: 12,
-                      ),
+                      style: const TextStyle(color: Neon.textDim, fontSize: 12),
                     ),
                   ),
                   TextButton(
                     onPressed: _cancelMagnetPlay,
-                    child: const Text(
-                      '取消等待',
-                      style: TextStyle(fontSize: 12),
-                    ),
+                    child: const Text('取消等待', style: TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
@@ -3402,10 +3353,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                         padding: const EdgeInsets.only(top: 3, left: 24),
                         child: Text(
                           '115 · ${state.label}',
-                          style: TextStyle(
-                            color: stateColor,
-                            fontSize: 12,
-                          ),
+                          style: TextStyle(color: stateColor, fontSize: 12),
                         ),
                       ),
                   ],
@@ -3677,10 +3625,7 @@ class _StillsViewerPageState extends State<_StillsViewerPage> {
         onPageChanged: (index) => setState(() => _index = index),
         itemBuilder: (context, index) => InteractiveViewer(
           child: Center(
-            child: actressStillImage(
-              widget.stills[index],
-              fit: BoxFit.contain,
-            ),
+            child: actressStillImage(widget.stills[index], fit: BoxFit.contain),
           ),
         ),
       ),

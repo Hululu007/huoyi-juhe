@@ -16,7 +16,6 @@ import '../models/media_id.dart';
 import '../models/search_discovery.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
-import '../services/cultivation.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_site_search.dart';
@@ -35,6 +34,7 @@ import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_scope_bar.dart';
 import 'detail_page.dart';
 import 'search_shuqi.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 typedef SearchPageLoader =
@@ -83,15 +83,14 @@ class SearchPage extends StatefulWidget {
   /// 不走生产（见 _actressLoader）。
   final ActressGlobalSearchLoader? actressSearchLoader;
 
-  /// 演员库段门禁覆盖：留空按修仙门禁（修为到元婴
-  /// xp≥3000 才出段，与演员库页签同一道锁）；测试注入。
+  /// 演员库段开关覆盖：留空默认出段（原境界门已随修仙体系
+  /// 整套摘除）；测试注入。
   final bool? actressSearchEnabled;
 
   /// 演员库段的跳转页构造（测试注入）：点演员卡进演员页、
   /// 点作品卡进作品详情页、两段「更多」进演员库。留空走
   /// 生产页（演员库原生页下钻 / 作品详情页）。
-  final Widget Function(BuildContext context, String name)?
-  actressPageBuilder;
+  final Widget Function(BuildContext context, String name)? actressPageBuilder;
   final Widget Function(BuildContext context, String vodId)?
   actressWorkPageBuilder;
   final Widget Function(BuildContext context, String query)?
@@ -313,9 +312,9 @@ class _SearchPageState extends State<SearchPage> {
         }
       } catch (_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('评分筛选未保存，本次选择仍有效')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('评分筛选未保存，本次选择仍有效')));
       }
     });
   }
@@ -474,17 +473,24 @@ class _SearchPageState extends State<SearchPage> {
   /// 书旗搜索：单次返回、服务端不支持分页，结果全量落在第一个 feed。
   Future<void> _searchShuqi(String query, int generation) async {
     final feed = _feeds[0];
-    setState(() { feed.loading = true; feed.error = null; });
+    setState(() {
+      feed.loading = true;
+      feed.error = null;
+    });
     try {
       final loader = widget.shuqiSearchLoader ?? ApiClient.instance.shuqiSearch;
       final items = await loadShuqiSearch(loader, query);
       if (!mounted || generation != _requestGeneration) return;
       setState(() {
-        feed.items..clear()..addAll(items);
+        feed.items
+          ..clear()
+          ..addAll(items);
         feed.seen
           ..clear()
           ..addAll(items.map((item) => '${item.kind}:${item.id}'));
-        feed.hasMore = false; feed.initialized = true; feed.loading = false;
+        feed.hasMore = false;
+        feed.initialized = true;
+        feed.loading = false;
       });
     } catch (error) {
       if (!mounted || generation != _requestGeneration) return;
@@ -537,7 +543,10 @@ class _SearchPageState extends State<SearchPage> {
       builder: (context) => XpAlertDialog(
         backgroundColor: moyiSheetFill,
         title: const Text('清空搜索历史', style: TextStyle(color: Colors.white)),
-        content: const Text('确定清空全部搜索记录吗？', style: TextStyle(color: moyiBodyOnDark)),
+        content: const Text(
+          '确定清空全部搜索记录吗？',
+          style: TextStyle(color: moyiBodyOnDark),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -765,11 +774,9 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  /// 演员库段门禁：与演员库页签同一道锁（元婴 xp≥3000）。
-  /// 没到境界整段不存在——不查库、不出段，不许借搜索绕门禁。
-  bool get _actressSearchEnabled =>
-      widget.actressSearchEnabled ??
-      CultivationService.instance.snapshot.unlockedVideo;
+  /// 演员库段开关：默认开（原元婴境界门已随修仙体系整套摘除，
+  /// 搜索演员库段直通）；注入假值可关（测试/离线形态用）。
+  bool get _actressSearchEnabled => widget.actressSearchEnabled ?? true;
 
   /// 演员库段取数：注入优先；没注入但页面带了别的 loader
   /// （离线/测试形态）时不走生产，与联想词/热搜同一约定。
@@ -783,8 +790,7 @@ class _SearchPageState extends State<SearchPage> {
     return loadActressGlobalSearch;
   }
 
-  bool get _onGeneralTab =>
-      _categories[_tabIndex] == SearchCategory.general;
+  bool get _onGeneralTab => _categories[_tabIndex] == SearchCategory.general;
 
   /// 演员库段对当前结果态是否可见（加载中也算：不出段的话
   /// 番茄空态会抢先收尾）。只在综合页签、非书旗、非 ID 直查
@@ -792,8 +798,7 @@ class _SearchPageState extends State<SearchPage> {
   /// 页签收一遍，切走页签不串段。
   bool get _showActress =>
       _onGeneralTab &&
-      (_actressLoading ||
-          (_actressResult != null && !_actressResult!.isEmpty));
+      (_actressLoading || (_actressResult != null && !_actressResult!.isEmpty));
 
   /// 综合页签下的演员库段搜索：与全局站源搜索并行跑，按词
   /// 缓存（换页签不重搜、换词重搜）；没库/取数失败回 null，
@@ -985,96 +990,98 @@ class _SearchPageState extends State<SearchPage> {
   Widget build(BuildContext context) {
     final feed = _feeds[_tabIndex];
 
-
     return MoyiPageBackground(
       child: Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        titleSpacing: 0,
         backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        title: Container(
-          constraints: const BoxConstraints(minHeight: 40),
-          margin: const EdgeInsets.only(right: homeGutter),
-          decoration: BoxDecoration(
-            color: moyiDarkCardFill,
-            border: Border.all(color: moyiDarkCardBorder),
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: TextField(
-            controller: _ctrl,
-            autofocus: widget.autofocus,
-            textInputAction: TextInputAction.search,
-            style: const TextStyle(fontSize: 14, color: Colors.white),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: '搜索名称或作品 ID',
-              hintStyle: const TextStyle(fontSize: 13.5, color: moyiMutedOnDark),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 10,
-              ),
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              suffixIconConstraints: const BoxConstraints(minWidth: 48),
-              suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _ctrl,
-                builder: (context, value, _) => Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (value.text.isNotEmpty)
-                      IconButton(
-                        tooltip: '清空',
-                        icon: Icon(
-                          LucideIcons.x,
-                          size: 16,
-                          color: moyiMutedOnDark,
+        appBar: AppBar(
+          titleSpacing: 0,
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          title: Container(
+            constraints: const BoxConstraints(minHeight: 40),
+            margin: const EdgeInsets.only(right: homeGutter),
+            decoration: BoxDecoration(
+              color: moyiDarkCardFill,
+              border: Border.all(color: moyiDarkCardBorder),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: TextField(
+              controller: _ctrl,
+              autofocus: widget.autofocus,
+              textInputAction: TextInputAction.search,
+              style: const TextStyle(fontSize: 14, color: Colors.white),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: '搜索名称或作品 ID',
+                hintStyle: const TextStyle(
+                  fontSize: 13.5,
+                  color: moyiMutedOnDark,
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                suffixIconConstraints: const BoxConstraints(minWidth: 48),
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _ctrl,
+                  builder: (context, value, _) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (value.text.isNotEmpty)
+                        IconButton(
+                          tooltip: '清空',
+                          icon: Icon(
+                            LucideIcons.x,
+                            size: 16,
+                            color: moyiMutedOnDark,
+                          ),
+                          onPressed: _clearSearchInput,
                         ),
-                        onPressed: _clearSearchInput,
+                      IconButton(
+                        tooltip: '搜索',
+                        icon: Icon(
+                          LucideIcons.search,
+                          size: 17,
+                          color: moyiGold,
+                        ),
+                        onPressed: () => _search(_ctrl.text),
                       ),
-                    IconButton(
-                      tooltip: '搜索',
-                      icon: Icon(
-                        LucideIcons.search,
-                        size: 17,
-                        color: moyiGold,
-                      ),
-                      onPressed: () => _search(_ctrl.text),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
+              onChanged: _onQueryChanged,
+              onSubmitted: _search,
             ),
-            onChanged: _onQueryChanged,
-            onSubmitted: _search,
           ),
         ),
-      ),
-      body: Column(
-        children: [
-          SearchScopeBar(
-            categories: [for (final category in _categories) category.title],
-            selectedIndex: _tabIndex,
-            shuqi: _shuqiSource,
-            onSelectCategory: _selectTab,
-            onSelectSource: _selectSource,
-          ),
-          Expanded(
-            child: Align(
-              alignment: Alignment.topCenter,
-              // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: isWindowsDesktop ? double.infinity : 840,
+        body: Column(
+          children: [
+            SearchScopeBar(
+              categories: [for (final category in _categories) category.title],
+              selectedIndex: _tabIndex,
+              shuqi: _shuqiSource,
+              onSelectCategory: _selectTab,
+              onSelectSource: _selectSource,
+            ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.topCenter,
+                // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: isWindowsDesktop ? double.infinity : 840,
+                  ),
+                  child: _content(context, feed),
                 ),
-                child: _content(context, feed),
               ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
   }
@@ -1097,15 +1104,17 @@ class _SearchPageState extends State<SearchPage> {
     // 全局站源结果与番茄结果并列：站源有结果 / 加载中时，不再只按番茄
     // 的空态 / 失败态收尾，站源区照常展示（失败壳的重试脚仍在 _resultItems 里）。
     // 演员库段同理（综合页签）：段在就不让番茄空态抢先收尾。
-    final showGlobal =
-        _globalResultsForTab.isNotEmpty || _globalLoadingForTab;
+    final showGlobal = _globalResultsForTab.isNotEmpty || _globalLoadingForTab;
     if (!feed.initialized && feed.loading && !showGlobal && !_showActress) {
       return _resultsShell(
         context,
         const Center(child: CircularProgressIndicator()),
       );
     }
-    if (!feed.initialized && feed.error != null && !showGlobal && !_showActress) {
+    if (!feed.initialized &&
+        feed.error != null &&
+        !showGlobal &&
+        !_showActress) {
       return _resultsShell(
         context,
         Center(
@@ -1206,10 +1215,7 @@ class _SearchPageState extends State<SearchPage> {
       return _resultsShell(
         context,
         const Center(
-          child: Text(
-            '站源里没有搜到相关内容',
-            style: TextStyle(color: moyiBodyOnDark),
-          ),
+          child: Text('站源里没有搜到相关内容', style: TextStyle(color: moyiBodyOnDark)),
         ),
       );
     }
@@ -1258,11 +1264,8 @@ class _SearchPageState extends State<SearchPage> {
                               ),
                             ),
                             coverWidth: homeShelfCardWidth(context, width),
-                            onTap: () => openDramaSiteItem(
-                              context,
-                              group.siteId,
-                              item,
-                            ),
+                            onTap: () =>
+                                openDramaSiteItem(context, group.siteId, item),
                           );
                         }, childCount: group.items.length),
                       ),
@@ -1557,7 +1560,9 @@ class _SearchPageState extends State<SearchPage> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 13),
           decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: moyiDarkCardBorder, width: 0.5)),
+            border: Border(
+              bottom: BorderSide(color: moyiDarkCardBorder, width: 0.5),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

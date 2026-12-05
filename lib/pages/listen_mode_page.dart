@@ -277,8 +277,7 @@ class _ListenModePageState extends State<ListenModePage>
   }
 
   void _onEpisodeEnded() {
-    // 听完一章不再加修为（2026-11-29 燃料更换，修为只来自
-    // 游戏爆女优入库）。
+    // 听完一章不再另行记账。
     if (!mounted || _index >= widget.episodes.length - 1) return;
     // 官方听书列表连播：下一集自动接上。
     unawaited(_load(_index + 1, autoplay: true));

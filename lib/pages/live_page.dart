@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
 import '../services/file_text_picker.dart';
 import '../services/live_api.dart';
 import '../services/live_catchup.dart';
@@ -103,7 +102,7 @@ class _LivePageState extends State<LivePage> {
   }
 
   /// 默认源加载是否已经启动过（进页立即启动，不再等导入频道
-  /// 前置门；境界刚解锁时由监听补启动一次）。
+  /// 前置门）。
   bool _sourceLoadStarted = false;
 
   /// 起播停滞看门狗计时器（arm/disarm 见 _subscribe / _loadInline）。
@@ -189,9 +188,6 @@ class _LivePageState extends State<LivePage> {
   @override
   void initState() {
     super.initState();
-    CultivationService.instance.snapshotNotifier.addListener(
-      _onCultivationChanged,
-    );
     _store.addListener(_storeChanged);
     _sleepTimer.addListener(_sleepChanged);
     _sleepTimer.pausePlayback = _pauseInlineHandler;
@@ -203,10 +199,8 @@ class _LivePageState extends State<LivePage> {
     // 前置门并行化：默认源立即启动，订阅列表就绪后只合并进源
     // 列表（_pickSource 读 _subscriptions），不再挡首屏。订阅
     // 机件首次 load 时顺带把老单槽导入迁成一条订阅。
-    if (CultivationService.instance.snapshot.unlockedVideo) {
-      _sourceLoadStarted = true;
-      unawaited(_loadSource(_source));
-    }
+    _sourceLoadStarted = true;
+    unawaited(_loadSource(_source));
     LiveSubscriptionStore.instance.load().then((subs) {
       if (!mounted) return;
       setState(() => _subscriptions = subs);
@@ -217,18 +211,6 @@ class _LivePageState extends State<LivePage> {
         unawaited(_loadSource(_source));
       }
     });
-  }
-
-  void _onCultivationChanged() {
-    if (!mounted) return;
-    setState(() {});
-    // 刚解锁、且默认源还没启动过时补启动一次（进页时境界服务
-    // 可能还没初始化完，快照当时还是上锁态）。
-    if (CultivationService.instance.snapshot.unlockedVideo &&
-        !_sourceLoadStarted) {
-      _sourceLoadStarted = true;
-      unawaited(_loadSource(_source));
-    }
   }
 
   void _storeChanged() {
@@ -271,9 +253,6 @@ class _LivePageState extends State<LivePage> {
 
   @override
   void dispose() {
-    CultivationService.instance.snapshotNotifier.removeListener(
-      _onCultivationChanged,
-    );
     _store.removeListener(_storeChanged);
     LiveSubscriptionStore.instance.removeListener(_subscriptionsChanged);
     _sleepTimer.removeListener(_sleepChanged);
@@ -765,7 +744,7 @@ class _LivePageState extends State<LivePage> {
   /// 切换直播源：调公共站点切换弹窗（与魔蚁 live_screen._pickSource
   /// 同款：sectionName 传“直播”，不传 enableZoneFlip、不分区翻页）。
   /// 修仙版直播页没有 greenMode 概念：全量内置 + 导入，成人源不靠
-  /// 弹窗过滤，整页由元婴境界门禁守着。
+  /// 弹窗过滤，整页直通。
   /// 注意：旧弹窗里「导入的频道」那行的副标题（已存频道数 / m3u 地址）
   /// 在公共弹窗里没有位置，随这次对齐去掉，与魔蚁版一致。
   Future<void> _pickSource() async {
@@ -963,15 +942,17 @@ class _LivePageState extends State<LivePage> {
       end: programme.end,
     );
     if (url == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这个节目生成不了回看地址')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这个节目生成不了回看地址')));
       return;
     }
     final index = _channels.indexWhere((entry) => entry.key == channel.key);
     if (index < 0) return;
     unawaited(_loadInline(index, overrideUrl: url));
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('回看：${programme.title}')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('回看：${programme.title}')));
   }
 
   Future<void> _openFullscreen() async {
@@ -1169,54 +1150,9 @@ class _LivePageState extends State<LivePage> {
     if (mounted) setState(() {});
   }
 
-  /// 未到元婴期时的上锁页：不露源名与频道，只写还差多少修为。
-  /// 直播里的成人源与影视区一样按修为解锁：修为不到不显示，
-  /// 修为到了才列出来。
-  Widget _lockedBody(BuildContext context) {
-    final snapshot = CultivationService.instance.snapshot;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.lock_outline, size: 48, color: moyiMutedOnDark),
-            const SizedBox(height: 16),
-            const Text(
-              '直播源需要元婴期',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '还差 ${snapshot.xpToVideoZone} 修为（约 ${snapshot.episodesToVideoZone} 集短剧）解锁，修为到了自动显示直播源。',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: moyiBodyOnDark),
-            ),
-            const SizedBox(height: 16),
-            MoyiGradientButton(
-              label: '去我的页看进度',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => const MinePage()),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    // 直播页整页由 unlockedVideo（元婴期 3000 修为）门禁守着：修为不到
-    // 不显示，修为到了才列出来。22 个 m3u 源、3 个平台源与内置片库全是
-    // 成人，bilibili 是唯一非成人源，目前也随整页上锁（拆分门禁待定，
-    // 见报告）。
-    final unlocked = CultivationService.instance.snapshot.unlockedVideo;
+    // 直播页全量直通（元婴门禁已随修仙体系整套摘除）。
     return Scaffold(
       backgroundColor: Colors.transparent,
       // 目标版式没有顶栏：播放器直接贴顶（16:9），切换源在信息行
@@ -1227,14 +1163,12 @@ class _LivePageState extends State<LivePage> {
         child: SafeArea(
           top: true,
           bottom: false,
-          child: !unlocked
-              ? _lockedBody(context)
-              : Column(
-                  children: [
-                    AspectRatio(aspectRatio: 16 / 9, child: _videoArea()),
-                    Expanded(child: _panel()),
-                  ],
-                ),
+          child: Column(
+            children: [
+              AspectRatio(aspectRatio: 16 / 9, child: _videoArea()),
+              Expanded(child: _panel()),
+            ],
+          ),
         ),
       ),
     );

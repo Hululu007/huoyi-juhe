@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../cloud_drive/cloud_drive_client.dart';
 import '../cloud_drive/cloud_drive_stations.dart';
-import 'cultivation.dart';
+import 'adult_site_order.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import 'engine_site_content.dart';
@@ -123,13 +123,15 @@ ContentType? detectPyContentType(String source) {
   final lower = source.toLowerCase();
   final hasNovel = source.contains('novel://');
   final hasPics = source.contains('pics://');
-  final hasVideo = lower.contains('.m3u8') ||
+  final hasVideo =
+      lower.contains('.m3u8') ||
       lower.contains('.mp4') ||
       lower.contains('.flv') ||
       lower.contains('.mkv') ||
       lower.contains('.avi') ||
       lower.contains('.mov');
-  final hasAudio = lower.contains('.mp3') ||
+  final hasAudio =
+      lower.contains('.mp3') ||
       lower.contains('.m4a') ||
       lower.contains('.aac') ||
       lower.contains('.flac') ||
@@ -323,8 +325,7 @@ class SourceRegistry {
         if (decoded is List) {
           _custom = [
             for (final entry in decoded)
-              if (entry is Map<String, dynamic>)
-                SourceEntry.fromJson(entry),
+              if (entry is Map<String, dynamic>) SourceEntry.fromJson(entry),
           ].whereType<SourceEntry>().toList();
         }
       }
@@ -484,18 +485,14 @@ class SourceRegistry {
   /// 任何一步失败都静默回落到现有分类，绝不打断导入与打开流程。
   /// 调用方在导入完成后 fire-and-forget 触发一次；分类页打开影视
   /// tab 时若本站仍只有「全部」，也会现场调一次。
-  Future<List<DramaSiteCategory>> extractSiteCategories(
-    String siteId,
-  ) async {
-    final current = categoriesFromExtra(
-      customById(siteId)?.extra ?? const {},
-    );
+  Future<List<DramaSiteCategory>> extractSiteCategories(String siteId) async {
+    final current = categoriesFromExtra(customById(siteId)?.extra ?? const {});
     try {
       final client = await clientFor(siteId);
       if (client == null) return current;
-      final cats = await client
-          .categories()
-          .timeout(const Duration(seconds: 30));
+      final cats = await client.categories().timeout(
+        const Duration(seconds: 30),
+      );
       final valid = [
         for (final c in cats)
           if (c.id.trim().isNotEmpty && c.name.trim().isNotEmpty) c,
@@ -578,7 +575,7 @@ class SourceRegistry {
   /// 与登记表，裸 id 就能取到客户端。
   ///
   /// 顺序：直连条目 → 种子条目 → jar 内置条目（key 按
-  /// cultivation.dart 的 adultJarKeyToCoreId 归一化，如
+  /// adult_site_order.dart 的 adultJarKeyToCoreId 归一化，如
   /// `ZakaHgdj`→`hgdj`、`ZakaHddj`→`hddj`）。用户自导的 jar 也算，
   /// 不只认 builtin。调用前须已 load（clientFor 内已 load；
   /// 同步调用方须保证登记表已加载，与 customById 同款约定）。
@@ -650,9 +647,7 @@ class SourceRegistry {
       }
       if (listedBareIds.contains(entry.id)) continue;
       sites.add(
-        DramaSite(entry.id, entry.name, [
-          const DramaSiteCategory('all', '全部'),
-        ]),
+        DramaSite(entry.id, entry.name, [const DramaSiteCategory('all', '全部')]),
       );
     }
     return sites;
@@ -977,7 +972,8 @@ class SourceRegistry {
       name: displayName,
       kind: SourceKind.remoteJson,
       address: address,
-      detail: '已展开 ${children.length} 个站'
+      detail:
+          '已展开 ${children.length} 个站'
           '${skipped.isEmpty ? '' : '，跳过 ${skipped.length} 个'}',
     );
     _custom = [..._custom, entry, ...children];
@@ -1438,7 +1434,9 @@ class SourceRegistry {
     if (response.statusCode != 200) {
       throw StateError('HTTP ${response.statusCode}');
     }
-    return addLegadoImport(utf8.decode(response.bodyBytes, allowMalformed: true));
+    return addLegadoImport(
+      utf8.decode(response.bodyBytes, allowMalformed: true),
+    );
   }
 
   /// 插件站对账：按插件仓库的已装清单，把 _custom 里的 idjPlugin
@@ -1486,8 +1484,7 @@ class SourceRegistry {
           if (old == null ||
               old.name != item.value.name ||
               old.extra['pluginId'] != item.value.extra['pluginId'] ||
-              old.extra['pluginVersion'] !=
-                  item.value.extra['pluginVersion']) {
+              old.extra['pluginVersion'] != item.value.extra['pluginVersion']) {
             changed = true;
             break;
           }
@@ -1575,9 +1572,7 @@ class SourceRegistry {
   /// 归一键反查原站客户端：本地库播放现取地址时用。
   /// 先按登记条目（内置/采集/书源）的归一键匹配，再按内置剧站匹配；
   /// 找不到或原站不可用时回 null（播放保持旧报错）。
-  Future<DramaSiteContentClient?> _liveClientForCanonicalKey(
-    String key,
-  ) async {
+  Future<DramaSiteContentClient?> _liveClientForCanonicalKey(String key) async {
     await load();
     for (final entry in custom) {
       if (!entry.enabled) continue;
@@ -1627,8 +1622,8 @@ class SourceRegistry {
       final dbSiteId = canonicalSiteKey(
         siteId: raw,
         address: custom?.address ?? '',
-        addressIsSiteAddress: custom != null &&
-            addressIsSiteAddressForKind(custom.kind.name),
+        addressIsSiteAddress:
+            custom != null && addressIsSiteAddressForKind(custom.kind.name),
       );
       return LocalDbContentClient(
         dbSiteId: dbSiteId,
@@ -1660,7 +1655,10 @@ class SourceRegistry {
       if (custom.kind == SourceKind.pyImport) {
         final path = custom.extra['path'] as String? ?? '';
         if (path.isEmpty) return null;
-        return PySiteContentClient(path, ext: custom.extra['ext'] as String? ?? '');
+        return PySiteContentClient(
+          path,
+          ext: custom.extra['ext'] as String? ?? '',
+        );
       }
       if (custom.kind == SourceKind.jsImport) {
         final path = custom.extra['path'] as String? ?? '';

@@ -129,8 +129,6 @@ flutter:
     - assets/config/config.json
     # bytevc2 转码验证页的最小转码样本（64x64、0.5 秒、H.264+AAC）。
     - assets/bytevc2/test_sample.mp4
-    # 创建人物界面的背景音乐：《修仙缘》15 秒片段循环播。
-    - assets/audio/xiuxianyuan.mp3
     - assets/jars/zakatv.jar
     - assets/jars/youtube.jar
     - assets/jars/one.jar
@@ -174,9 +172,6 @@ flutter:
     # docs/research/short-drama-decompile-comparison-20260921.md §8）。
     - assets/images/drama/
     - assets/images/reader/
-    # 道友档案卡右侧精修人物大图（按性别切换，白发女修/蓝金男修）。
-    - assets/images/cultivation/
-    - assets/images/game/
     # 「上滑查看更多视频」的官方箭头动画（`more_wonderful_series_up_arrow.json`），
     # 原样复制、仅把填充色改为白色——官方运行时用 LottieValueCallback 强制
     # `@color/al`=#ffffffff（见同文档 §19）。

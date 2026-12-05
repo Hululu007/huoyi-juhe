@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
-import '../services/cultivation.dart';
 import '../services/drama_download_store.dart';
 import '../services/drama_downloader.dart';
 import '../services/library_store.dart';
@@ -53,7 +52,6 @@ class KernelPlayerPage extends StatelessWidget {
     this.hotCommentsLoader,
     this.interactionPosting,
     this.shortSeries = false,
-    this.cultivationCategory = CultivationCategory.video,
     this.aiGenerated = false,
     this.openFullScreen = false,
     this.popOnFullscreenExit = false,
@@ -86,7 +84,6 @@ class KernelPlayerPage extends StatelessWidget {
   final Future<PlayletCommentPage> Function(String seriesId, String vid)?
   hotCommentsLoader;
   final bool shortSeries;
-  final CultivationCategory cultivationCategory;
   final bool aiGenerated;
   final bool openFullScreen;
   final bool popOnFullscreenExit;
@@ -126,7 +123,6 @@ class KernelPlayerPage extends StatelessWidget {
       hotCommentsLoader: hotCommentsLoader,
       interactionPosting: interactionPosting,
       shortSeries: shortSeries,
-      cultivationCategory: cultivationCategory,
       aiGenerated: aiGenerated,
       openFullScreen: openFullScreen,
       popOnFullscreenExit: popOnFullscreenExit,
@@ -166,7 +162,6 @@ class KernelPlayerPage extends StatelessWidget {
           hotCommentsLoader: hotCommentsLoader,
           interactionPosting: interactionPosting,
           shortSeries: shortSeries,
-          cultivationCategory: cultivationCategory,
           aiGenerated: aiGenerated,
           openFullScreen: openFullScreen,
           popOnFullscreenExit: popOnFullscreenExit,
@@ -212,8 +207,9 @@ class KernelPlayerPage extends StatelessWidget {
       if (Platform.isAndroid) {
         return MpvEngineGate(
           onUnavailable: (status) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text(status.message)));
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(status.message)));
             _replaceWith(context, startIndex, startPosition, forceExo: true);
           },
           child: mpvPage,

@@ -16,7 +16,6 @@ import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
-import '../services/cultivation.dart';
 import '../services/drama_channel_preferences.dart';
 import '../services/drama_feed_adult_mix.dart';
 import '../services/drama_mute_preferences.dart';
@@ -351,7 +350,7 @@ class DramaPage extends ConsumerStatefulWidget {
 
   /// 推荐 feed 混入取数加载器（测试缝）。缺省走 [fetchAdultMix]
   /// （随机活站验活重挑）；测试传假条目，断言混入卡内联起播不断言真站。
-  final Future<List<AdultMixEntry>> Function({required int xp})? adultMixLoader;
+  final Future<List<AdultMixEntry>> Function()? adultMixLoader;
 
   /// 底部避让间距（主界面悬浮液态玻璃底栏），null 时按 context 动态计算。
   final double? bottomInset;
@@ -939,7 +938,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     await _inline.activateDirect(item, entry.playUrl, keyHex: entry.keyHex);
   }
 
-  /// 推荐 feed 的混入取数：只在推荐频道取，修为快照只读、门禁逻辑不动。
+  /// 推荐 feed 的混入取数：只在推荐频道取。
   ///
   /// `force` 为 false 时只取首轮（已取过/正在取都是 no-op）；下拉刷新
   /// 传 `force: true` 重挑一轮（随机换站换片），在飞的旧一轮回来时按
@@ -950,11 +949,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_adultMixLoaded && !force) return;
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
-    final entries =
-        await (widget.adultMixLoader?.call(
-              xp: CultivationService.instance.snapshot.totalXp,
-            ) ??
-            fetchAdultMix(xp: CultivationService.instance.snapshot.totalXp));
+    final entries = await (widget.adultMixLoader?.call() ?? fetchAdultMix());
     if (!mounted || generation != _adultMixGeneration) return;
     setState(() {
       _adultMixLoading = false;
@@ -2366,7 +2361,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
             openFullScreen: openFullScreen,
             aiGenerated: item.aiGenerated,
             // 短剧 feed 进播放器记 drama（看完一集 +300、时长记短剧）。
-            cultivationCategory: CultivationCategory.drama,
           ),
         ),
       );
@@ -5160,8 +5154,9 @@ class _LocalListState extends State<_LocalList> {
           item,
     ];
     if (targets.isEmpty) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('视频已加入追剧')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('视频已加入追剧')));
       return;
     }
     for (final item in targets) {
@@ -5236,8 +5231,9 @@ class _LocalListState extends State<_LocalList> {
       );
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(removed > 0 ? '删除成功' : '删除失败')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(removed > 0 ? '删除成功' : '删除失败')));
     // 官方删除两条路径都在 500ms 后退编辑（`ThreadUtils.postInForeground(500)`）。
     Timer(const Duration(milliseconds: 500), () {
       if (mounted) _setEditing(false);

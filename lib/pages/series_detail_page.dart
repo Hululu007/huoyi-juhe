@@ -23,7 +23,6 @@ import '../models/related_series.dart';
 import '../widgets/player/related_series_sheet.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
-import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/film_detail_fill.dart';
 import '../services/library_store.dart';
@@ -49,6 +48,7 @@ import '../widgets/series_detail/film_stills_gallery.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'kernel_player_page.dart' show KernelPlayerPage;
+
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 /// 影视区（外站）详情数据：从 `DramaSiteDetail` 直译过来，不经过短剧的
@@ -1044,7 +1044,6 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           startIndex: target,
           shortSeries: true,
           // 全集播放页是短剧，记 drama（看完一集 +300、时长记短剧）。
-          cultivationCategory: CultivationCategory.drama,
           initialSeriesDetail: _detail,
           historyStore: widget.historyStore,
           // 内嵌全屏交接：进页即全屏、退出全屏直接退页；普通选集

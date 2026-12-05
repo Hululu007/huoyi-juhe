@@ -14,7 +14,6 @@ import '../services/app_update.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/core_novel_categories.dart';
-import '../services/cultivation.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
@@ -116,10 +115,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   String _dramaSiteId = DramaSitePreferences.selectedId;
 
   /// 当前短剧站点的分类：随站点变化，换站时回到该站第一个分类。
-  String _dramaCategoryId = dramaSiteById(DramaSitePreferences.selectedId)
-      .categories
-      .first
-      .id;
+  String _dramaCategoryId = dramaSiteById(
+    DramaSitePreferences.selectedId,
+  ).categories.first.id;
 
   /// 当前影视站点：只在影视分类下显示为品牌行副标题，头像点按切站。
   /// 与底部导航影视区共用同一把选择（`video_zone_site_id`），
@@ -218,16 +216,15 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 影视站选择：与底部导航影视区同一把选择（`video_zone_site_id`），
   /// 站表走影视区现有的统一表（`visibleVideoZoneSites`，含午夜区站，
-  /// 按修为分档过滤，未解锁的站完全不出现）。保存过的选择若不在已解锁
-  /// 表里，回落到第一个已解锁站；一个已解锁站都没有时保持空，影视
-  /// tab 显示空态。登记表读不到也不让首页崩：失败就当没有站。
+  /// 全量直通）。保存过的选择若不在表里，回落到第一个站；一个站都
+  /// 没有时保持空，影视 tab 显示空态。登记表读不到也不让首页崩：
+  /// 失败就当没有站。
   Future<void> _loadFilmSite() async {
     String? picked;
     try {
       await SourceRegistry.instance.load();
       final saved = await currentVideoZoneSiteId();
-      final xp = CultivationService.instance.snapshot.totalXp;
-      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom, xp);
+      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom);
       picked = sites.any((site) => site.id == saved)
           ? saved
           : (sites.isEmpty ? null : sites.first.id);
@@ -263,7 +260,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   };
 
   /// 小说 / 听书 / 漫画三区当前源的启动装载：读持久化选择，存过的
-  /// 源若已不在当前可见站表里（被删 / 被关 / 境界锁住）就清掉、
+  /// 源若已不在当前可见站表里（被删 / 被关）就清掉、
   /// 回多源合并默认态，不留野 id。登记表读不到也不让首页崩：
   /// 失败就当没选过。
   Future<void> _loadReadingZoneSelections() async {
@@ -273,11 +270,9 @@ class _HomePageState extends ConsumerState<HomePage> {
         await SourceRegistry.instance.load();
         final saved = await savedReadingZoneSiteId(zone);
         if (saved != null) {
-          final xp = CultivationService.instance.snapshot.totalXp;
           final entries = readingZoneSiteEntries(
             zone,
             SourceRegistry.instance.custom,
-            xp,
           );
           if (entries.any((entry) => entry.id == saved)) {
             picked = saved;
@@ -377,11 +372,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 同影视弹窗：先装载就绪＋对账，再算本区站表。
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     final entries = readingZoneSiteEntries(
       zone,
       SourceRegistry.instance.custom,
-      xp,
     );
     // 装载失败原因直接上弹窗空态（同影视口径）。
     final loadFailureHint = null;
@@ -461,11 +454,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _fallBackReadingSiteIfHidden(ReadingZone zone) async {
     final currentId = _readingSiteIdOf(zone);
     if (currentId == null) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     final entries = readingZoneSiteEntries(
       zone,
       SourceRegistry.instance.custom,
-      xp,
     );
     if (entries.any((entry) => entry.id == currentId)) return;
     await saveReadingZoneSiteId(zone, null);
@@ -539,10 +530,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 装载在后台继续，点站时由登记表那侧再等一程。
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
     // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
+    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
     // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
     // 图即可定案，不再无声全 0。
     final loadFailureHint = null;
@@ -599,8 +589,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 弹窗里删/藏了当前影视站：当前站不在可见表里就回落到首站（或空）。
   Future<void> _fallBackFilmSiteIfHidden() async {
-    final xp = CultivationService.instance.snapshot.totalXp;
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
+    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
     final resolved = resolveCurrentSiteId(_filmSiteId, [
       for (final entry in entries) entry.id,
     ]);
@@ -1024,7 +1013,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                               ),
                             // 全局「影视」区（用户 2026-11-05 令）：只在推荐页
                             // 顶部出现，核心里所有站点的视频、小说、漫画、听书
-                            // 都在这里；成人站按修仙境界解锁，未解锁的不显示。
+                            // 都在这里；成人站全量显示。
                             // 放在内容区之外（不进 _contentSlivers 的缓存），
                             // 跟品牌行、分类条一样属于页面级区块。
                             if (state.tabIndex == 0)

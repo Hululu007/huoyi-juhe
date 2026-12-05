@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// - 片头在算起播位置时直接改写 startMs（原生 create 的初始位置），
 ///   不另发 seek；续播点已越过片头时绝不回拉。
 /// - 片尾靠播放页 1 秒心跳判触发点，命中后 seek 到总时长，复用
-///   completedStream 的既有完播流程（落进度、修为、定时、连播）。
+///   completedStream 的既有完播流程（落进度、定时、连播）。
 /// - 防误跳总闸：片头+片尾超过总时长一半，整段抑制（比例未知时
 ///   片头先行、片尾等时长已知才判）。
 /// 听书侧有自己的 AudioSkipPoints，两边互不相干。

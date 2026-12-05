@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
+import '../services/adult_site_order.dart';
 import '../services/idj_plugin_store.dart';
 import '../services/site_health.dart';
 import '../services/site_thumb_cache.dart';
@@ -10,6 +10,7 @@ import '../services/source_registry.dart';
 import 'plugin_zone_view.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_thumb_image.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
@@ -80,13 +81,12 @@ extension SiteGridGroupLabel on SiteGridGroup {
 }
 
 /// 切换站点弹窗的一行：站 id、显示名、所在区、区内分组。
-typedef SiteGridEntry =
-    ({
-      String id,
-      String name,
-      SiteGridZone zone,
-      SiteGridGroup group,
-    });
+typedef SiteGridEntry = ({
+  String id,
+  String name,
+  SiteGridZone zone,
+  SiteGridGroup group,
+});
 
 /// 当前站回落（纯函数，可单测）：当前站还在可见表里就留着；不在了
 /// （弹窗里删/藏了当前站）就回落到可见表首站；表空了回 null，调用方
@@ -348,10 +348,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           if (entry.zone == SiteGridZone.plugin) entry.id: entry.group,
       };
       final fresh = [
-        for (final entry in pluginZoneEntriesFromInstalled(
-          installed,
-          currentCultivationXp(),
-        ))
+        for (final entry in pluginZoneEntriesFromInstalled(installed))
           (
             id: entry.id,
             name: entry.name,
@@ -408,9 +405,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             onPressed: () => Navigator.pop(confirmContext, true),
             child: Text(
               isImport ? '删除' : '隐藏',
-              style: TextStyle(
-                color: isImport ? Colors.redAccent : moyiCyan,
-              ),
+              style: TextStyle(color: isImport ? Colors.redAccent : moyiCyan),
             ),
           ),
         ],
@@ -437,9 +432,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final zoneEntries = _zoneEntries(_zoneIndex);
     final filtered = searching
         ? zoneEntries
-              .where(
-                (entry) => entry.name.toLowerCase().contains(_query),
-              )
+              .where((entry) => entry.name.toLowerCase().contains(_query))
               .toList()
         : zoneEntries;
     // 区内分组：短剧 → 视频 → 午夜固定顺序；搜索时不显示组标题。
@@ -505,17 +498,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 decoration: InputDecoration(
                   hintText: '搜索站点名称',
                   hintStyle: const TextStyle(color: moyiMutedOnDark),
-                  prefixIcon: const Icon(
-                    Icons.search,
-                    color: moyiMutedOnDark,
-                  ),
+                  prefixIcon: const Icon(Icons.search, color: moyiMutedOnDark),
                   suffixIcon: _query.isEmpty
                       ? null
                       : IconButton(
-                          icon: const Icon(
-                            Icons.clear,
-                            color: moyiMutedOnDark,
-                          ),
+                          icon: const Icon(Icons.clear, color: moyiMutedOnDark),
                           onPressed: () {
                             _searchController.clear();
                             setState(() => _query = '');
@@ -562,11 +549,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                     // builder）。前翻（_flipDirection=1）新区从右侧滑入，
                     // 后翻从左侧滑入；时长 280ms 不变。不要 3D 旋转。
                     transitionBuilder: (child, animation) => SlideTransition(
-                      position:
-                          Tween<Offset>(
-                            begin: Offset(_flipDirection.toDouble(), 0),
-                            end: Offset.zero,
-                          ).animate(animation),
+                      position: Tween<Offset>(
+                        begin: Offset(_flipDirection.toDouble(), 0),
+                        end: Offset.zero,
+                      ).animate(animation),
                       child: child,
                     ),
                     child: KeyedSubtree(
@@ -766,8 +752,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 mainAxisExtent: extent,
               ),
               itemCount: entries.length,
-              itemBuilder: (ctx, index) =>
-                  _tile(entries[index], selectedColor),
+              itemBuilder: (ctx, index) => _tile(entries[index], selectedColor),
             );
           },
         ),
@@ -778,8 +763,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 站卡（站点透视 C1 + 健康点 A3）：上 16:9 封面区（站内随机
   /// 视频封面，可见才懒加载；取不到回落首字块、卡片不塌），下站名。
   /// 健康点只在该站已有学习记录时画（没学过的站不铺灰点）。
-  /// 成人站的境界门禁在调用方组表时已过滤（未解锁根本不入表），
-  /// 这里不取、不露未解锁站的封面。
+  /// 成人站全量入表（无门禁过滤），这里照常取封面。
   Widget _tile(SiteGridEntry entry, Color selectedColor) {
     final selected = entry.id == widget.selectedId;
     final firstChar = entry.name.isEmpty ? '?' : entry.name.characters.first;

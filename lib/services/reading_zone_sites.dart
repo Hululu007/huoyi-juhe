@@ -10,9 +10,9 @@ import 'zone_source_gate.dart';
 /// 用户点名「漫画没有站点列表弹窗切换」，同一套接法）。
 ///
 /// 归区判据一律走 [zone_source_gate] 单点（核心站按登记类型、
-/// 登记条目按 contentType、成人分档过同一把境界锁），本文件只做
-/// 组表与存取，不另判区。切换面（首页头像弹窗）与本区站点列表
-/// 显示用的是同一份表，不许两处各组一份。
+/// 登记条目按 contentType），本文件只做组表与存取，不另判区。
+/// 切换面（首页头像弹窗）与本区站点列表显示用的是同一份表，
+/// 不许两处各组一份。
 ///
 /// 三区的默认态是「多源合并」（小说 tab 的合并分类 + 番茄流、
 /// 听书 tab 的番茄流 + 成人轨道、漫画 tab 的书城流 + 成人轨道，
@@ -31,14 +31,10 @@ const readingZoneMergedSiteId = '__merged__';
 ///
 /// id 与站点库登记行（`stations.site_id`）逐字一致，消费端照旧按
 /// 登记表把该 id 解析成 jar 源，这里只改它出在哪一组，不动取数。
-/// 成人站不在此列（成人区照旧按境界锁走导入区那一套）。
+/// 成人站不在此列（成人站走登记条目那一路进导入区）。
 const List<({String id, String name, ReadingZone zone})>
 builtinJarReadingStations = [
-  (
-    id: 'jar:zakatv:go_tingshu',
-    name: '飞卢听书',
-    zone: ReadingZone.audio,
-  ),
+  (id: 'jar:zakatv:go_tingshu', name: '飞卢听书', zone: ReadingZone.audio),
 ];
 
 /// 阅读区站表（纯函数，可单测）：「多源合并」默认项 + 本区内置
@@ -46,20 +42,17 @@ builtinJarReadingStations = [
 /// 不串入。
 ///
 /// - 内置区：核心阅读站按登记顺序出；被站源管理关掉的
-///   （[isBuiltinEnabled] 为假）不列；成人站按区判据的分档可见性
-///   过滤（[coreReadingSiteVisibleInZone]，与影视区同一把锁：
-///   锁生效且修为不够时完全不出现，锁临时关闭时全数出现）。
-///   分组按成人拆：普通进「小说 / 听书 / 漫画」组、成人进「成人
-///   小说 / 成人听书 / 成人漫画」组。
+///   （[isBuiltinEnabled] 为假）不列；成人站全数列出（境界分档
+///   锁已随修仙体系整套摘除）。分组按成人拆：普通进「小说 /
+///   听书 / 漫画」组、成人进「成人小说 / 成人听书 / 成人漫画」组。
 /// - 导入区：登记条目按区判据（[readingZoneAcceptsEntry]）过滤
-///   ——已启用、类型归本区、引擎可消费；照影视区规矩不受境界
-///   控制，任何修为全数列出；分组同内置区按成人拆。
+///   ——已启用、类型归本区、引擎可消费；全数列出；分组同内置区
+///   按成人拆。
 /// - 同 id 只出一行：核心站优先，登记行与核心站撞 id 时不重复列
 ///   （消费端按核心阅读客户端解析该 id，与核心站表口径一致）。
 List<SiteGridEntry> readingZoneSiteEntries(
   ReadingZone zone,
-  List<SourceEntry> customEntries,
-  int xp, {
+  List<SourceEntry> customEntries, {
   bool Function(String siteId)? isBuiltinEnabled,
 }) {
   final isEnabled =
@@ -86,7 +79,6 @@ List<SiteGridEntry> readingZoneSiteEntries(
   for (final id in coreReadingSiteIds) {
     if (!coreReadingSiteInZone(id, zone)) continue;
     if (!isEnabled(id)) continue;
-    if (!coreReadingSiteVisibleInZone(id, xp)) continue;
     if (!seen.add(id)) continue;
     entries.add((
       id: id,

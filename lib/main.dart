@@ -26,7 +26,6 @@ import 'dart:ui' show ImageFilter;
 import 'pages/home_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_books_page.dart';
-import 'pages/cultivation_create_page.dart';
 import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
@@ -56,7 +55,6 @@ import 'services/connectivity_status.dart';
 import 'services/home_feed_cache.dart';
 import 'services/hongguo_identity.dart';
 import 'services/library_store.dart';
-import 'services/cultivation.dart';
 import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
 import 'services/source_registry.dart';
@@ -77,7 +75,6 @@ import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/external_intake_presenter.dart';
 import 'widgets/whos_crawl_face.dart';
 import 'widgets/lazy_indexed_stack.dart';
-import 'widgets/cultivation_level_up_dialog.dart';
 import 'widgets/home/home_design.dart';
 import 'widgets/series_detail/moyi_detail_theme.dart';
 
@@ -128,8 +125,9 @@ Future<void> _prepareRuntime() async {
   // 插件回 false 表示没能调起选择器（没有可分享的应用），必须原样返回：
   // 「调不起来」与「已分享」是两件事。
   SharePlusLite.handler = ({required title, required text}) async {
-    final launched = await const AppMethodChannel('fqapp/share')
-        .invokeMethod<bool>('shareText', {'title': title, 'text': text});
+    final launched = await const AppMethodChannel(
+      'fqapp/share',
+    ).invokeMethod<bool>('shareText', {'title': title, 'text': text});
     return launched ?? false;
   };
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
@@ -340,8 +338,6 @@ Future<void> _initializeLocalData() async {
     );
     // 墨水屏模式与深色模式同为可选偏好：读不到退化为关闭，不拖住启动。
     einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
-    // 修仙体系：读盘（首次安装未建档时不静默注册，主界面弹创建档案弹窗）。
-    unawaited(CultivationService.instance.ensureInitialized());
     // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
     oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
     // 背景主题：读不到或非法值退化为默认，不拖住启动。
@@ -662,72 +658,15 @@ class _RootShellState extends State<RootShell> {
   bool _editingNav = false;
   bool _backendReady = false;
 
-  /// 创建道友档案是否已读盘核对过（未核对完先显示加载，不闪创建页）。
-  bool _profileChecked = false;
-
-  /// 上次升境弹窗结算时的总修为（null 表示还没读盘）；修为只涨不跌，
-  /// 跨过境界门槛时弹升境庆祝弹窗。
-  int? _lastLevelUpXp;
-
-  /// 升境庆祝弹窗是否正在显示（避免修为连续跳变时叠弹窗）。
-  bool _levelUpDialogShowing = false;
-
   /// 底部导航「演员库」tab（2026-11-24 用户令：底部导航影视改成
-  /// 演员库）：2026-11-29 用户令演员库门降到筑基期
-  /// （unlockedActressLibrary，演员库自己的门），未到筑基显示
-  /// 上锁页；首页影视区门（unlockedVideo，元婴）是另一把锁、
-  /// 本批不动。门禁只看修为快照，不动修仙体系。
+  /// 演员库）。入口口径（2026-11-30 整搬批定版）：演员库整模块以
+  /// 火蚁版搬入，入口指火蚁版主页 ActressNvkuPage（首页作品流/
+  /// 女优名单/本地数据库页签）；凡人旧原生页与合并网页入口/桥/
+  /// 资源随整搬退役删除。原筑基境界门已随修仙体系整套摘除，直通。
   Widget _actressLibraryTab() {
-    if (!CultivationService.instance.snapshot.unlockedActressLibrary) {
-      return _actressLockedBody();
-    }
-    // 入口口径（2026-11-30 整搬批定版）：演员库整模块以火蚁
-    // 版搬入，入口改指火蚁版主页 ActressNvkuPage（首页作品
-    // 流/女优名单/游戏收藏三页签）；凡人旧原生页
-    // （actress_library_native_page）与合并网页入口/桥/资源
-    // 随整搬退役删除（裁决见整搬报告）。
     return ActressNvkuPage(
       repository: XiuxianAppRepository.shared,
       store: LocalStore.instance,
-    );
-  }
-
-  /// 未到筑基期时的演员库上锁页：不露源名与站名，只写还差多少修为。
-  Widget _actressLockedBody() {
-    final snapshot = CultivationService.instance.snapshot;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.lock_outline, size: 48, color: moyiMutedOnDark),
-            const SizedBox(height: 16),
-            const Text(
-              '演员库需要筑基期',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '还差 ${snapshot.xpToActressLibrary} 修为（约 ${snapshot.episodesToActressLibrary} 集短剧）解锁，修为到了自动显示演员库。',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: moyiBodyOnDark),
-            ),
-            const SizedBox(height: 16),
-            MoyiGradientButton(
-              label: '去我的页看进度',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => const MinePage()),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -771,17 +710,9 @@ class _RootShellState extends State<RootShell> {
     // 短剧频道在推荐（视频流）与浅色页之间切换时，悬浮 dock 和系统导航栏
     // 要跟着换肤，所以停在壳层的 build 里监听。
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
-    // 修为变化时刷新导航栏：演员库入口到筑基期才由锁变正常。
-    CultivationService.instance.snapshotNotifier.addListener(
-      _onCultivationChanged,
-    );
     _bottomNavPrefs.addListener(_onBottomNavChanged);
     unawaited(_bottomNavPrefs.load());
     _startBackend();
-    // 硬门槛：先读盘核对有没有创建过道友档案；没建档时主界面不挂，
-    // 只显示全屏创建人物界面（无跳过、无关闭、返回键也绕不过去），
-    // 建档落盘后才进主界面。
-    unawaited(_checkProfile());
   }
 
   void _onDramaChromeChanged() {
@@ -797,70 +728,10 @@ class _RootShellState extends State<RootShell> {
   Future<void> _onHideNavTab(String id) async {
     final ok = await _bottomNavPrefs.hide(id);
     if (!ok && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
-    }
-  }
-
-  void _onCultivationChanged() {
-    if (mounted) setState(() {});
-    _maybeShowLevelUpDialog();
-  }
-
-  /// 读盘核对道友档案：核对完才决定显示创建页还是主界面，
-  /// 免得已建档的用户首帧先闪一下创建页。
-  ///
-  /// 读盘失败不许把界面永远挂在「正在读取本地数据…」上
-  /// （20261129 启动门加固）：记日志后照常置核对完成，按当前
-  /// 快照（读不到即默认未建档）走创建页/主界面判定。
-  Future<void> _checkProfile() async {
-    try {
-      await CultivationService.instance.ensureInitialized();
-    } catch (error, stack) {
-      AppLog.e('startup', '修仙档案读盘失败，按默认快照继续', error: error, stack: stack);
-    }
-    if (!mounted) return;
-    _lastLevelUpXp ??= CultivationService.instance.snapshot.totalXp;
-    setState(() => _profileChecked = true);
-  }
-
-  /// 修为跨过境界门槛时弹升境庆祝弹窗（列新解锁的内容区与成人站档位）。
-  /// 首次读盘只记基线不弹；弹窗显示期间的跳变先记着，关掉后重算再弹，
-  /// 不叠弹窗、不漏境界。
-  void _maybeShowLevelUpDialog() {
-    if (!mounted || _levelUpDialogShowing) return;
-    final currentXp = CultivationService.instance.snapshot.totalXp;
-    final lastXp = _lastLevelUpXp;
-    if (lastXp == null) {
-      _lastLevelUpXp = currentXp;
-      return;
-    }
-    if (currentXp <= lastXp) {
-      _lastLevelUpXp = currentXp;
-      return;
-    }
-    final crossed = crossedRealmIndexes(lastXp, currentXp);
-    if (crossed.isEmpty) {
-      _lastLevelUpXp = currentXp;
-      return;
-    }
-    _lastLevelUpXp = currentXp;
-    _levelUpDialogShowing = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) {
-        _levelUpDialogShowing = false;
-        return;
-      }
-      await showCultivationLevelUpDialog(
+      ScaffoldMessenger.of(
         context,
-        crossedRealmIndexes: crossed,
-        adultRegistryOrder: adultVideoSiteOrder,
-        newXp: currentXp,
-      );
-      _levelUpDialogShowing = false;
-      // 关掉后重算一次：弹窗期间又有跳变时补弹，不漏境界。
-      _maybeShowLevelUpDialog();
-    });
+      ).showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
+    }
   }
 
   /// A backend (re)start already in flight. Retries tapped twice must not
@@ -1013,9 +884,6 @@ class _RootShellState extends State<RootShell> {
   @override
   void dispose() {
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
-    CultivationService.instance.snapshotNotifier.removeListener(
-      _onCultivationChanged,
-    );
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
     _homeScroll.dispose();
     super.dispose();
@@ -1023,19 +891,6 @@ class _RootShellState extends State<RootShell> {
 
   @override
   Widget build(BuildContext context) {
-    // 硬门槛：读盘没核对完先显示加载；核对完未建档时只显示全屏创建人物
-    // 界面（创建页自带 PopScope 禁返回，没有跳过/关闭），建档落盘后
-    // 快照监听会重建、自动进主界面；本地服务在后台照常启动。
-    if (!_profileChecked) {
-      return const _BootLoading(label: '正在读取本地数据…');
-    }
-    if (!CultivationService.instance.snapshot.hasProfile) {
-      return CultivationCreatePage(
-        onCreated: () {
-          if (mounted) setState(() {});
-        },
-      );
-    }
     // 本地服务起不来也不整页拦死：还没出结果时只显示加载；一旦失败就进
     // 主界面、顶一条横幅提示部分功能不可用（见 [_degradedShell]），失败
     // 原因仍留在横幅里，重试点下去重新拉起核心。
@@ -1093,16 +948,11 @@ class _RootShellState extends State<RootShell> {
       final oled = oledActive();
       // 底栏编辑态（长按页签进入）。
       final editingNav = _editingNav;
-      final actressUnlocked =
-          CultivationService.instance.snapshot.unlockedActressLibrary;
       final navUnselectedColor = eink
           ? Colors.black
           : (glassDark ? Colors.white.withValues(alpha: 0.65) : palette.muted);
       final navBar = EditableBottomNavBar(
-        tabs: bottomNavTabDefs(
-          _bottomNavPrefs.visibleIds,
-          actressUnlocked: actressUnlocked,
-        ),
+        tabs: bottomNavTabDefs(_bottomNavPrefs.visibleIds),
         // 当前页页签已被隐藏时 _pageTabIds[_index] 不在可见列表里，
         // 控件内无页签命中即无选中态，不会崩。
         selectedId: _pageTabIds[_index],

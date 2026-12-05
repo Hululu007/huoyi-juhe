@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
 import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_grid_dialog.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 插件组件：已装插件的站网格由选站弹窗本体渲染（弹窗插件区只
@@ -29,22 +29,15 @@ import 'package:fqapp/widgets/xp/xp_dialog.dart';
 /// 界面永不显示地址原文——内置源只显示「官方插件源」，用户源只
 /// 显示订阅自带名；条目里的包地址同样不展示。
 ///
-/// 插件区不受境界控制（用户 2026-11-29 19:49 令）：境界分档锁
-/// 只管切站弹窗内置区；成人插件在任何境界下都照常显示——市场
-/// 条目、已装网格、切站弹窗插件区条目都不再按修为过滤。此前
-/// 这里挂过一道跟第 1 档走的成人闸（idjAdultGateOpen），已按令
-/// 整段摘除。
-
-/// 当前修为（界面判门禁用；服务未初始化时快照为初始值）。
-int currentCultivationXp() => CultivationService.instance.snapshot.totalXp;
+/// 插件区不受任何门禁控制：成人插件照常显示——市场条目、已装
+/// 网格、切站弹窗插件区条目都不按修为过滤（境界分档锁已随修仙
+/// 体系整套摘除）。
 
 /// 已装插件 → 插件区站网格条目：只列启用、未损坏、能当站点用的
 /// （video / shortdrama）；成人与否不影响入列（见文件头注）。
 /// comic / live 已装但不进网格（本批未接内容链，市场行里如实标注）。
-/// [xp] 仅为兼容既有调用点保留，不再参与过滤。
 List<SiteGridEntry> pluginZoneEntriesFromInstalled(
   List<IdjInstalledPlugin> installed,
-  int xp,
 ) {
   return [
     for (final plugin in installed)
@@ -163,10 +156,7 @@ Future<void> _addLocalPlugin(
   required IdjPluginStore store,
   required VoidCallback onChanged,
 }) async {
-  final picked = await pickTextFile(
-    label: '插件包',
-    extensions: ['idjplugin'],
-  );
+  final picked = await pickTextFile(label: '插件包', extensions: ['idjplugin']);
   if (picked == null || !context.mounted) return;
   var succeeded = false;
   String message;
@@ -224,8 +214,7 @@ Future<void> _addRemoteSubscription(
         ),
         TextButton(
           key: const ValueKey('plugin-add-remote-submit'),
-          onPressed: () =>
-              Navigator.pop(dialogContext, controller.text.trim()),
+          onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
           child: const Text('添加'),
         ),
       ],
@@ -415,10 +404,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text(
-              '删除',
-              style: TextStyle(color: Colors.redAccent),
-            ),
+            child: const Text('删除', style: TextStyle(color: Colors.redAccent)),
           ),
         ],
       ),
@@ -480,14 +466,14 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   Widget _subscriptionBlock(IdjSubscription subscription) {
     final visiblePlugins = [
       for (final plugin in subscription.plugins)
-        if (// 四态「已卸载隐藏」：没装着、且有已卸载记录、且远程
-            // 版本不高于卸载时版本 → 整条不显示。已装条目不走
-            // 这条（装回时记录已在仓库清掉）。
-            (_installedById.containsKey(plugin.id) ||
-                !IdjPluginStore.marketEntryHiddenAfterUninstall(
-                  remoteVersion: plugin.version,
-                  uninstalledVersion: _uninstalledVersions[plugin.id],
-                )))
+        if ( // 四态「已卸载隐藏」：没装着、且有已卸载记录、且远程
+        // 版本不高于卸载时版本 → 整条不显示。已装条目不走
+        // 这条（装回时记录已在仓库清掉）。
+        (_installedById.containsKey(plugin.id) ||
+            !IdjPluginStore.marketEntryHiddenAfterUninstall(
+              remoteVersion: plugin.version,
+              uninstalledVersion: _uninstalledVersions[plugin.id],
+            )))
           plugin,
     ];
     return Column(
@@ -609,9 +595,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   Widget _pluginCard(IdjSubscriptionPlugin plugin) {
     final installed = _installedById[plugin.id];
     final busy = _busyPluginId == plugin.id;
-    final firstChar = plugin.name.isEmpty
-        ? '?'
-        : plugin.name.characters.first;
+    final firstChar = plugin.name.isEmpty ? '?' : plugin.name.characters.first;
     // 状态行 + 动作：未装/损坏/已装/安装中四种。已装就是已装——
     // 订阅里版本更高也不摆「更新」（新版由自动更新在后台静默
     // 装上，用户 2026-11-27 令），状态只留已装版本号。

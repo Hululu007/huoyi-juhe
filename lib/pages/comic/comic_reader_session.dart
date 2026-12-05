@@ -286,8 +286,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
             .accumulateReadTime(widget.bookId, 'manga', seconds)
             .catchError((Object _) {}),
       );
-      // 阅读时长只记进阅读统计；修为记账已随 2026-11-29
-      // 燃料更换摘除（修为只来自游戏爆女优入库）。
+      // 阅读时长只记进阅读统计，不再另行记账。
     }
   }
 
@@ -331,8 +330,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
     unawaited(
       _saveProgress(),
     ); // Snapshot is captured before changing chapters.
-    // 读完一章不再加修为（2026-11-29 燃料更换，修为只来自
-    // 游戏爆女优入库）。
+    // 读完一章不再另行记账。
     _setState(() => _chapterIndex = index);
     unawaited(_loadChapter());
   }

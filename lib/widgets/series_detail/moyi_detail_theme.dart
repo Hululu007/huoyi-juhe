@@ -11,7 +11,7 @@ import 'package:flutter/material.dart';
 ///
 /// 适用范围：全 App 所有区域的背景（首页 / 频道 / 详情 / 短剧 / 影视 /
 /// 直播 / 午夜 / 书架 / 我的 / 搜索 / 设置 / 播放页 / 弹窗 / 游戏面板），
-/// 统一用同一套深紫蓝渐变底。不动首页 / 频道页 / 游戏 / 修仙境界逻辑
+/// 统一用同一套深紫蓝渐变底。不动首页 / 频道页逻辑
 /// 以外的数据源、分类、导航、游戏数值、扣元宝规则。
 /// 游戏战场本身（浮空仙山打斗场面）不动，只换游戏里的菜单、面板、弹窗背景。
 
@@ -56,11 +56,7 @@ const Color moyiSheetCardFill = Color(0x2EFFFFFF);
 const LinearGradient moyiPageGradient = LinearGradient(
   begin: Alignment.topCenter,
   end: Alignment.bottomCenter,
-  colors: [
-    Color(0xFF2E1B62),
-    Color(0xFF1A0F3C),
-    Color(0xFF0E0724),
-  ],
+  colors: [Color(0xFF2E1B62), Color(0xFF1A0F3C), Color(0xFF0E0724)],
   stops: [0.0, 0.55, 1.0],
 );
 
@@ -142,7 +138,9 @@ class MoyiDetailBackground extends StatelessWidget {
       children: [
         Positioned.fill(
           child: imageUrl.isEmpty
-              ? const DecoratedBox(decoration: BoxDecoration(gradient: moyiPageGradient))
+              ? const DecoratedBox(
+                  decoration: BoxDecoration(gradient: moyiPageGradient),
+                )
               : CachedNetworkImage(
                   key: const ValueKey('moyi-detail-background-image'),
                   imageUrl: imageUrl,
@@ -241,10 +239,7 @@ class MoyiGradientButton extends StatelessWidget {
                   ),
                 ),
               ),
-              if (trailing != null) ...[
-                const SizedBox(width: 4),
-                trailing!,
-              ],
+              if (trailing != null) ...[const SizedBox(width: 4), trailing!],
             ],
           ),
         ),
