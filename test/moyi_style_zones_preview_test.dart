@@ -14,7 +14,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/reading_stats.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/drama_playback.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/drama_sites.dart';
@@ -23,7 +22,6 @@ import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/home/home_moyi_carousel.dart';
 import 'package:fqapp/widgets/home/home_moyi_style.dart';
-import 'package:fqapp/widgets/mine/cultivation_profile_card.dart';
 import 'package:fqapp/widgets/mine/mine_entries.dart';
 import 'package:fqapp/widgets/mine/mine_heatmap.dart';
 import 'package:fqapp/widgets/mine/mine_summary.dart';
@@ -37,7 +35,7 @@ import 'package:fqapp/widgets/series_detail/moyi_detail_theme.dart';
 /// 影视/午夜/我的五个真实页面包 body 用的就是它，见各页 grep），
 /// 再叠各区真实的子组件（首页品牌行 HomeHero + 轮播 MoyiHeroCarousel
 /// + 热播/猜你想看段头与 HomeMediaCard；短剧/影视/午夜用真实
-/// DramaSiteGrid + 假客户端；我的用真实 CultivationProfileCard +
+/// DramaSiteGrid + 假客户端；我的用真实
 /// MineSummary/MineHeatmap/MineTopBooks/MineEntries）。
 ///
 /// 不渲染整页 HomePage/DramaPage/VideoPage/MinePage 本体：它们在测试里
@@ -56,7 +54,6 @@ Future<void> _loadFonts(WidgetTester tester) async {
   // 不存在，一跑就报 PathNotFoundException。
   await loadPreviewFonts(tester, serif: true, lucide: true);
 }
-
 
 /// 成人站角标：粉底白字「18」+ 站名（不用 🔞 emoji，测试环境没有
 /// 系统 emoji 字体、NotoSerifCJK 里也没有它，写了就是方框）。
@@ -119,8 +116,9 @@ class _FakeClient extends DramaSiteContentClient {
   final List<String> titles;
 
   @override
-  Future<List<DramaSiteCategory>> categories() async =>
-      const [DramaSiteCategory('all', '全部')];
+  Future<List<DramaSiteCategory>> categories() async => const [
+    DramaSiteCategory('all', '全部'),
+  ];
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
@@ -153,42 +151,14 @@ MediaItem _film(String id, String title) => MediaItem(
   categories: const ['剧情'],
 );
 
-/// 我的页档案种子（与 mine_page_preview_test.dart 同款）：
-/// 男、黄枫谷、天道、青色道袍；小说 20 分钟、漫画 10 分钟、
-/// 听书 5 分钟、影视 10 分钟、短剧 2 集，共 1950 修为（结丹期 中期）。
-Future<void> _seedProfile() async {
-  SharedPreferences.setMockInitialValues({});
-  final service = CultivationService.instance;
-  await service.resetForTest();
-  await service.ensureInitialized();
-  await service.createProfile(
-    gender: CultivationGender.male,
-    sect: '黄枫谷',
-    profession: '天道',
-    costumeId: 'qing',
-  );
-  await service.addSeconds(CultivationCategory.novel, 1200);
-  await service.addSeconds(CultivationCategory.comic, 600);
-  await service.addSeconds(CultivationCategory.audio, 300);
-  await service.addSeconds(CultivationCategory.video, 600);
-  await service.addDramaEpisodeCompleted();
-  await service.addDramaEpisodeCompleted();
-}
-
 Widget _zoneShell({
   required String keyName,
   required Widget child,
   double height = 844,
 }) {
   return MaterialApp(
-    theme: ThemeData(
-      fontFamily: 'NotoSerifCJK',
-      brightness: Brightness.dark,
-    ),
-    home: RepaintBoundary(
-      key: ValueKey<String>(keyName),
-      child: child,
-    ),
+    theme: ThemeData(fontFamily: 'NotoSerifCJK', brightness: Brightness.dark),
+    home: RepaintBoundary(key: ValueKey<String>(keyName), child: child),
   );
 }
 
@@ -391,10 +361,7 @@ void main() {
             actions: [
               TextButton(
                 onPressed: () {},
-                child: const Text(
-                  '分类',
-                  style: TextStyle(color: Colors.white),
-                ),
+                child: const Text('分类', style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
@@ -580,7 +547,6 @@ void main() {
 
   testWidgets('预览：我的页换肤（深紫蓝渐变底）', (tester) async {
     await _loadFonts(tester);
-    await _seedProfile();
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(390, 900);
     addTearDown(tester.view.reset);
@@ -609,7 +575,6 @@ void main() {
               physics: const NeverScrollableScrollPhysics(),
               padding: EdgeInsets.zero,
               children: [
-                CultivationProfileCard(totalTitles: 12, onOpenTitles: () {}),
                 MineSummary(stats: ReadingStats.empty, today: today),
                 MineHeatmap(stats: ReadingStats.empty, today: today),
                 MineTopBooks(rank: const [], onOpen: (_) {}),
@@ -622,15 +587,6 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    // 等人物图解码完成再截图，不然档案卡右边是空白。
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 800));
-    });
-    await tester.pump();
-
-    expect(find.text('◆ 道友档案 ◆'), findsOneWidget);
-    expect(find.text('结丹期 中期'), findsOneWidget);
-    expect(find.text('Lv.59'), findsOneWidget);
     await _capture(tester, const ValueKey<String>('moyi-zone-mine'), 'mine');
   });
 }

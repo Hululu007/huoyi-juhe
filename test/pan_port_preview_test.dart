@@ -56,9 +56,9 @@ Widget _scene(Widget child) {
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
-  await tester.runAsync(() => Future<void>.delayed(
-        const Duration(milliseconds: 600),
-      ));
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 600)),
+  );
   // 异步加载链（设置→凭证→列表）要多帧才落定，单 pump 不够。
   for (var i = 0; i < 6; i++) {
     await tester.pump(const Duration(milliseconds: 120));
@@ -86,22 +86,20 @@ void main() {
           body: DecoratedBox(
             decoration: const BoxDecoration(gradient: moyiPageGradient),
             child: CustomScrollView(
-                slivers: [
-                  SliverPersistentHeader(
-                    pinned: true,
-                    delegate: HomeTabBarDelegate(
-                      selectedIndex: panIndex,
-                      onSelect: (_) {},
-                      categories: homeCategories,
-                      dark: true,
-                      extent: HomeTabBarDelegate.extentFor(1),
-                    ),
+              slivers: [
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: HomeTabBarDelegate(
+                    selectedIndex: panIndex,
+                    onSelect: (_) {},
+                    categories: homeCategories,
+                    dark: true,
+                    extent: HomeTabBarDelegate.extentFor(1),
                   ),
-                  const SliverToBoxAdapter(
-                    child: CloudDriveBody(embedded: true),
-                  ),
-                ],
-              ),
+                ),
+                const SliverToBoxAdapter(child: CloudDriveBody(embedded: true)),
+              ],
+            ),
           ),
         ),
       ),
@@ -110,9 +108,7 @@ void main() {
     await _capture(tester, '01_home_pan_tab');
   });
 
-  testWidgets('03 登入中心：红果账号卡＋网盘账号区（115 假登录态）', (
-    tester,
-  ) async {
+  testWidgets('03 登入中心：红果账号卡＋网盘账号区（115 假登录态）', (tester) async {
     await loadPreviewFonts(tester, lucide: true);
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -178,11 +174,7 @@ void main() {
         extra: {'contentType': 'video'},
       ),
     ];
-    final entries = videoZoneSiteEntries(
-      withCloudDriveSites(custom),
-      999999,
-      isBuiltinEnabled: (_) => true,
-    );
+    final entries = videoZoneSiteEntries(withCloudDriveSites(custom));
     expect(entries.any((e) => e.id == 'cloud:pan115'), isTrue);
     await tester.pumpWidget(
       _scene(

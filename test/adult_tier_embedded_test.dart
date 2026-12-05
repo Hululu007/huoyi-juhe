@@ -1,35 +1,23 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/pages/video_page.dart';
-import 'package:fqapp/services/cultivation.dart';
+import 'package:fqapp/services/adult_site_order.dart';
 
 import 'embedded_test_entries.dart';
 
-/// 境界成人分档（内嵌版）：批量转站后核心只剩 hgdj/hgdj58/hgdjv 3 站，
-/// 分档改读 adultVideoSiteOrder（删核心前的核心登记顺序 201 站，加上
-/// 之后追加的 72 个资源站（zy/* 等），再加 2026-11-24 魔蚁 v63 合入的
-/// 5 站（whos/youzidj/yzaikan/one/tgpianku），共 278 站；2026-11-26
-/// MissAV 收拢删 missavoff/mirror/missavt 3 站，现 275 站）。
-/// 影视区统一表里的行 id（种子 `seed_<id>`、jar `jar:zakatv:<key>`、
-/// 核心裸 id）查档位时先归一化成核心站 id。
+/// 成人站序表（内嵌版）：adultVideoSiteOrder 是成人站的登记顺序表
+/// （删核心前的核心登记顺序 + 之后追加的资源站 + 2026-11-28 对齐
+/// 补齐的名单站），只供成人区排序与「是否登记成人站」判定；
+/// 2026-12-05 修仙体系摘除后不再有境界分档与门禁开关，本文件
+/// 只验序表本身与行 id 归一化。
 ///
-/// 档位按现表下标均分 4 档（档 = min(3, 下标 × 4 ~/ 站总数)），加站
-/// 改分母、边界站会下移一档，这是公式本意，不洗牌：2026-11-24 前的
-/// 抽查期望值是 201 站旧表时代的，资源站追加（201→273）与魔蚁 v63
-/// 合入（273→278）两次改分母后已按现表重算。
-/// 原始 19 短剧站本来就不在分档表里，不受影响；从未进过核心的
-/// jar/种子站也不分档，按非成人站原样保留。
-///
-/// 2026-11-28 对齐补齐后本文件期望按 377 站重算：站点库标成人的
-/// 96 个 canon id 按名单序追加表尾（总数 281→377），存量 142 站
-/// 提前一档；javverse、91sanji 自此有档位（原「不在表里」的断言
-/// 改掉）；huangdou 因同 canon 的 jar 行（黄豆短剧）标成人而入
-/// 表，从原始短剧站「不在表里」名单里摘出（余 18 站仍不在表里）。
-/// 库内成人必在表内的防漏断言在 adult_gate_alignment_test。
+/// 注：本文件旧版的 377 站口径是 hmtomato 底自带旧账——底表经
+/// 鲍鱼盒子摘除等删改后实为 376 站，旧分档断言在基线已与表不符；
+/// 本次按现表真数（376）重写。
 void main() {
-  /// 原始短剧站（Dart 客户端，不在核心分档表里）。原 19 站里的
+  /// 原始短剧站（Dart 客户端，不在成人站序表里）。原 19 站里的
   /// huangdou 已于 2026-11-28 因同 canon 的 jar 行标成人而入表，
-  /// 不在此列（见文件头注）。
+  /// 不在此列。
   const original19 = [
     'original',
     'hongguo',
@@ -51,76 +39,21 @@ void main() {
     'huangdou_yh',
   ];
 
-  test('分档登记表：377 站、无重复、首站 mjv011、末站 hsvoice31', () {
-    expect(adultVideoSiteOrder.length, 377);
-    expect(adultVideoSiteOrder.toSet().length, 377);
+  test('成人站序表：376 站、无重复、首站 mjv011、末站 hsvoice31', () {
+    expect(adultVideoSiteOrder.length, 376);
+    expect(adultVideoSiteOrder.toSet().length, 376);
     expect(adultVideoSiteOrder.first, 'mjv011');
     expect(adultVideoSiteOrder.last, 'hsvoice31');
   });
 
-  test('3 个留站仍在分档里，原始短剧站（huangdou 除外）都不在', () {
+  test('3 个留站在表里，原始短剧站（huangdou 除外）都不在', () {
     for (final id in ['hgdj', 'hgdj58', 'hgdjv']) {
       expect(adultVideoSiteOrder.contains(id), isTrue);
-      expect(adultTierForSiteId(id, adultVideoSiteOrder), isNotNull);
+      expect(isRegisteredAdultVideoSite(id), isTrue);
     }
     for (final id in original19) {
       expect(adultVideoSiteOrder.contains(id), isFalse);
-      expect(adultTierForSiteId(id, adultVideoSiteOrder), isNull);
-    }
-  });
-
-  test('4 档规模：93/94/94/96', () {
-    expect(adultTierSiteIds(0, adultVideoSiteOrder).length, 93);
-    expect(adultTierSiteIds(1, adultVideoSiteOrder).length, 94);
-    expect(adultTierSiteIds(2, adultVideoSiteOrder).length, 94);
-    expect(adultTierSiteIds(3, adultVideoSiteOrder).length, 96);
-  });
-
-  test('抽查档位与现登记表顺序一致', () {
-    // 下标与档位按 adultVideoSiteOrder 顺序算
-    // （档 = min(3, 下标 × 4 ~/ 377)；missav/javrate 钉第 4 档）。
-    // 2026-11-28 对齐补齐（总数 281→377）后按现表复算：本抽查表里
-    // 11 站提前一档（hgdj58/xj/lissavcn/abjav/caoliu 2→1、
-    // aiye/av18avmcg/321av/17rip/hjapp/javplay 1→0），其余不变。
-    const expected = <String, int>{
-      'mjv011': 0,
-      'missav': 3,
-      'javrate': 3,
-      'hgdj': 1,
-      'hgdj58': 1,
-      'hgdjv': 0,
-      'aiye': 0,
-      'av18avmcg': 0,
-      'xj': 1,
-      'xj2': 0,
-      'haijiao': 0,
-      'haijiao4k': 1,
-      'rou': 0,
-      'rouvideo': 2,
-      'wohs': 2,
-      '123av': 0,
-      '321av': 0,
-      '591av': 0,
-      '99jj': 0,
-      '17rip': 0,
-      '69vj': 0,
-      'txfans': 0,
-      'hjapp': 0,
-      'javplay': 0,
-      'lissavcn': 1,
-      'hddj': 0,
-      'huangguo': 0,
-      'hgtvim': 0,
-      'abjav': 1,
-      'danai': 1,
-      'caoliu': 1,
-    };
-    for (final entry in expected.entries) {
-      expect(
-        adultTierForSiteId(entry.key, adultVideoSiteOrder),
-        entry.value,
-        reason: entry.key,
-      );
+      expect(isRegisteredAdultVideoSite(id), isFalse);
     }
   });
 
@@ -153,41 +86,26 @@ void main() {
     expect(adultSiteIdForUnifiedId('youtube'), 'youtube');
     expect(adultSiteIdForUnifiedId('jar:youtube:youtube'), 'youtube');
     // 2026-11-28 对齐补齐后：javverse（jar 行）、91sanji（种子行）
-    // 库内都标成人，已入表有档位；yaguo 库内未标成人，仍不在表里、
-    // 查档位是 null。
-    expect(
-      adultTierForSiteId('jar:zakatv:zakajavverse', adultVideoSiteOrder),
-      3,
-    );
-    expect(
-      adultTierForSiteId('seed_91sanji', adultVideoSiteOrder),
-      2,
-    );
-    expect(
-      adultTierForSiteId('seed_yaguo', adultVideoSiteOrder),
-      isNull,
-    );
+    // 库内都标成人，已登记入表；yaguo 库内未标成人，不在表里。
+    expect(isRegisteredAdultVideoSite('jar:zakatv:zakajavverse'), isTrue);
+    expect(isRegisteredAdultVideoSite('seed_91sanji'), isTrue);
+    expect(isRegisteredAdultVideoSite('seed_yaguo'), isFalse);
   });
 
-  test('内嵌站全有档位：站点库条目 + 核心 3 站覆盖分档表（zy360 除外）', () {
-    // 站点库批（2026-11-27）适配：登记来源改站点库条目
-    // （embeddedTestEntries，按随包名单搭）。分档表 377 个 id 里
-    // zy360 的 py 种子按评估剔除令未进站点库、jar 里也没有此站，
-    // 该 id 暂成孤儿（种子文件其实在盘上，恢复与否待定版）。
+  test('内嵌站成人登记覆盖：站点库条目 + 核心 3 站（zy360 除外）', () {
+    // 分档表改序表后同口径：序表 375 个 id 里 zy360 的 py 种子
+    // 未进站点库、jar 里也没有此站，该 id 暂成孤儿。
     // 本 helper 按口径不搭 nativeGate 与直播行：2026-11-28 补入的
-    // 96 站里，阅读原生独占 17 站（核心阅读站，hysxs 另有 jar 行
-    // 已覆盖）与直播独占 25 站（m3u/直播平台，bnzb 另有 jar 行
-    // 已覆盖）不在本测试的条目形态内，由 adult_gate_alignment_
-    // test 的逐行查档断言覆盖；本测试覆盖数 = 377 − zy360
-    // − 17 − 25 = 334。
+    // 站里，阅读原生独占 17 站与直播独占 25 站不在本测试的条目
+    // 形态内；本测试覆盖数 = 376 − zy360 − 17 − 25 = 333。
     final covered = <String>{};
     for (final entry in embeddedTestEntries()) {
-      if (adultTierForSiteId(entry.id, adultVideoSiteOrder) != null) {
+      if (isRegisteredAdultVideoSite(entry.id)) {
         covered.add(adultSiteIdForUnifiedId(entry.id));
       }
     }
     covered.addAll(['hgdj', 'hgdj58', 'hgdjv']);
-    expect(covered.length, 334);
+    expect(covered.length, 333);
     expect(
       covered,
       adultVideoSiteOrder.toSet()
@@ -209,41 +127,17 @@ void main() {
     );
   });
 
-  test('影视区可见站表：内嵌行按档位放，门禁开关开/关两态都正常', () {
-    final wasDisabled = cultivationAdultTierGateDisabledForTesting;
-    addTearDown(
-      () => cultivationAdultTierGateDisabledForTesting = wasDisabled,
-    );
+  test('影视区可见站表：无门禁，内嵌行全量直通', () {
     final entries = embeddedTestEntries();
-    final allIds =
-        unifiedVideoZoneSites(entries).map((site) => site.id).toList();
-    // 开关开（测试期临时关闭）：修为 0 也全可见。
-    cultivationAdultTierGateDisabledForTesting = true;
-    expect(
-      visibleVideoZoneSites(entries, 0).map((s) => s.id).toList(),
-      allIds,
-    );
-    // 开关关：2026-11-29 门槛放低后，修为 0 时第 1 档行已露
-    //（mjv011 是 jar 行、第 1 档），第 2 档起不露。
-    cultivationAdultTierGateDisabledForTesting = false;
-    final at0 = visibleVideoZoneSites(entries, 0).map((s) => s.id).toSet();
-    expect(at0.contains('jar:zakatv:ZakaMjv011'), isTrue);
-    expect(at0.contains('seed_missav'), isFalse);
-    expect(at0.contains('seed_abjav'), isFalse);
-    // javverse 2026-11-28 已入表（第 4 档），修为 0 不露出。
-    expect(at0.contains('jar:zakatv:zakajavverse'), isFalse);
-    // 3000 时第 2 档出现（abjav），第 4 档还不出现
-    //（missav 只剩种子行，钉第 4 档）。
-    final at3000 =
-        visibleVideoZoneSites(entries, 3000).map((s) => s.id).toSet();
-    expect(at3000.contains('jar:zakatv:ZakaMjv011'), isTrue);
-    expect(at3000.contains('seed_abjav'), isTrue);
-    expect(at3000.contains('seed_missav'), isFalse);
-    expect(at3000.contains('jar:zakatv:ZakaJavrate'), isFalse);
-    // 15000（第 4 档新门槛）全开。
-    expect(
-      visibleVideoZoneSites(entries, 15000).map((s) => s.id).toList(),
-      allIds,
-    );
+    final allIds = unifiedVideoZoneSites(
+      entries,
+    ).map((site) => site.id).toList();
+    expect(visibleVideoZoneSites(entries).map((s) => s.id).toList(), allIds);
+    final ids = visibleVideoZoneSites(entries).map((s) => s.id).toSet();
+    expect(ids.contains('jar:zakatv:ZakaMjv011'), isTrue);
+    expect(ids.contains('seed_missav'), isTrue);
+    expect(ids.contains('seed_abjav'), isTrue);
+    expect(ids.contains('jar:zakatv:zakajavverse'), isTrue);
+    expect(ids.contains('jar:zakatv:ZakaJavrate'), isTrue);
   });
 }

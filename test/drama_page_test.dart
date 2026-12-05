@@ -23,7 +23,6 @@ import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
@@ -381,9 +380,11 @@ void main() {
       // （实测 100ms 真实延时后听书内容才落地）；有界等到听书内容落地
       // 再断言（加载失败时循环耗尽，由下面的 isNotEmpty 给出明确失败，
       // 而不是 items.first 抛 No element）。
-      for (var i = 0;
-          i < 20 && container.read(homeProvider).items.isEmpty;
-          i++) {
+      for (
+        var i = 0;
+        i < 20 && container.read(homeProvider).items.isEmpty;
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       expect(container.read(homeProvider).items, isNotEmpty);
@@ -1115,33 +1116,11 @@ void main() {
     addTearDown(() => dramaLightPageNotifier.value = false);
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
 
-    // 硬门槛：RootShell 未建档时只显示创建人物界面，看不到底部栏；
-    // 先建一个道友档案再泵壳。裸 await createProfile 会挂死在
-    // FakeAsync 区里（_persist 的链式调用等不到回包），须先设 mock
-    // 再走 tester.runAsync 的真异步区。
-    // 另：同文件前面的用例可能触发 CultivationService 的 _persist
-    // 回调挂在 FakeAsync 区里、把 _persistChain 毒掉，后面的
-    // createProfile 再走 runAsync 也会排在毒链后面永不返回；
-    // 先 resetForTest 把链与 _loadFuture 清掉再建档。
     SharedPreferences.setMockInitialValues({});
-    await tester.runAsync(() async {
-      await CultivationService.instance.resetForTest();
-      await CultivationService.instance.createProfile(
-        gender: CultivationGender.male,
-        sect: cultivationSects.first,
-        profession: defaultCultivationProfession,
-      );
-    });
     await tester.pumpWidget(
       _scope(
         child: MaterialApp(home: RootShell(backendStarter: () async {})),
       ),
-    );
-    // RootShell 的 _checkProfile 在 FakeAsync 区里等不到
-    // ensureInitialized 的 continuation，先从真异步区再推一次
-    // （cultivation_gate 同款），随后 pump 才会进主界面。
-    await tester.runAsync(
-      () async => CultivationService.instance.ensureInitialized(),
     );
     await _pumpFrames(tester);
     // 游戏 tab 已摘除：进壳默认就在首页 tab，底部栏直接在。
@@ -1505,11 +1484,7 @@ void main() {
     await _flush(tester);
     expect(find.text('推荐'), findsOneWidget);
     expect(find.text('独家'), findsOneWidget);
-    expect(
-      find.text('看剧'),
-      findsOneWidget,
-      reason: '前一条同身份的被名字拦下后，这一条不该被连带吞掉',
-    );
+    expect(find.text('看剧'), findsOneWidget, reason: '前一条同身份的被名字拦下后，这一条不该被连带吞掉');
     expect(tester.takeException(), isNull);
   });
 
@@ -1774,10 +1749,7 @@ void main() {
       tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
       Colors.transparent,
     );
-    expect(
-      tester.widget<Text>(find.text('8-0 作品')).style?.color,
-      Colors.white,
-    );
+    expect(tester.widget<Text>(find.text('8-0 作品')).style?.color, Colors.white);
     expect(tester.takeException(), isNull);
   });
 
@@ -1996,9 +1968,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('桌面 feed：手动暂停后切窗口/最小化再回来都不许自动恢复', (
-    tester,
-  ) async {
+  testWidgets('桌面 feed：手动暂停后切窗口/最小化再回来都不许自动恢复', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2060,9 +2030,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('桌面 feed：播放中被最小化是可见性暂停，切回自动恢复', (
-    tester,
-  ) async {
+  testWidgets('桌面 feed：播放中被最小化是可见性暂停，切回自动恢复', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2160,9 +2128,7 @@ void main() {
     expect(find.text('1 / 2'), findsNothing);
   });
 
-  testWidgets('桌面 feed 顶栏只剩频道条一行，搜索入口收敛到频道条图标', (
-    tester,
-  ) async {
+  testWidgets('桌面 feed 顶栏只剩频道条一行，搜索入口收敛到频道条图标', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2175,10 +2141,7 @@ void main() {
 
     // 搜索行不渲染；分区搜索只剩频道条右端的图标一处。
     expect(find.byKey(const Key('drama_search_button')), findsNothing);
-    expect(
-      find.byKey(const Key('drama_strip_search_button')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('drama_strip_search_button')), findsOneWidget);
     // 播放器顶端只让出频道条一行（38），不再是搜索行 + 频道条的 76。
     expect(
       tester.getTopLeft(find.byKey(const ValueKey('desktop-feed-player'))).dy,

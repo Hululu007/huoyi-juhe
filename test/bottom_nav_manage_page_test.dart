@@ -16,12 +16,10 @@ void main() {
   }
 
   Widget harness(BottomNavPrefs prefs) {
-    return MaterialApp(
-      home: BottomNavManagePage(prefs: prefs, actressUnlocked: false),
-    );
+    return MaterialApp(home: BottomNavManagePage(prefs: prefs));
   }
 
-  testWidgets('两区列表正确，演员库行有未解锁标注', (tester) async {
+  testWidgets('两区列表正确，演员库行无未解锁标注', (tester) async {
     final prefs = await seededPrefs(<String, Object>{
       kBottomNavHiddenKey: ['live'],
     });
@@ -30,7 +28,7 @@ void main() {
 
     expect(find.text('当前显示'), findsOneWidget);
     expect(find.text('已隐藏'), findsOneWidget);
-    expect(find.text('未解锁 · 到元婴期开放'), findsOneWidget);
+    expect(find.text('未解锁 · 到元婴期开放'), findsNothing);
     // 直播只在已隐藏区出现一次，其余页签在当前显示区。
     expect(find.text('直播'), findsOneWidget);
     expect(find.text('演员库'), findsOneWidget);
@@ -61,13 +59,7 @@ void main() {
 
   testWidgets('只剩 1 个可见时点隐藏弹提示且状态不变', (tester) async {
     final prefs = await seededPrefs(<String, Object>{
-      kBottomNavHiddenKey: [
-        'drama',
-        'actress',
-        'live',
-        'library',
-        'mine',
-      ],
+      kBottomNavHiddenKey: ['drama', 'actress', 'live', 'library', 'mine'],
     });
     await tester.pumpWidget(harness(prefs));
     await tester.pump();
@@ -89,7 +81,14 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     final prefs = await seededPrefs(<String, Object>{
-      kBottomNavOrderKey: ['mine', 'home', 'drama', 'actress', 'live', 'library'],
+      kBottomNavOrderKey: [
+        'mine',
+        'home',
+        'drama',
+        'actress',
+        'live',
+        'library',
+      ],
       kBottomNavHiddenKey: ['live'],
     });
     await tester.pumpWidget(harness(prefs));

@@ -17,7 +17,7 @@ void main() {
 
   Map<SiteGridZone, List<String>> zoneIds(List<SourceEntry> rows, int xp) {
     final out = <SiteGridZone, List<String>>{};
-    for (final entry in videoZoneSiteEntries(rows, xp)) {
+    for (final entry in videoZoneSiteEntries(rows)) {
       out.putIfAbsent(entry.zone, () => []).add(entry.id);
     }
     return out;
@@ -37,7 +37,7 @@ void main() {
       expect(at0[SiteGridZone.builtin] ?? const [], isEmpty);
       expect(at0[SiteGridZone.import] ?? const [], isEmpty);
       expect(at0[SiteGridZone.plugin], ['plug_1']);
-      expect(videoZoneSiteEntries(const [], 0), isEmpty);
+      expect(videoZoneSiteEntries(const []), isEmpty);
     });
 
     test('自定义导入行进导入区，不冒进内置区、也不吞插件行', () {

@@ -10,8 +10,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/drama_sites.dart';
+import 'package:fqapp/services/adult_site_order.dart';
 import 'package:fqapp/services/source_registry.dart';
 
 void main() {
@@ -52,15 +52,14 @@ void main() {
     }
   });
 
-  test('真果鉴 6 站按登记顺序追加在成人分档表里（原表尾位置）', () {
+  test('真果鉴 6 站按登记顺序追加在成人站序表里（原表尾位置）', () {
     // 本批落表时 6 站就在表尾（下标 275～280）；2026-11-28 对齐
     // 补齐又在其后追加 96 站，6 站位置不变、只是不再居表尾，
     // 故按原下标断言连续同序。
     final segment = adultVideoSiteOrder.sublist(275, 281);
     expect(segment, newStations.keys.toList());
     for (final id in newStations.keys) {
-      expect(adultTierForSiteId(id, adultVideoSiteOrder), isNotNull,
-          reason: id);
+      expect(isRegisteredAdultVideoSite(id), isTrue, reason: id);
     }
   });
 
