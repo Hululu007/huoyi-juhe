@@ -95,6 +95,13 @@ class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
   List<MountedLibraryItem> _items = const [];
   Map<String, MountedRowOverlay> _overlays = const {};
   bool _loadingMore = false;
+
+  /// 整页（首屏/切分类）加载中：为真时列表区出转圈，不出
+  /// 「这个分类下没有作品」——那句只在加载完成且确实为空
+  /// 时才许出（2026-12-04 用户录屏令：切分类先闪空态再出
+  /// 内容是 bug）。只由整页加载的两个发起方（_open /
+  /// _selectCategory）置位与清除，翻页加载不碰。
+  bool _pageLoading = false;
   bool _hasMore = true;
   final ScrollController _scrollController = ScrollController();
 
@@ -141,14 +148,23 @@ class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
           .forMount(widget.entry.path)
           .timeout(_openTimeout);
       if (!mounted) return;
-      final categories = await _reader!.categories().timeout(_openTimeout);
-      if (!mounted) return;
       setState(() {
         _overlays = overlays;
-        _categories = categories;
         _loading = false;
+        _pageLoading = true;
       });
+      // 首屏口径（2026-12-04 用户录屏令）：第一页作品先行、
+      // 分类计数后补。改前这里先 await categories()——那是
+      // 对全作品表 GROUP BY + COUNT(*) 的全表聚合（见
+      // MountedLibraryReader.categories），大库上最贵的一
+      // 步却排在 LIMIT 60 的第一页之前，列表必须等它算完
+      // 才出（录屏实证进页转圈约 19 秒、计数在列表出来之
+      // 后才刷上）。改后计数异步补，晚到只是分类片晚一点
+      // 带数字，不挡列表。
       await _loadPage(reset: true);
+      if (!mounted) return;
+      setState(() => _pageLoading = false);
+      unawaited(_loadCategories());
     } on TimeoutException {
       if (!mounted) return;
       setState(() {
@@ -162,6 +178,21 @@ class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
         _loading = false;
         _error = '这个数据库读不出来，可能已经损坏。可以点重试，或换一个库文件。';
       });
+    }
+  }
+
+  /// 分类计数后补（见 _open 的首屏口径）：算完才挂上分类
+  /// 条；算不出/超时就只留列表（分类条不出），不报错、不
+  /// 挡已先行的第一页作品。
+  Future<void> _loadCategories() async {
+    final reader = _reader;
+    if (reader == null) return;
+    try {
+      final categories = await reader.categories().timeout(_openTimeout);
+      if (!mounted) return;
+      setState(() => _categories = categories);
+    } catch (_) {
+      // 计数补不上静默：列表已出，分类条缺省不出。
     }
   }
 
@@ -215,8 +246,14 @@ class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
       _selectedCategory = category;
       _items = const [];
       _hasMore = true;
+      // 加载态先行（2026-12-04 录屏令）：清单先清而新页未
+      // 到的这段窗口，列表区只许出转圈，不许闪「这个分类
+      // 下没有作品」。
+      _pageLoading = true;
     });
     await _loadPage(reset: true);
+    if (!mounted) return;
+    setState(() => _pageLoading = false);
   }
 
   Future<void> _openDetail(MountedLibraryItem item) async {
@@ -290,7 +327,9 @@ class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
           ),
         Expanded(
           child: _items.isEmpty
-              ? const Center(child: Text('这个分类下没有作品'))
+              ? (_pageLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : const Center(child: Text('这个分类下没有作品')))
               : GridView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.all(12),

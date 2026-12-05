@@ -28,6 +28,13 @@ import 'mounted_library_page.dart';
 ///
 /// 口径与数据库管理页的挂载区一字不差：挂载 = 只登记路径直读，
 /// 不搬数据；与女优库严格分开，不进女优名单与搜索。
+///
+/// 2026-12-04 用户令：演员库功能行点「本地数据库」不再跳页——
+/// 本页多一个内嵌形态（[embedded]）：演员库主页把它当第四个
+/// 页签直接嵌进本页（IndexedStack），点入口只切下方列表、
+/// 不推新页。内嵌时没有 AppBar，原挂在 AppBar 上的 ⋮ 菜单
+/// （添加/管理/取消挂载/切换库）挪进内容区顶部细条，一件
+/// 不丢；独立形态（Scaffold＋AppBar）原样保留。
 class ActressLocalDbPage extends StatefulWidget {
   const ActressLocalDbPage({
     super.key,
@@ -38,7 +45,12 @@ class ActressLocalDbPage extends StatefulWidget {
     this.effectivePath,
     this.mainLibrarySize,
     this.openManagePage,
+    this.embedded = false,
   });
+
+  /// 内嵌形态：只出正文（不套 Scaffold/AppBar），供演员库
+  /// 主页当页签内嵌。默认 false = 独立页形态。
+  final bool embedded;
 
   /// 挂载库点开要用（与数据库管理页同一套接缝）。
   final AppRepository repository;
@@ -233,6 +245,34 @@ class _ActressLocalDbPageState extends State<ActressLocalDbPage> {
   @override
   Widget build(BuildContext context) {
     final active = _activeEntry;
+    final Widget content;
+    if (_loading) {
+      content = const Center(child: CircularProgressIndicator());
+    } else if (active == null) {
+      content = _emptyState();
+    } else {
+      content = Column(
+        children: [
+          // 内嵌形态没有 AppBar：⋮ 菜单与多库切换并进顶部
+          // 细条（见 _embeddedBar）；独立形态多库切换单独一条。
+          if (widget.embedded)
+            _embeddedBar(active)
+          else if (_entries.length > 1)
+            _switcherBar(active),
+          // 进页就是分类条＋封面网格，不再二次跳转
+          // （2026-12-03 用户令）。
+          Expanded(
+            child: MountedLibraryBrowser(
+              key: ValueKey('local-db-browser-${active.path}'),
+              entry: active,
+              repository: widget.repository,
+              store: widget.store,
+            ),
+          ),
+        ],
+      );
+    }
+    if (widget.embedded) return content;
     return Scaffold(
       backgroundColor: Neon.bg,
       appBar: AppBar(
@@ -243,25 +283,24 @@ class _ActressLocalDbPageState extends State<ActressLocalDbPage> {
         title: const SizedBox.shrink(),
         actions: [_menuButton()],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : active == null
-          ? _emptyState()
-          : Column(
-              children: [
-                if (_entries.length > 1) _switcherBar(active),
-                // 进页就是分类条＋封面网格，不再二次跳转
-                // （2026-12-03 用户令）。
-                Expanded(
-                  child: MountedLibraryBrowser(
-                    key: ValueKey('local-db-browser-${active.path}'),
-                    entry: active,
-                    repository: widget.repository,
-                    store: widget.store,
-                  ),
-                ),
-              ],
-            ),
+      body: content,
+    );
+  }
+
+  /// 内嵌形态的顶部细条：左侧是多库切换胶囊（单库时留空
+  /// 占位、高度与胶囊条一致），右侧是 ⋮ 菜单——独立形态挂
+  /// 在 AppBar 上的那颗，内嵌时随内容走（添加挂载库/数据
+  /// 库管理/取消挂载/切换库都在里面）。
+  Widget _embeddedBar(MountedLibraryEntry active) {
+    return Row(
+      children: [
+        Expanded(
+          child: _entries.length > 1
+              ? _switcherBar(active)
+              : const SizedBox(height: 40),
+        ),
+        _menuButton(),
+      ],
     );
   }
 
