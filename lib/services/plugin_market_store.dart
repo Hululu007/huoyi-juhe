@@ -13,6 +13,7 @@ import 'core_market.dart';
 import 'ds_app_installer.dart';
 import 'ds_resource_packs.dart';
 import 'module_install.dart';
+import 'source_file_intake.dart';
 import 'source_registry.dart';
 
 /// 三端统一市场 · 凡人侧 store（2026-12-04 用户定版「三端通用
@@ -296,6 +297,16 @@ class PluginMarketStore {
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
+  /// 模块装/卸成功后刷新演员库门控（2026-12-05）：门控 load
+  /// 带缓存、RootShell 只在启动时读一次，不刷新的话会话内装完
+  /// 底栏不出「演员库」页签、卸完也不收。刷新失败不回滚装机
+  /// 结果——入口下次启动自会按已装账出现。
+  Future<void> _refreshActressGate() async {
+    try {
+      await ActressModuleGate.instance.load(force: true);
+    } catch (_) {}
+  }
+
   /// 读索引：缓存优先（不 refresh 时先出缓存、界面立刻可用），
   /// refresh 走网络；网络失败回退缓存（模板同款口径）。
   Future<ApkRepoIndex> loadIndex({bool refresh = false}) async {
@@ -414,6 +425,7 @@ class PluginMarketStore {
             onProgress?.call(0.6, '正在安装模块…');
             final result = await FxpModuleInstaller.installFromFile(tempFile);
             onProgress?.call(1, '安装完成');
+            await _refreshActressGate();
             return MarketInstallOutcome(
               ok: true,
               message: result.sources > 0
@@ -474,6 +486,7 @@ class PluginMarketStore {
           if (removed < 0) {
             return const MarketInstallOutcome(ok: false, message: '这个模块还没装过');
           }
+          await _refreshActressGate();
           return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
         case MarketEntryRoute.dsPack:
           await _resourceStore.uninstall(entry.dsEntry!.id);
@@ -586,6 +599,7 @@ class PluginMarketStore {
         // 本地模块包（链接直装/投放向导同路）：走模块安装器
         // 自解析，不进站点包装载器（它对 module 载荷只会拒装）。
         final result = await FxpModuleInstaller.installFromFile(file);
+        await _refreshActressGate();
         return MarketInstallOutcome(
           ok: true,
           message: result.sources > 0

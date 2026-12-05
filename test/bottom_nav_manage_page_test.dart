@@ -4,6 +4,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/bottom_nav_manage_page.dart';
 import 'package:fqapp/services/bottom_nav_prefs.dart';
+import 'package:fqapp/services/module_install.dart';
+import 'package:fqapp/services/source_file_intake.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -15,6 +17,24 @@ void main() {
     return prefs;
   }
 
+  FxpModuleRecord actressRecord() => const FxpModuleRecord(
+    pluginId: 'com.fanren.plugin.module.actress',
+    moduleId: 'actress',
+    version: '1.0.0',
+    files: ['module.json'],
+    sourceIds: ['seed_demo'],
+    installedAtMs: 1,
+  );
+
+  /// 复位门控接缝并把单例重读回当前 prefs 口径（本文件各例
+  /// 的 prefs 里没有 FXP 账，即未装态），防例间串状态。
+  Future<void> resetGateSeams() async {
+    ActressModuleGate.debugLedgerLoader = null;
+    ActressModuleGate.debugLoadVisible = null;
+    ActressModuleGate.debugSaveVisible = null;
+    await ActressModuleGate.instance.load(force: true);
+  }
+
   Widget harness(BottomNavPrefs prefs) {
     return MaterialApp(
       home: BottomNavManagePage(prefs: prefs),
@@ -22,6 +42,15 @@ void main() {
   }
 
   testWidgets('两区列表正确，演员库行无未解锁标注（门禁已取消）', (tester) async {
+    // 模块已装口径下演员库进「当前显示」（与实际底栏一致）：
+    // 经接缝把门控单例驱到已装态，例后复位。
+    ActressModuleGate.debugLedgerLoader = () async => {
+      'com.fanren.plugin.module.actress': actressRecord(),
+    };
+    ActressModuleGate.debugLoadVisible = () async => true;
+    addTearDown(resetGateSeams);
+    await ActressModuleGate.instance.load(force: true);
+
     final prefs = await seededPrefs(<String, Object>{
       kBottomNavHiddenKey: ['live'],
     });
@@ -30,6 +59,7 @@ void main() {
 
     expect(find.text('当前显示'), findsOneWidget);
     expect(find.text('已隐藏'), findsOneWidget);
+    expect(find.text('暂不可用'), findsNothing);
     expect(find.text('未解锁 · 到元婴期开放'), findsNothing);
     // 直播只在已隐藏区出现一次，其余页签在当前显示区。
     expect(find.text('直播'), findsOneWidget);
@@ -108,5 +138,85 @@ void main() {
     expect(prefs.state.order, kBottomNavDefaultOrder);
     expect(prefs.state.hidden, isEmpty);
     expect(prefs.visibleIds, kBottomNavDefaultOrder);
+  });
+
+  testWidgets('未装模块：演员库列「暂不可用」，当前显示与实际底栏一致',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    ActressModuleGate.debugLedgerLoader =
+        () async => <String, FxpModuleRecord>{};
+    ActressModuleGate.debugLoadVisible = () async => true;
+    addTearDown(resetGateSeams);
+    await ActressModuleGate.instance.load(force: true);
+
+    final prefs = await seededPrefs(<String, Object>{
+      kBottomNavHiddenKey: ['live'],
+    });
+    await tester.pumpWidget(harness(prefs));
+    await tester.pump();
+
+    // 当前显示只剩与实际底栏相同的 4 个（演员库被门控摘掉）。
+    expect(find.text('首页'), findsOneWidget);
+    expect(find.text('短剧'), findsOneWidget);
+    expect(find.text('书架'), findsOneWidget);
+    expect(find.text('我的'), findsOneWidget);
+    expect(find.text('隐藏'), findsNWidgets(4));
+    // 演员库只在「暂不可用」出现一次，带未安装原因、无显隐钮。
+    expect(find.text('暂不可用'), findsOneWidget);
+    expect(find.text('演员库'), findsOneWidget);
+    expect(find.textContaining('模块未安装'), findsOneWidget);
+    // 已隐藏区照旧（直播＋恢复钮）。
+    expect(find.text('直播'), findsOneWidget);
+    expect(find.text('恢复'), findsOneWidget);
+  });
+
+  testWidgets('已装但入口开关关：暂不可用写明关闭原因', (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    ActressModuleGate.debugLedgerLoader = () async => {
+      'com.fanren.plugin.module.actress': actressRecord(),
+    };
+    ActressModuleGate.debugLoadVisible = () async => false;
+    addTearDown(resetGateSeams);
+    await ActressModuleGate.instance.load(force: true);
+
+    final prefs = await seededPrefs(<String, Object>{});
+    await tester.pumpWidget(harness(prefs));
+    await tester.pump();
+
+    expect(find.text('暂不可用'), findsOneWidget);
+    expect(find.text('演员库'), findsOneWidget);
+    expect(find.textContaining('应用模块'), findsOneWidget);
+    expect(find.text('隐藏'), findsNWidgets(5));
+  });
+
+  testWidgets('管理页开着时装上模块：演员库当场回到当前显示', (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    var ledger = <String, FxpModuleRecord>{};
+    ActressModuleGate.debugLedgerLoader = () async => ledger;
+    ActressModuleGate.debugLoadVisible = () async => true;
+    addTearDown(resetGateSeams);
+    await ActressModuleGate.instance.load(force: true);
+
+    final prefs = await seededPrefs(<String, Object>{});
+    await tester.pumpWidget(harness(prefs));
+    await tester.pump();
+    expect(find.text('暂不可用'), findsOneWidget);
+    expect(find.text('隐藏'), findsNWidgets(5));
+
+    // 模拟市场装完模块后 store 的 force 刷新：门控一变，
+    // 开着的管理页跟着把演员库挪回当前显示。
+    ledger = {'com.fanren.plugin.module.actress': actressRecord()};
+    await ActressModuleGate.instance.load(force: true);
+    await tester.pump();
+
+    expect(find.text('暂不可用'), findsNothing);
+    expect(find.text('演员库'), findsOneWidget);
+    expect(find.text('隐藏'), findsNWidgets(6));
   });
 }
