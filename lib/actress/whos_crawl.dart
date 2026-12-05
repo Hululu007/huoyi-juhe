@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 /// whos.tv 一键爬取的纯逻辑层（2026-12-03 用户令：whos 爬取
-/// 搬进 App）：取页（validator.nu 借道）、六个数据面的页面解
+/// 搬进 App）：取页（多通道代取兜底）、六个数据面的页面解
 /// 析、爬取设置模型。取法逐项照爬取侧现行实现（HANDOVER 第
 /// 十一节 + crawl.py 的 whos 旧面解析），参数/正则/阈值原样
 /// 抄录，不自创。
@@ -30,72 +30,234 @@ const whosActressIndexFallbackPages = 1343;
 
 /// 取页器：给目标页 URL 与最低源码长度，回源码；取不到回
 /// 空串（失败语义见文件头铁律）。测试注入假件。
-typedef WhosPageFetcher = Future<String> Function(
-  String targetUrl, {
-  required int minLength,
-});
+typedef WhosPageFetcher =
+    Future<String> Function(String targetUrl, {required int minLength});
 
-/// validator.nu 取页实现（规格 11.1）：showsource 取源码、
-/// 超时 90 秒、最多 3 次、失败间隔 2+i*3 秒、源码长度达标
-/// 才算成功。代理：读环境变量（桌面/测试环境有 egress 代
-/// 理；手机上没有这些变量就是直连，梯子由系统网络承接）。
+/// 一次取页失败的分类（多通道全灭后按它给定级，界面与日
+/// 志只许引用 [WhosFetchFailure.detail] 的中文短句，不许
+/// 把服务名/英文原文/状态码打给用户——2026-12-05 真机报：
+/// 日志里直吐「validator 回 HTTP 502」原文是投诉点之一）。
+enum WhosFetchFailureKind {
+  /// 一次都没连上/超时：多半是本机没网或没梯子。
+  network,
+
+  /// 代取通道回了非 200（通道服务端暂时不可用）。
+  badStatus,
+
+  /// 回了 200 但源码为空/过短/是挑战页：被盾或页面异常。
+  shielded,
+}
+
+class WhosFetchFailure {
+  const WhosFetchFailure(this.kind, this.detail);
+
+  final WhosFetchFailureKind kind;
+
+  /// 中文短句（不许带服务名/英文原文，日志直接引用它）。
+  final String detail;
+}
+
+/// whos.tv 取页实现：多通道兜底（2026-12-05 并入鸿蒙影
+/// 视线修复，与站点列表里 who's.py 蜘蛛已实证可用的同一
+/// 套路）：代取入口一（validator.nu）→ 代取入口二
+/// （validator.w3.org/nu）→ 直连，每通道最多
+/// [triesPerChannel] 次、单次超时 [timeout]、失败间隔 2
+/// 秒；任一通道取回真页面即返回。真页门槛＝源码长度超过
+/// 调用方门槛（本树既有口径，列表页 10000、其余页 5000）
+/// 且不是 Cloudflare 挑战页。
+///
+/// 历史教训：早先只挂第一个代取入口一条通道（规格 11.1
+/// 的旧实现），该入口 2026-12-03 起服务端回 502 坏掉、
+/// 爬取随之全灭，而同机蜘蛛靠后两条通道仍能取页——不许
+/// 再退回单通道。
+///
+/// 代理：读环境变量（桌面/测试环境有 egress 代理；手机上
+/// 没有这些变量就是直连，梯子由系统网络承接），并认
+/// NO_PROXY 名单（名单内的主机直连，本地/内网地址不许
+/// 被代理带偏）。
 class ValidatorWhosFetcher {
-  ValidatorWhosFetcher({HttpClient Function()? clientFactory})
-    : _clientFactory = clientFactory ?? (() => HttpClient());
+  ValidatorWhosFetcher({
+    HttpClient Function()? clientFactory,
+    Future<void> Function(Duration)? sleep,
+    this.timeout = const Duration(seconds: 60),
+    this.triesPerChannel = 2,
+    String validatorBase = 'https://validator.nu/',
+    String w3ValidatorBase = 'https://validator.w3.org/nu/',
+  }) : _clientFactory = clientFactory ?? (() => HttpClient()),
+       _sleep = sleep ?? Future.delayed,
+       _validatorBase = validatorBase.endsWith('/')
+           ? validatorBase
+           : '$validatorBase/',
+       _w3ValidatorBase = w3ValidatorBase.endsWith('/')
+           ? w3ValidatorBase
+           : '$w3ValidatorBase/';
 
   final HttpClient Function() _clientFactory;
+  final Future<void> Function(Duration) _sleep;
+  final Duration timeout;
+  final int triesPerChannel;
+  final String _validatorBase;
+  final String _w3ValidatorBase;
+
+  /// 最近一次取页失败的原因（成功后清零）。服务层据此在
+  /// 连续失败时给中文提示，单个页失败不打扰。
+  WhosFetchFailure? lastFailure;
+
+  /// 重试过程的日志出口（服务层接进日志框：取不到不许静
+  /// 默重试，第几次、什么错、等几秒——只打中文短句）。
+  void Function(String message)? onAttemptLog;
+
+  /// 拼代取请求地址（doc 参数全编码，照 quote(safe='')）。
+  static String validatorUrlFor(String base, String targetUrl) =>
+      '$base?doc=${Uri.encodeComponent(targetUrl)}'
+      '&showsource=yes&out=json';
+
+  /// 真页门槛：长度超过调用方门槛且不是 Cloudflare 挑战
+  /// 页（照 who's.py 蜘蛛 `_looks_real` 的口径）。
+  static bool looksRealPage(String body, {required int minLength}) {
+    return body.length > minLength && !body.contains('Just a moment');
+  }
 
   Future<String> call(String targetUrl, {required int minLength}) async {
-    final validatorUrl = Uri.https('validator.nu', '/', {
-      'doc': targetUrl,
-      'showsource': 'yes',
-      'out': 'json',
-    });
-    for (var attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) {
-        await Future<void>.delayed(Duration(seconds: 2 + (attempt - 1) * 3));
-      }
-      try {
-        final source = await _fetchOnce(validatorUrl);
-        if (source != null && source.length > minLength) return source;
-      } catch (_) {
-        // 单次失败不抛：重试扛偶发 502（规格口径）。
+    // 通道序与 who's.py 蜘蛛一致：代取入口一 → 代取入
+    // 口二 → 直连。
+    final channels = <({String url, bool viaProxyJson})>[
+      (url: validatorUrlFor(_validatorBase, targetUrl), viaProxyJson: true),
+      (url: validatorUrlFor(_w3ValidatorBase, targetUrl), viaProxyJson: true),
+      (url: targetUrl, viaProxyJson: false),
+    ];
+    final totalAttempts = channels.length * triesPerChannel;
+    var attempt = 0;
+    WhosFetchFailure? worst;
+    for (final channel in channels) {
+      for (var i = 0; i < triesPerChannel; i++) {
+        attempt++;
+        final (page, failure) = await _attempt(
+          channel.url,
+          viaProxyJson: channel.viaProxyJson,
+        );
+        if (page != null && looksRealPage(page, minLength: minLength)) {
+          lastFailure = null;
+          return page;
+        }
+        final f =
+            failure ??
+            const WhosFetchFailure(WhosFetchFailureKind.shielded, '页面被拦截或内容为空');
+        worst = _worse(worst, f);
+        lastFailure = worst;
+        if (attempt < totalAttempts) {
+          onAttemptLog?.call(
+            '取页第 $attempt 次没取到（${f.detail}），'
+            '2 秒后换个方式再试：$targetUrl',
+          );
+          await _sleep(const Duration(seconds: 2));
+        }
       }
     }
     return '';
   }
 
-  Future<String?> _fetchOnce(Uri url) async {
+  /// 多通道全灭时给界面留哪条原因：被盾 > 通道不可用 >
+  /// 网络问题（越靠前越接近「站那边/通道那边」的问题，
+  /// 避免把通道坏了误报成用户没网）。
+  static WhosFetchFailure? _worse(
+    WhosFetchFailure? current,
+    WhosFetchFailure next,
+  ) {
+    if (current == null) return next;
+    int rank(WhosFetchFailureKind kind) => switch (kind) {
+      WhosFetchFailureKind.shielded => 3,
+      WhosFetchFailureKind.badStatus => 2,
+      WhosFetchFailureKind.network => 1,
+    };
+    return rank(next.kind) > rank(current.kind) ? next : current;
+  }
+
+  /// 单通道单次取页：回 (页面正文, null) 或 (null, 失败
+  /// 分类)。代取通道的正文要先从 JSON 里取 source.code；
+  /// 直连通道正文就是回包本体。取回的正文是否算真页由
+  /// [looksRealPage] 在 [call] 里统一判（挑战页可能出自
+  /// 任一通道）。
+  Future<(String?, WhosFetchFailure?)> _attempt(
+    String url, {
+    required bool viaProxyJson,
+  }) async {
+    try {
+      final raw = await _fetchRaw(Uri.parse(url));
+      if (raw.statusCode != 200) {
+        return (
+          null,
+          const WhosFetchFailure(WhosFetchFailureKind.badStatus, '取页通道暂时不可用'),
+        );
+      }
+      final page = viaProxyJson ? _extractSourceCode(raw.body) : raw.body;
+      return (page, null);
+    } catch (_) {
+      return (
+        null,
+        const WhosFetchFailure(WhosFetchFailureKind.network, '网络连不上或超时'),
+      );
+    }
+  }
+
+  /// 一次裸取：回状态码与正文（正文按 UTF-8 解）。网络层
+  /// 异常直接抛给 [_attempt] 归类。
+  Future<({int statusCode, String body})> _fetchRaw(Uri url) async {
     final client = _clientFactory();
     try {
-      final proxy =
-          Platform.environment['HTTPS_PROXY'] ??
-          Platform.environment['https_proxy'];
-      if (proxy != null && proxy.isNotEmpty) {
-        client.findProxy = (uri) => 'PROXY ${Uri.parse(proxy).authority}';
-      }
-      client.connectionTimeout = const Duration(seconds: 90);
+      _applyProxy(client);
+      client.connectionTimeout = timeout;
       final request = await client.getUrl(url);
       request.headers.set(HttpHeaders.userAgentHeader, whosValidatorUa);
-      final response = await request.close().timeout(
-        const Duration(seconds: 90),
-      );
+      final response = await request.close().timeout(timeout);
       if (response.statusCode != 200) {
         await response.drain<void>();
-        return null;
+        return (statusCode: response.statusCode, body: '');
       }
       final body = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(const Duration(seconds: 90));
+          .timeout(timeout);
+      return (statusCode: 200, body: body);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 环境代理接线：有代理变量才挂；NO_PROXY 名单内的主
+  /// 机直连（照通用口径，免得本地/内网地址被代理带偏）。
+  void _applyProxy(HttpClient client) {
+    final proxy =
+        Platform.environment['HTTPS_PROXY'] ??
+        Platform.environment['https_proxy'] ??
+        Platform.environment['HTTP_PROXY'] ??
+        Platform.environment['http_proxy'];
+    if (proxy == null || proxy.isEmpty) return;
+    final authority = Uri.parse(proxy).authority;
+    final noProxy =
+        (Platform.environment['NO_PROXY'] ??
+                Platform.environment['no_proxy'] ??
+                '')
+            .split(',')
+            .map((e) => e.trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+    client.findProxy = (uri) => noProxy.contains(uri.host.toLowerCase())
+        ? 'DIRECT'
+        : 'PROXY $authority';
+  }
+
+  /// 代取 JSON 里取 source.code；结构不对回 null。
+  static String? _extractSourceCode(String body) {
+    try {
       final decoded = jsonDecode(body);
       if (decoded is! Map) return null;
       final source = decoded['source'];
       if (source is! Map) return null;
       final code = source['code'];
       return code is String ? code : null;
-    } finally {
-      client.close(force: true);
+    } catch (_) {
+      return null;
     }
   }
 }
@@ -277,13 +439,15 @@ WhosVideoDetail parseWhosVideoDetail(
   String fallbackPic = '',
 }) {
   var play = '';
-  final sourceMatch = RegExp(r'<source[^>]+src="([^"]+\.m3u8[^"]*)"')
-      .firstMatch(html);
+  final sourceMatch = RegExp(
+    r'<source[^>]+src="([^"]+\.m3u8[^"]*)"',
+  ).firstMatch(html);
   if (sourceMatch != null) {
     play = sourceMatch.group(1)!;
   } else {
-    final anyM3u8 = RegExp(r'''(https?://[^"'\s>]+?\.m3u8[^"'\s>]*)''')
-        .firstMatch(html);
+    final anyM3u8 = RegExp(
+      r'''(https?://[^"'\s>]+?\.m3u8[^"'\s>]*)''',
+    ).firstMatch(html);
     if (anyM3u8 != null) play = anyM3u8.group(1)!;
   }
   var title = '';
@@ -304,21 +468,24 @@ WhosVideoDetail parseWhosVideoDetail(
   if (thumb != null) {
     pic = thumb.group(1)!;
   } else {
-    final og = RegExp(r'property="og:image"\s+content="([^"]+)"')
-        .firstMatch(html);
+    final og = RegExp(
+      r'property="og:image"\s+content="([^"]+)"',
+    ).firstMatch(html);
     if (og != null) pic = og.group(1)!;
   }
   if (pic.isEmpty) pic = fallbackPic;
   var date = '';
-  final dateMatch = RegExp(r'发行日期</span>\s*<span>([^<]*)</span>')
-      .firstMatch(html);
+  final dateMatch = RegExp(
+    r'发行日期</span>\s*<span>([^<]*)</span>',
+  ).firstMatch(html);
   if (dateMatch != null) date = dateMatch.group(1)!.trim();
   final year = date.length >= 4 && RegExp(r'^\d{4}').hasMatch(date)
       ? date.substring(0, 4)
       : '';
   var duration = '';
-  final durMatch = RegExp(r'时长：</span>\s*<span>([^<]*)</span>')
-      .firstMatch(html);
+  final durMatch = RegExp(
+    r'时长：</span>\s*<span>([^<]*)</span>',
+  ).firstMatch(html);
   if (durMatch != null) duration = durMatch.group(1)!.trim();
   final tags = <String>[];
   final tagHead = html.indexOf('标签</h3>');
@@ -472,8 +639,9 @@ List<WhosActressCard> parseWhosActressCards(String html) {
         ? wins[i + 1].pos
         : (wins[i].pos + 6000).clamp(0, html.length);
     final seg = html.substring(wins[i].pos, segEnd);
-    final pic = RegExp(r'<img[^>]+src="(https?://v\.hersav\.me/actress[^"]+)"')
-        .firstMatch(seg);
+    final pic = RegExp(
+      r'<img[^>]+src="(https?://v\.hersav\.me/actress[^"]+)"',
+    ).firstMatch(seg);
     final rating = RegExp(r'aria-label="评分\s*([\d.]+)"').firstMatch(seg);
     final works = RegExp(r'([\d,]+)\s*部作品').firstMatch(seg);
     final card = WhosActressCard(
@@ -494,8 +662,9 @@ List<WhosActressCard> parseWhosActressCards(String html) {
 /// 从帧标题猜番号（照 crawl.py guess_code）。
 String guessWhosCode(String text) {
   final s = text.trim();
-  final head = RegExp(r'^([A-Za-z]{2,6}-?\d{2,6}(?:-[a-z0-9]+)*)\s')
-      .firstMatch(s);
+  final head = RegExp(
+    r'^([A-Za-z]{2,6}-?\d{2,6}(?:-[a-z0-9]+)*)\s',
+  ).firstMatch(s);
   if (head != null) return head.group(1)!.toLowerCase();
   final any = RegExp(
     r'(FC2[-_ ]?PPV[-_ ]?\d{4,}|[A-Za-z]{2,6}[-_]\d{2,5}(?:[-_][A-Za-z0-9]+)*)',
@@ -554,10 +723,12 @@ List<WhosFrame> parseWhosFrames(String html) {
     final seg = html.substring(wins[i].pos, segEnd);
     var img = '';
     final imgMatch =
-        RegExp(r'<img[^>]+src="(https?://f\.hersav\.me[^"]+)"')
-            .firstMatch(seg) ??
-        RegExp(r'<img[^>]+src="(https?://[^"]*video_frames[^"]+)"')
-            .firstMatch(seg) ??
+        RegExp(
+          r'<img[^>]+src="(https?://f\.hersav\.me[^"]+)"',
+        ).firstMatch(seg) ??
+        RegExp(
+          r'<img[^>]+src="(https?://[^"]*video_frames[^"]+)"',
+        ).firstMatch(seg) ??
         RegExp(r'data-frame-image="(https?://[^"]+)"').firstMatch(seg);
     if (imgMatch != null) img = imgMatch.group(1)!;
     var timeSec = 0;

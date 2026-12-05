@@ -248,14 +248,24 @@ class WhosCrawlRunner implements PausableCrawlRunner {
     WhosDbOpener? dbOpener,
     void Function(String line)? logger,
     this.workerCount = 2,
-  }) : fetcher = fetcher ?? ValidatorWhosFetcher().call,
-       dbOpener = dbOpener ?? _defaultDbOpener,
-       _logger = logger;
+  }) : dbOpener = dbOpener ?? _defaultDbOpener,
+       _logger = logger {
+    if (fetcher != null) {
+      this.fetcher = fetcher;
+    } else {
+      // 生产取页器：多通道兜底（whos_crawl.dart 的
+      // ValidatorWhosFetcher），重试过程经 _log 如实进日
+      // 志框——取不到不许静默重试。
+      final multiChannel = ValidatorWhosFetcher();
+      multiChannel.onAttemptLog = _log;
+      this.fetcher = multiChannel.call;
+    }
+  }
 
   final WhosCrawlSettings settings;
   final String saveDir;
   final WhosCrawlStore store;
-  final WhosPageFetcher fetcher;
+  late final WhosPageFetcher fetcher;
   final WhosDbOpener dbOpener;
   final void Function(String line)? _logger;
 
@@ -442,6 +452,12 @@ class WhosCrawlRunner implements PausableCrawlRunner {
       '开始爬取（模式：${_modeLabel()}，并发 $workerCount 线程，'
       '作用域 ${settings.scopeId}）',
     );
+    // 状态面从本轮第一帧起就归本轮：先发一帧清零状态，
+    // 不许上一轮的终值（阶段名/页账）在本轮计划还没算完
+    // 时继续摆在进度区（鸿蒙影视线「旧轮文案不清」同病
+    // 在本树的等效落点；日志总线已在上面清空）。
+    _stageLabel = '正在准备';
+    _report();
     try {
       _plan = await _buildPlan();
       _pagesTotal = _plan.values.fold(0, (a, b) => a + b);
