@@ -287,9 +287,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     }
 
-    await WhosCrawlSettingsStore.save(
-      const WhosCrawlSettings(threadCount: 7),
-    );
+    await WhosCrawlSettingsStore.save(const WhosCrawlSettings(threadCount: 7));
     await _pumpHost(tester);
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
@@ -347,5 +345,106 @@ void main() {
     expect(find.text('暂停'), findsNothing);
     expect(find.textContaining('已暂停'), findsOneWidget);
     ImportJobService.instance.dismissResult();
+  });
+
+  testWidgets('并发线程栏：苹果CMS 设置区同样在位、存档值打开恢复', (tester) async {
+    // 前一例注入的「运行中」状态会残留在任务机单例里
+    // （dismissResult 不销运行态），本例要的是设置形态，
+    // 先把状态面复位到 idle，免得窗口一打开就是运行态。
+    ImportJobService.instance.state.value = const ImportJobState();
+    await WhosCrawlSettingsStore.save(
+      const WhosCrawlSettings(
+        siteId: 'baofengzy',
+        mode: WhosCrawlMode.category,
+        threadCount: 6,
+        saveDir: '/storage/emulated/0/MYTV/db',
+      ),
+    );
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    // 不许用 pumpAndSettle：按分类模式下分类区带加载转
+    // 圈，它永不落定。定步推进——顺带把分类现拉的探活重
+    // 试（取页器 2 秒延迟×候选数）排空，免得收尾挂定时器。
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    // 真的切到了影视站（按女优是 whos 专属、不出现）。
+    expect(find.textContaining('暴风资源（苹果CMS 通用爬法'), findsOneWidget);
+    expect(find.text('按女优爬'), findsNothing);
+    // 线程栏对苹果CMS 同样在位，值是存档里的 6（真生效、
+    // 不是摆设）：两台跑批器吃同一个 threadCount 设置。
+    expect(find.text('并发线程'), findsOneWidget);
+    final field = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller?.text == '6',
+    );
+    expect(field, findsOneWidget);
+    expect(find.byKey(const ValueKey('whos-crawl-dialog')), findsOneWidget);
+  });
+
+  testWidgets('爬取中（苹果CMS）：摘要行带真实线程数、暂停钮在位、已暂停态翻继续', (tester) async {
+    await WhosCrawlSettingsStore.save(
+      const WhosCrawlSettings(
+        siteId: 'baofengzy',
+        mode: WhosCrawlMode.full,
+        threadCount: 4,
+        saveDir: '/storage/emulated/0/MYTV/db',
+      ),
+    );
+    // 注入「爬取中」状态（见文件头注）。
+    ImportJobService.instance.state.value = const ImportJobState(
+      phase: ImportJobPhase.running,
+      sourceName: whosCrawlJobName,
+      progress: ImportJobProgress(
+        kind: 'site',
+        phaseLabel: '列表（暴风资源） 第 1/8 页',
+        statements: 0,
+        fraction: 0.03,
+      ),
+    );
+    whosCrawlStatus.value = const WhosCrawlRunStatus(
+      jobLabel: '暴风资源',
+      stageLabel: '列表（暴风资源）',
+      stageDone: 1,
+      stageTotal: 8,
+      pagesDone: 1,
+      pagesTotal: 8,
+      fraction: 0.03,
+    );
+    await _pumpHost(tester);
+    await tester.tap(find.text('打开'));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    // 摘要行三件齐：目标站 · 模式 · 并发线程数——苹果CMS
+    // 不再缺席，念的是存档里这一轮的真实值 4。
+    expect(find.textContaining('暴风资源 · 整站全量 · 并发 4 线程'), findsOneWidget);
+    // 按钮行 [暂停]＋[取消爬取]（暂停闸已接苹果CMS 跑批器）。
+    expect(find.byKey(const ValueKey('whos-crawl-pause')), findsOneWidget);
+    expect(find.text('暂停'), findsOneWidget);
+    expect(find.textContaining('已暂停'), findsNothing);
+
+    // 状态面翻到暂停：钮变「继续」、状态行带「已暂停」。
+    whosCrawlStatus.value = const WhosCrawlRunStatus(
+      jobLabel: '暴风资源',
+      stageLabel: '列表（暴风资源）',
+      stageDone: 1,
+      stageTotal: 8,
+      pagesDone: 1,
+      pagesTotal: 8,
+      fraction: 0.03,
+      paused: true,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('继续'), findsOneWidget);
+    expect(find.text('暂停'), findsNothing);
+    expect(find.textContaining('已暂停'), findsOneWidget);
+    ImportJobService.instance.dismissResult();
+
+    // 收尾排空：窗口开着时后台还在给影视站拉分类（探活
+    // 重试带 2 秒延迟定时器），把假时钟推完再结束，免得
+    // 挂着 pending timer 被框架判失败（产品真机无此问题）。
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
   });
 }

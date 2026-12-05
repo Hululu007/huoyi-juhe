@@ -223,9 +223,23 @@ const whosCrawlDdl = <String>[
   'CREATE TABLE IF NOT EXISTS whos_topic_videos(topic_id TEXT, code TEXT, PRIMARY KEY(topic_id, code))',
 ];
 
+/// 可暂停的爬取跑批器（窗口暂停把手的统一面）：whos 与
+/// 苹果CMS 两台跑批器同实现同一套闸口语义——暂停＝手头
+/// 页处理完停在 Completer 闸口、不取新页；继续＝原地放
+/// 行；取消＝先放行闸、工人醒来查取消标志收尾。同一时刻
+/// ImportJobService 只跑一个爬取任务，把手指向谁就是谁。
+abstract class PausableCrawlRunner {
+  bool get isPaused;
+  void pause();
+  void resume();
+
+  /// 放行闸口（继续/取消/收工共用）。
+  void releasePauseGate();
+}
+
 /// 一键爬取跑批器。由 [WhosCrawlJob.start] 挂到
 /// ImportJobService 上执行；直接构造供测试。
-class WhosCrawlRunner {
+class WhosCrawlRunner implements PausableCrawlRunner {
   WhosCrawlRunner({
     required this.settings,
     required this.saveDir,
@@ -274,8 +288,10 @@ class WhosCrawlRunner {
   var _pauseRequested = false;
   Completer<void>? _pauseGate;
 
+  @override
   bool get isPaused => _pauseRequested;
 
+  @override
   void pause() {
     if (!_inRun || _pauseRequested) return;
     _pauseRequested = true;
@@ -284,6 +300,7 @@ class WhosCrawlRunner {
     _log('已暂停（手头这一页处理完就停住，点「继续」接着爬）。');
   }
 
+  @override
   void resume() {
     if (!_pauseRequested) return;
     _pauseRequested = false;
@@ -294,6 +311,7 @@ class WhosCrawlRunner {
 
   /// 放行闸口（继续/取消/收工共用）：停在闸上的工人先醒
   /// 过来——继续就接着取页，取消就看见取消标志退出。
+  @override
   void releasePauseGate() {
     final gate = _pauseGate;
     _pauseGate = null;
@@ -1518,19 +1536,19 @@ Future<void> finalizeCrawlLibraryFile({
   await sqlTmp.rename(sqlTarget.path);
 }
 
-/// 窗口侧的暂停把手：指向当前正在跑的 whos 跑批器
-/// （[WhosCrawlJob.start] 在任务在跑期间登记、跑完摘除）。
-/// 窗口按钮行经此暂停/继续；没有 whos 任务在跑时调用空
-/// 转。同一时刻 ImportJobService 只跑一个任务，不会登
-/// 记错位。
+/// 窗口侧的暂停把手：指向当前正在跑的爬取跑批器（whos
+/// 或苹果CMS，两台同实现 [PausableCrawlRunner]；各自的
+/// 任务发起处在任务在跑期间登记、跑完摘除）。窗口按钮行
+/// 经此暂停/继续；没有爬取任务在跑时调用空转。同一时刻
+/// ImportJobService 只跑一个任务，不会登记错位。
 class WhosCrawlPauseControl {
   WhosCrawlPauseControl._();
 
-  static WhosCrawlRunner? _runner;
+  static PausableCrawlRunner? _runner;
 
-  static void attach(WhosCrawlRunner runner) => _runner = runner;
+  static void attach(PausableCrawlRunner runner) => _runner = runner;
 
-  static void detach(WhosCrawlRunner runner) {
+  static void detach(PausableCrawlRunner runner) {
     if (identical(_runner, runner)) _runner = null;
   }
 

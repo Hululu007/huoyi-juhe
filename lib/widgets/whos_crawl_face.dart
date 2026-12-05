@@ -20,12 +20,14 @@ import '../services/public_folder.dart';
 /// 行一条、自动滚到底）。
 ///
 /// 2026-12-05 欠账补齐（段5 R19 回贴的是较早形态）：设置
-/// 区补「并发线程」栏（whos 专用引擎，1–10、默认 3，随设
-/// 置存档；服务 start 以设置值为准），按钮行补 [暂停/继
-/// 续]（Completer 闸、手头页处理完停住，取消经任务机的
-/// cancelListener 先放行闸防挂死），摘要行同步带并发线
-/// 程数、状态行暂停时显「已暂停」——成法照鸿蒙影视线已
-/// 验版。
+/// 区补「并发线程」栏（1–10、默认 3，随设置存档；服务
+/// start 以设置值为准），按钮行补 [暂停/继续]（Completer
+/// 闸、手头页处理完停住，取消经任务机的 cancelListener
+/// 先放行闸防挂死），摘要行同步带并发线程数、状态行暂停
+/// 时显「已暂停」——成法照鸿蒙影视线已验版。当日续补：
+/// 苹果CMS 跑批器同形欠账一并补齐（同吃这个 threadCount
+/// 设置、同闸口语义），线程栏与摘要行对两类站一致显示
+/// 真实值。
 ///
 /// 2026-12-05 两报修复（用户在鸿蒙影视同款窗口实报，与鸿
 /// 蒙影视线自修同口径对齐）：旧形态把表单→进度→日志排进
@@ -640,11 +642,10 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
             _settings.actressName.trim().isNotEmpty
         ? ' · ${_settings.actressName.trim()}'
         : '';
-    // 苹果CMS 跑批器本批未接并发设置，它的摘要行不带线
-    // 程数（不许摆一个不生效的值）。
-    final threads = _isMaccms
-        ? ''
-        : ' · 并发 ${_settings.effectiveThreadCount} 线程';
+    // 线程数是两台跑批器共用的同一个设置（whos 与苹果
+    // CMS 同吃 WhosCrawlSettings.threadCount、start 都以
+    // 它为准），摘要行对哪家站都带真实值。
+    final threads = ' · 并发 ${_settings.effectiveThreadCount} 线程';
     return Row(
       key: const ValueKey('whos-crawl-run-summary'),
       children: [
@@ -758,23 +759,21 @@ class _WhosCrawlDialogState extends State<WhosCrawlDialog> {
         if (_settings.mode == WhosCrawlMode.actress) _actressPicker(),
         const SizedBox(height: 6),
         _pageFields(),
-        // 并发线程是 whos 专用引擎的设置（苹果CMS 跑批器
-        // 本批未接，同「按女优」口径：选了影视站不出现）。
-        if (!_isMaccms) ...[
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              _numberField('并发线程', _threadsController, hint: '3'),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  '（1–10，同时取页的路数）',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF555555)),
-                ),
+        // 并发线程：两台跑批器共用同一个设置（苹果CMS 跑
+        // 批器已接同设置、同闸口），选哪家站都显示、都生效。
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            _numberField('并发线程', _threadsController, hint: '3'),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                '（1–10，同时取页的路数）',
+                style: TextStyle(fontSize: 12, color: Color(0xFF555555)),
               ),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
         const SizedBox(height: 6),
         _saveDirRow(),
         if (_formError != null) ...[

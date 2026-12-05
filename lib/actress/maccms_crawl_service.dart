@@ -21,6 +21,13 @@ import 'whos_crawl_service.dart';
 /// 同 whos 口径）→ 详情（逐条取播放线路）→ 并入分区。
 /// 断点账与 whos 同制式：JSONL 逐页/逐条追加、取到才记，
 /// 作用域由设置（含站点维度）决定。
+///
+/// 并发与暂停与 whos 同一套成法（2026-12-05 补齐，此前
+/// 写死 2 路、无暂停闸）：工人路数吃同一个设置的
+/// threadCount（[WhosCrawlSettings.effectiveThreadCount]，
+/// 任务发起处传入），暂停走 Completer 闸（手头页处理完
+/// 停住、取消先放行闸防挂死），窗口把手共用
+/// [WhosCrawlPauseControl]。
 
 /// 站点分区表（与女优库主表、whos 扩展表并列在同一个累
 /// 积库文件里；导出器通用导表，.sql 同步包含）。
@@ -34,7 +41,7 @@ const siteCrawlDdl = <String>[
 Future<Database> _defaultDbOpener(String path, {bool readOnly = false}) =>
     openDatabase(path, readOnly: readOnly, singleInstance: false);
 
-class MaccmsCrawlRunner {
+class MaccmsCrawlRunner implements PausableCrawlRunner {
   MaccmsCrawlRunner({
     required this.entry,
     required this.settings,
@@ -43,6 +50,7 @@ class MaccmsCrawlRunner {
     MaccmsFetcher? fetcher,
     WhosDbOpener? dbOpener,
     void Function(String line)? logger,
+    this.workerCount = 2,
   }) : fetcher = fetcher ?? HttpMaccmsFetcher().call,
        dbOpener = dbOpener ?? _defaultDbOpener,
        _logger = logger;
@@ -54,6 +62,12 @@ class MaccmsCrawlRunner {
   final MaccmsFetcher fetcher;
   final WhosDbOpener dbOpener;
   final void Function(String line)? _logger;
+
+  /// 同时取页的工人路数（并发线程数）：任务发起处
+  /// （[startSiteCrawlJob]）以设置里的 effectiveThreadCount
+  /// 传入为准——与 whos 吃同一个设置；这里的构造默认 2
+  /// 只是直接构造（测试/兜底）时的旧口径。
+  final int workerCount;
 
   void Function(ImportJobProgress)? _onProgress;
   bool Function()? _isCancelled;
@@ -67,6 +81,57 @@ class MaccmsCrawlRunner {
   String _apiBase = '';
 
   bool get _cancelled => _isCancelled?.call() ?? false;
+
+  // ---------- 暂停闸（与 whos 跑批器同一套成法） ----------
+  // 暂停＝手头这一页处理完停在闸口、不取新页；任务本体
+  // 与进度都在，点「继续」原地接着爬。与「取消」的区别：
+  // 暂停不收工、不落终局。闸靠 Completer 放行，不用定时
+  // 器；取消必须先放行闸（见 [releasePauseGate] 与
+  // ImportJobService.cancelListener 的接线），不然工人停
+  // 在闸上、看不见取消标志挂死。
+
+  var _inRun = false;
+  var _pauseRequested = false;
+  Completer<void>? _pauseGate;
+
+  @override
+  bool get isPaused => _pauseRequested;
+
+  @override
+  void pause() {
+    if (!_inRun || _pauseRequested) return;
+    _pauseRequested = true;
+    _pauseGate = Completer<void>();
+    _report();
+    _log('已暂停（手头这一页处理完就停住，点「继续」接着爬）。');
+  }
+
+  @override
+  void resume() {
+    if (!_pauseRequested) return;
+    _pauseRequested = false;
+    _report();
+    _log('继续爬取。');
+    releasePauseGate();
+  }
+
+  /// 放行闸口（继续/取消/收工共用）：停在闸上的工人先醒
+  /// 过来——继续就接着取页，取消就看见取消标志退出。
+  @override
+  void releasePauseGate() {
+    final gate = _pauseGate;
+    _pauseGate = null;
+    if (gate != null && !gate.isCompleted) gate.complete();
+  }
+
+  /// 闸口：暂停期间工人在取下一页之前在此等放行。
+  Future<void> _waitWhilePaused() async {
+    while (_pauseRequested && !_cancelled) {
+      final gate = _pauseGate;
+      if (gate == null) break;
+      await gate.future;
+    }
+  }
 
   void _log(String line) {
     WhosCrawlLogBus.add(line);
@@ -94,6 +159,7 @@ class MaccmsCrawlRunner {
       pagesTotal: _pagesTotal,
       fraction: fraction,
       failedPages: _failedPages,
+      paused: _pauseRequested,
     );
     _onProgress?.call(
       ImportJobProgress(
@@ -124,22 +190,44 @@ class MaccmsCrawlRunner {
     _report();
   }
 
+  /// 并发取页（[workerCount] 路）：取消后不再发新页；暂
+  /// 停时手头页处理完停在闸口、不取新页（见
+  /// _waitWhilePaused）。
   Future<void> _runPages<T>(
     List<T> tasks,
     Future<void> Function(T task) task,
   ) async {
     var index = 0;
     Future<void> worker() async {
-      while (index < tasks.length && !_cancelled) {
+      while (!_cancelled) {
+        await _waitWhilePaused();
+        if (_cancelled || index >= tasks.length) break;
         final current = tasks[index++];
         await task(current);
       }
     }
 
-    await Future.wait([worker(), worker()]);
+    await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
   }
 
   Future<ImportJobOutcome> run(
+    void Function(ImportJobProgress) onProgress,
+    bool Function() isCancelled,
+  ) async {
+    _inRun = true;
+    _pauseRequested = false;
+    _pauseGate = null;
+    try {
+      return await _runBody(onProgress, isCancelled);
+    } finally {
+      _inRun = false;
+      // 收工时闸必放行（防任何残留等待），暂停标志留给状
+      // 态面看终值、不在这里清。
+      releasePauseGate();
+    }
+  }
+
+  Future<ImportJobOutcome> _runBody(
     void Function(ImportJobProgress) onProgress,
     bool Function() isCancelled,
   ) async {
@@ -151,7 +239,7 @@ class MaccmsCrawlRunner {
     WhosCrawlLogBus.clear();
     _log(
       '开始爬取（站点：${entry.name}，模式：${_modeLabel()}，'
-      '作用域 ${settings.scopeId}）',
+      '并发 $workerCount 线程，作用域 ${settings.scopeId}）',
     );
     try {
       // ---- 探活：对条目自带地址判定标准接口 ----
@@ -650,6 +738,28 @@ Future<bool> startSiteCrawlJob({
     store: store,
     fetcher: maccmsFetcher,
     dbOpener: dbOpener,
+    // 并发线程数以设置为准（与 whos 同一个设置、钳制在
+    // 设置层 effectiveThreadCount）。
+    workerCount: settings.effectiveThreadCount,
   );
-  return service.start(sourceName: whosCrawlJobName, runner: runner.run);
+  // 暂停把手与取消放行接线（与 WhosCrawlJob.start 同款，
+  // 任务在跑期间有效、跑完摘除）：窗口按钮行经
+  // WhosCrawlPauseControl 暂停/继续；取消的入口不止窗口
+  // （管理页也能取消同一个任务），统一经
+  // ImportJobService.cancel()——它置完标志会同步调
+  // cancelListener，闸先放行、工人醒过来才看得见取消标
+  // 志退得出，不会停在闸口挂死。
+  WhosCrawlPauseControl.attach(runner);
+  service.cancelListener = runner.releasePauseGate;
+  try {
+    return await service.start(
+      sourceName: whosCrawlJobName,
+      runner: runner.run,
+    );
+  } finally {
+    WhosCrawlPauseControl.detach(runner);
+    if (service.cancelListener == runner.releasePauseGate) {
+      service.cancelListener = null;
+    }
+  }
 }
