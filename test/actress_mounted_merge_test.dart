@@ -12,6 +12,7 @@ import 'package:fqapp/actress/actress_film_library.dart';
 import 'package:fqapp/actress/actress_generic_db.dart';
 import 'package:fqapp/actress/actress_nvku_cache.dart';
 import 'package:fqapp/actress/actress_nvku_page.dart';
+import 'package:fqapp/actress/actress_work_detail_page.dart';
 import 'package:fqapp/actress/mounted_library.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
 
@@ -197,18 +198,20 @@ void main() {
     expect(find.text('挂载独有 DEF-002'), findsOneWidget);
     expect(find.text('挂载同片 003ABC-001'), findsNothing);
 
-    // 点挂载卡 → 挂载详情页（标题带库名）。
+    // 点挂载卡 → 统一后的标准作品详情页挂载形态（副标带库名）。
     await tester.tap(find.text('挂载独有 DEF-002'));
     await _until(
       tester,
-      () => find.textContaining('挂载库').evaluate().isNotEmpty,
+      () => find.byType(ActressWorkDetailPage).evaluate().isNotEmpty,
     );
+    expect(find.byType(ActressWorkDetailPage), findsOneWidget);
     expect(find.textContaining('外来库'), findsWidgets);
 
     // 排掉详情页后台补全链的定时器（测试框架查待触发
-    // 定时器）：退回上一页并推进假时钟。
-    await tester.pageBack();
-    await tester.pump(const Duration(seconds: 30));
+    // 定时器）：退回上一页并推进假时钟（标准页用自绘返回
+    // 钮、无平台返回钮，走导航器 pop）。
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump(const Duration(seconds: 120));
     await tester.pump();
   });
 }
