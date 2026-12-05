@@ -10,11 +10,61 @@ import 'package:flutter/material.dart';
 
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
+import 'actress_library_db.dart' show ActressLibraryDbFallback;
+import 'javdb_image.dart';
+import 'actress_work_detail_page.dart';
 import 'mounted_library.dart';
-import 'mounted_library_detail_page.dart';
 
 typedef MountedReaderOpener =
     Future<MountedOpenResult> Function(String path);
+
+/// 封面图（挂载库浏览页用）：网络图＋占位；加载失败经
+/// [onLoadError] 回报。原与挂载详情页共用、挂在详情页文件
+/// 里；详情页统一到标准作品详情页后迁来本文件。
+class MountedCoverImage extends StatelessWidget {
+  const MountedCoverImage({
+    super.key,
+    required this.url,
+    this.onLoadError,
+    this.iconSize = 30,
+  });
+
+  final String url;
+  final VoidCallback? onLoadError;
+  final double iconSize;
+
+  Widget _placeholder(BuildContext context) => Container(
+    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    alignment: Alignment.center,
+    child: Icon(
+      Icons.movie_outlined,
+      size: iconSize,
+      color: Theme.of(context).colorScheme.outline,
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return _placeholder(context);
+    // JavDB 图床的字节带加密、普通网络图组件解不出：走字
+    // 节通道组件（自带解密与占位）。其余图床走网络图，失
+    // 败经回调回报。
+    if (trimmed.contains('jdbstatic.com')) {
+      return JavdbImage(url: trimmed);
+    }
+    return Image.network(
+      trimmed,
+      fit: BoxFit.cover,
+      errorBuilder: (context, error, stack) {
+        onLoadError?.call();
+        return _placeholder(context);
+      },
+      loadingBuilder: (context, child, progress) =>
+          progress == null ? child : _placeholder(context),
+    );
+  }
+}
 
 /// 挂载库浏览器（分类条＋封面卡网格），**不带 Scaffold/标题**。
 ///
@@ -259,13 +309,14 @@ class _MountedLibraryBrowserState extends State<MountedLibraryBrowser> {
   Future<void> _openDetail(MountedLibraryItem item) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MountedLibraryDetailPage(
+        settings: const RouteSettings(name: 'detail'),
+        builder: (_) => ActressWorkDetailPage.mounted(
+          item: item,
           mountPath: widget.entry.path,
           mountName: widget.entry.name,
-          item: item,
+          fallback: ActressLibraryDbFallback.shared,
           repository: widget.repository,
-          store: widget.store,
-          overlayStore: widget.overlayStore,
+          mountedOverlayStore: widget.overlayStore,
         ),
       ),
     );

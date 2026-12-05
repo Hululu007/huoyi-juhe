@@ -18,6 +18,7 @@ class ActressNetImage extends StatelessWidget {
     required this.url,
     this.fit = BoxFit.cover,
     this.onRetry,
+    this.onError,
   });
 
   final String url;
@@ -26,11 +27,16 @@ class ActressNetImage extends StatelessWidget {
   /// 失败占位上的点按回调（海报位传重载，其余可不传）。
   final VoidCallback? onRetry;
 
+  /// 加载失败通知（每次失败触发一次；挂载库详情据此走封面
+  /// 替换链——字段看着没坏但图床死了的那种）。不传时行为
+  /// 与从前一致。
+  final VoidCallback? onError;
+
   @override
   Widget build(BuildContext context) {
     if (url.isEmpty) return const _ImagePlaceholder();
     if (javdbIsImageUrl(url)) {
-      return _JavdbDecodedImage(url: url, fit: fit, onRetry: onRetry);
+      return _JavdbDecodedImage(url: url, fit: fit, onRetry: onRetry, onError: onError);
     }
     return Image.network(
       url,
@@ -39,8 +45,10 @@ class ActressNetImage extends StatelessWidget {
         if (progress == null) return child;
         return const _ImagePlaceholder(loading: true);
       },
-      errorBuilder: (context, error, stack) =>
-          _ImagePlaceholder(onRetry: onRetry),
+      errorBuilder: (context, error, stack) {
+        onError?.call();
+        return _ImagePlaceholder(onRetry: onRetry);
+      },
     );
   }
 }
@@ -83,11 +91,13 @@ class _JavdbDecodedImage extends StatefulWidget {
     required this.url,
     required this.fit,
     this.onRetry,
+    this.onError,
   });
 
   final String url;
   final BoxFit fit;
   final VoidCallback? onRetry;
+  final VoidCallback? onError;
 
   @override
   State<_JavdbDecodedImage> createState() => _JavdbDecodedImageState();
@@ -137,6 +147,7 @@ class _JavdbDecodedImageState extends State<_JavdbDecodedImage> {
       if (!mounted || stamp != _stamp) return;
       if (raw.statusCode < 200 || raw.statusCode >= 300) {
         setState(() => _failed = true);
+        widget.onError?.call();
         return;
       }
       final decoded = javdbDecryptImageBytes(raw.bodyBytes);
@@ -148,6 +159,7 @@ class _JavdbDecodedImageState extends State<_JavdbDecodedImage> {
     } catch (_) {
       if (!mounted || stamp != _stamp) return;
       setState(() => _failed = true);
+      widget.onError?.call();
     }
   }
 
@@ -158,8 +170,10 @@ class _JavdbDecodedImageState extends State<_JavdbDecodedImage> {
       return Image.memory(
         bytes,
         fit: widget.fit,
-        errorBuilder: (context, error, stack) =>
-            _ImagePlaceholder(onRetry: widget.onRetry),
+        errorBuilder: (context, error, stack) {
+          widget.onError?.call();
+          return _ImagePlaceholder(onRetry: widget.onRetry);
+        },
       );
     }
     if (_failed) {

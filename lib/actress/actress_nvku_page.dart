@@ -22,8 +22,9 @@ import 'actress_ranking_page.dart';
 import 'javdb_actress_merge.dart';
 import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
+import 'actress_library_db.dart' show ActressLibraryDbFallback;
+import 'actress_work_detail_page.dart';
 import 'mounted_library.dart';
-import 'mounted_library_detail_page.dart';
 import 'javdb_api.dart';
 import 'javdb_view.dart';
 import 'whos_fallback.dart';
@@ -1094,19 +1095,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 详情页，没有 JavDB 页签、没有跨站线路接入那套。提不
   /// 出番号的条目照旧走站源形态，不误伤普通条目。
   Future<void> _play(Drama drama) async {
-    // 挂载汇总条目：落挂载详情（按需补全在详情页），播
-    // 放走挂载库自己的链接（2026-11-30 追加令三）。
+    // 挂载汇总条目：落标准作品详情页的挂载形态（按需补全
+    // 在详情页，播放走挂载库自己的链接、页内内嵌播，
+    // 2026-11-30 追加令三＋挂载详情统一令）。
     if (drama.source == 'mounted') {
       final hit = _mountedById[drama.sourceId];
       if (hit != null) {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => MountedLibraryDetailPage(
+            settings: const RouteSettings(name: 'detail'),
+            builder: (_) => ActressWorkDetailPage.mounted(
+              item: hit.item,
               mountPath: hit.entry.path,
               mountName: hit.entry.name,
-              item: hit.item,
+              fallback: ActressLibraryDbFallback.shared,
               repository: widget.repository,
-              store: widget.store,
             ),
           ),
         );
