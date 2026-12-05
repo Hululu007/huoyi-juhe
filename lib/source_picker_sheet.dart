@@ -355,17 +355,11 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
                 decoration: InputDecoration(
                   hintText: '搜索站点名称',
                   hintStyle: const TextStyle(color: moyiMutedOnDark),
-                  prefixIcon: const Icon(
-                    Icons.search,
-                    color: moyiMutedOnDark,
-                  ),
+                  prefixIcon: const Icon(Icons.search, color: moyiMutedOnDark),
                   suffixIcon: _query.isEmpty
                       ? null
                       : IconButton(
-                          icon: const Icon(
-                            Icons.clear,
-                            color: moyiMutedOnDark,
-                          ),
+                          icon: const Icon(Icons.clear, color: moyiMutedOnDark),
                           onPressed: () {
                             _searchController.clear();
                             setState(() => _query = '');
@@ -412,22 +406,13 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
                   if (_editMode)
                     TextButton(
                       key: const ValueKey('site-picker-done'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: moyiCyan,
-                      ),
+                      style: TextButton.styleFrom(foregroundColor: moyiCyan),
                       onPressed: () => setState(() => _editMode = false),
                       child: const Text('完成'),
                     ),
                   const Spacer(),
-                  OutlinedButton(
-                    key: const ValueKey('site-picker-close'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: moyiDarkCardBorder),
-                    ),
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('关闭'),
-                  ),
+                  // 关窗只走标题栏 ✕：底部文字「关闭」钮与标题
+                  // 栏 ✕ 同义重复，2026-12-05 同类清点收口删。
                 ],
               ),
             ],
@@ -455,9 +440,7 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
       return Center(
         child: Text(
           emptyText,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: moyiMutedOnDark,
-          ),
+          style: theme.textTheme.bodyMedium?.copyWith(color: moyiMutedOnDark),
         ),
       );
     }
@@ -504,9 +487,7 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
-              color: selected
-                  ? moyiPurple
-                  : colors.surfaceContainerHighest,
+              color: selected ? moyiPurple : colors.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(10),
             ),
             alignment: Alignment.center,
@@ -566,9 +547,7 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
     final colors = theme.colorScheme;
     final selected = entry.id == widget.currentId;
     final showDelete = _editMode && _canDelete(entry);
-    final firstChar = entry.name.isEmpty
-        ? '?'
-        : entry.name.characters.first;
+    final firstChar = entry.name.isEmpty ? '?' : entry.name.characters.first;
     return InkWell(
       key: ValueKey('site-picker-row-${entry.id}'),
       borderRadius: BorderRadius.circular(12),

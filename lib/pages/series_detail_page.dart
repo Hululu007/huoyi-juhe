@@ -2265,14 +2265,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 ),
               ),
             ),
-            Positioned(
-              top: 8,
-              right: 8,
-              child: IconButton(
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => Navigator.pop(dialogContext),
-              ),
-            ),
+            // 关窗只走 XP 标题栏 ✕：图区右上角原有一颗 ✕ 图
+            // 标钮与标题栏同义重复，2026-12-05 清点收口删。
           ],
         ),
       ),

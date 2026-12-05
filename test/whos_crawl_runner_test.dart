@@ -2,6 +2,7 @@
 /// 全链（取页→断点账→并入累积库→.sql→现行导入路）、失败
 /// 不落标记、断点续跑、取消、累积合并（同键同链跳过/异字
 /// 段更新/新条追加）、保存路径校验。
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +23,37 @@ import 'whos_crawl_fixtures.dart';
 
 Future<Database> _ffiOpener(String p, {bool readOnly = false}) =>
     FfiDatabase.open(p);
+
+/// 阻塞取页器（线程/暂停用例共用）：第 1 页立即回，第 2
+/// 页起每页挂在各自的 Completer 上等测试放行（openAll 后
+/// 不再挂）。工人停没停、取没取新页全看 calls 计数。
+class _GatedFetcher {
+  var calls = 0;
+  var openAll = false;
+  final pending = <Completer<void>>[];
+
+  Future<String> call(String url, {required int minLength}) async {
+    calls++;
+    if (calls > 1 && !openAll) {
+      final gate = Completer<void>();
+      pending.add(gate);
+      await gate.future;
+    }
+    final page = url.endsWith('/videos') ? 1 : int.parse(url.split('-').last);
+    return videosPageHtml([
+      videoCardHtml(
+        code: 'gp-$page',
+        title: '第 $page 页',
+        pic: 'https://v.hersav.me/images/av/'
+            '11111111111111111111111111111111.jpg',
+      ),
+    ]);
+  }
+
+  void releaseOne() {
+    if (pending.isNotEmpty) pending.removeAt(0).complete();
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -497,6 +529,227 @@ void main() {
       expect(problem, isNotNull);
       expect(problem, contains('不可写'));
       expect(await validateWhosSaveDir(saveDir.path), isNull);
+    });
+  });
+
+  group('线程与暂停（欠账补齐，照鸿蒙影视已验版）', () {
+    Future<void> until(bool Function() cond, String reason) async {
+      for (var i = 0; i < 400; i++) {
+        if (cond()) return;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      fail('等不到条件：$reason');
+    }
+
+    test('设置：threadCount 默认 3、存档往返、钳制 1–10、不进作用域', () {
+      const defaults = WhosCrawlSettings();
+      expect(defaults.threadCount, 3);
+      expect(defaults.effectiveThreadCount, 3);
+      expect(
+        WhosCrawlSettings.fromJson(defaults.toJson()).threadCount,
+        3,
+      );
+      final seven = defaults.copyWith(threadCount: 7);
+      expect(WhosCrawlSettings.fromJson(seven.toJson()).threadCount, 7);
+      expect(defaults.copyWith(threadCount: 0).effectiveThreadCount, 1);
+      expect(defaults.copyWith(threadCount: 99).effectiveThreadCount, 10);
+      // 线程数只决定爬多快：换线程数不换断点账作用域。
+      expect(seven.scopeId, defaults.scopeId);
+    });
+
+    test('线程数落到跑批器：并发峰值=工人数（显式 4 路／缺省 2 路）', () async {
+      Future<int> peak({required bool explicit}) async {
+        var active = 0;
+        var maxActive = 0;
+        final gate = Completer<void>();
+        Future<String> fetcher(String url, {required int minLength}) async {
+          active++;
+          if (active > maxActive) maxActive = active;
+          await gate.future;
+          active--;
+          final page = url.endsWith('/videos')
+              ? 1
+              : int.parse(url.split('-').last);
+          return videosPageHtml([
+            videoCardHtml(code: 'pk-$page', title: '峰$page', pic: pic(h1)),
+          ]);
+        }
+
+        const settings = WhosCrawlSettings(
+          mode: WhosCrawlMode.category,
+          videoPageLimit: 8,
+          rankingSubs: {},
+          frameDims: {},
+          topicCats: {},
+        );
+        // 两轮设置相同、作用域相同：账本目录必须分开，不
+        // 然第二轮拿第一轮的断点账冒充已完成、无页可取。
+        final store = WhosCrawlStore(
+          Directory(
+            path.join(root.path, '账peak${explicit ? 4 : 2}', settings.scopeId),
+          ),
+        );
+        final runner = explicit
+            ? WhosCrawlRunner(
+                settings: settings,
+                saveDir: saveDir.path,
+                store: store,
+                fetcher: fetcher,
+                dbOpener: _ffiOpener,
+                workerCount: 4,
+              )
+            : WhosCrawlRunner(
+                settings: settings,
+                saveDir: saveDir.path,
+                store: store,
+                fetcher: fetcher,
+                dbOpener: _ffiOpener,
+              );
+        final future = runIt(runner);
+        await until(() => active >= (explicit ? 4 : 2), '工人起齐');
+        // 全员挂在取页闸上时并发不应再涨（没有多余工人）。
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(active, explicit ? 4 : 2);
+        gate.complete();
+        final outcome = await future.timeout(const Duration(seconds: 30));
+        expect(outcome.ok, isTrue, reason: outcome.error ?? '');
+        return maxActive;
+      }
+
+      expect(await peak(explicit: true), 4);
+      expect(await peak(explicit: false), 2);
+    });
+
+    test('暂停真停、继续真走（手头页处理完停在闸口）', () async {
+      final fetcher = _GatedFetcher();
+      const settings = WhosCrawlSettings(
+        mode: WhosCrawlMode.category,
+        videoPageLimit: 4,
+        rankingSubs: {},
+        frameDims: {},
+        topicCats: {},
+      );
+      final runner = WhosCrawlRunner(
+        settings: settings,
+        saveDir: saveDir.path,
+        store: storeFor(settings),
+        fetcher: fetcher.call,
+        dbOpener: _ffiOpener,
+        workerCount: 1,
+      );
+      final future = runIt(runner);
+      // 工人卡在第 2 页取页上时按下暂停。
+      await until(() => fetcher.calls >= 2, '第 2 页取页中');
+      runner.pause();
+      expect(runner.isPaused, isTrue);
+      expect(whosCrawlStatus.value.paused, isTrue);
+      // 放行第 2 页：这一页处理完，工人应停在闸口、不取第 3 页。
+      fetcher.releaseOne();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(fetcher.calls, 2, reason: '暂停后不许取新页');
+      // 继续：原地接着取第 3 页。
+      runner.resume();
+      expect(runner.isPaused, isFalse);
+      await until(() => fetcher.calls >= 3, '继续后取第 3 页');
+      fetcher.openAll = true;
+      fetcher.releaseOne();
+      final outcome = await future.timeout(const Duration(seconds: 30));
+      expect(outcome.ok, isTrue, reason: outcome.error ?? '');
+      final records = await storeFor(settings).readAll('videos.jsonl');
+      expect({for (final r in records) r['page']}, {1, 2, 3, 4});
+    });
+
+    test('暂停中取消：放行闸后真停、不挂死', () async {
+      final fetcher = _GatedFetcher();
+      var cancelled = false;
+      const settings = WhosCrawlSettings(
+        mode: WhosCrawlMode.category,
+        videoPageLimit: 5,
+        rankingSubs: {},
+        frameDims: {},
+        topicCats: {},
+      );
+      final runner = WhosCrawlRunner(
+        settings: settings,
+        saveDir: saveDir.path,
+        store: storeFor(settings),
+        fetcher: fetcher.call,
+        dbOpener: _ffiOpener,
+        workerCount: 1,
+      );
+      final future = runner.run((_) {}, () => cancelled);
+      await until(() => fetcher.calls >= 2, '第 2 页取页中');
+      runner.pause();
+      fetcher.releaseOne();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(fetcher.calls, 2, reason: '工人应停在闸口');
+      expect(
+        WhosCrawlLogBus.lines.value.any((l) => l.contains('已暂停')),
+        isTrue,
+      );
+      // 生产口径的取消：置标志＋放行闸（ImportJobService 的
+      // cancelListener 做的就是后半件）。
+      cancelled = true;
+      runner.releasePauseGate();
+      final outcome = await future.timeout(const Duration(seconds: 15));
+      expect(outcome.ok, isTrue);
+      expect(outcome.message, contains('已取消'));
+      expect(fetcher.calls, 2, reason: '取消后不许再取页');
+    });
+
+    test('Job 接线：设置线程数经 start 落跑批器、暂停把手与取消放行全链', () async {
+      var active = 0;
+      var maxActive = 0;
+      final gate = Completer<void>();
+      Future<String> fetcher(String url, {required int minLength}) async {
+        active++;
+        if (active > maxActive) maxActive = active;
+        await gate.future;
+        active--;
+        final page = url.endsWith('/videos')
+            ? 1
+            : int.parse(url.split('-').last);
+        return videosPageHtml([
+          videoCardHtml(code: 'jb-$page', title: '链$page', pic: pic(h1)),
+        ]);
+      }
+
+      final service = ImportJobService(
+        supportDirectoryProvider: () async => root,
+        foreground: NoopImportForegroundBridge(),
+      );
+      final settings = WhosCrawlSettings(
+        mode: WhosCrawlMode.category,
+        videoPageLimit: 8,
+        rankingSubs: {},
+        frameDims: {},
+        topicCats: {},
+        threadCount: 5,
+        saveDir: saveDir.path,
+      );
+      final started = WhosCrawlJob.start(
+        settings: settings,
+        jobService: service,
+        fetcher: fetcher,
+        dbOpener: _ffiOpener,
+        supportDirectoryProvider: () async => root,
+      );
+      // 设置里写 5 路：并发峰值应到 5（start 以设置为准）。
+      await until(() => active >= 5, '五路工人起齐');
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(maxActive, 5);
+      // 窗口把手暂停 → 放行在途页后工人停闸；再经任务机取
+      // 消（cancelListener 放行闸）→ 整链不挂死、正常收尾。
+      WhosCrawlPauseControl.pause();
+      expect(WhosCrawlPauseControl.isPaused, isTrue);
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      service.cancel();
+      expect(await started.timeout(const Duration(seconds: 30)), isTrue);
+      expect(service.state.value.phase, ImportJobPhase.succeeded);
+      // 跑完摘除：把手空转、取消监听清掉。
+      expect(WhosCrawlPauseControl.isPaused, isFalse);
+      expect(service.cancelListener, isNull);
     });
   });
 }

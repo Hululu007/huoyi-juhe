@@ -241,6 +241,13 @@ class ImportJobService {
 
   var _cancelled = false;
 
+  /// 取消监听（当前任务登记、任务结束自行清掉）：cancel()
+  /// 置完标志后同步调用一次——给「取消时必须先唤醒某种等
+  /// 待」的任务用（whos 爬取的暂停闸：工人停在闸口等放行，
+  /// 只置标志没人唤醒就挂死）。普通导入任务不登记、恒为
+  /// null，行为不变。
+  void Function()? cancelListener;
+
   /// 批量任务（一键导入多份文件）里用户按过取消：粘性标志。
   /// 单份取消只是把当前这份停掉，紧接着下一份 start() 又会把
   /// 标志清成 false 接着跑——用户看到的就是「取消没反应」。
@@ -429,6 +436,9 @@ class ImportJobService {
   void cancel() {
     _cancelSticky = true;
     if (isRunning) _cancelled = true;
+    // 唤醒当前任务可能停着的等待（如 whos 爬取暂停闸），
+    // 它醒来查到取消标志后自行收尾。
+    cancelListener?.call();
   }
 
   /// 用户是否按过取消（含批量的粘性状态）：一键导入的循环每

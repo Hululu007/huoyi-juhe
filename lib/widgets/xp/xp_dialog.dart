@@ -69,7 +69,8 @@ class XpAlertDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
     return XpDialogHost(
-      insetPadding: insetPadding ??
+      insetPadding:
+          insetPadding ??
           const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -84,10 +85,16 @@ class XpAlertDialog extends StatelessWidget {
               XpTitleBar(
                 title: _hasTitle ? _titleText : '提示',
                 showMaximize: false,
+                // 对话框不摆死键：—/▢ 隐藏；✕ 接真关闭
+                // （2026-12-05 同类清点收口，此前 ✕ 是死键、
+                // 只能靠窗内 actions 关）。
+                showMinimize: false,
+                onClose: () => Navigator.of(context).maybePop(),
               ),
               Flexible(
                 child: Padding(
-                  padding: contentPadding ??
+                  padding:
+                      contentPadding ??
                       const EdgeInsets.fromLTRB(18, 16, 18, 8),
                   child: scrollable
                       ? SingleChildScrollView(child: _body())
@@ -96,7 +103,8 @@ class XpAlertDialog extends StatelessWidget {
               ),
               if (actions != null && actions!.isNotEmpty)
                 Padding(
-                  padding: actionsPadding ??
+                  padding:
+                      actionsPadding ??
                       const EdgeInsets.fromLTRB(14, 4, 14, 14),
                   child: _actionRow(context),
                 ),
@@ -111,7 +119,8 @@ class XpAlertDialog extends StatelessWidget {
     final c = content;
     if (c == null) return const SizedBox.shrink();
     return DefaultTextStyle.merge(
-      style: contentTextStyle ??
+      style:
+          contentTextStyle ??
           const TextStyle(color: Colors.black, fontSize: 14.5, height: 1.35),
       child: c,
     );

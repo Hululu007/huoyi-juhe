@@ -62,32 +62,32 @@ class XpWindowFrame extends StatelessWidget {
       child: SizedBox(
         width: double.infinity,
         child: Container(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        decoration: BoxDecoration(
-          color: XpPalette.beige,
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: XpPalette.frameBlue, width: 2),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x66000000),
-              blurRadius: 18,
-              offset: Offset(0, 6),
-            ),
-          ],
-        ),
-        // 透明 Material：输入框、水波纹这些 Material 组件要求祖先里有
-        // 一块「纸」，弹窗壳走的是裸 showDialog（没有 Dialog/Scaffold），
-        // 缺了它在调试包里直接红屏（选源弹窗的搜索框就是这样）。透明
-        // 类型不画任何底色，不会给窗框添白边；文本样式沿用外层，米色
-        // 底上的深色字不会被主题改成白字。
-        child: Material(
-          type: MaterialType.transparency,
-          textStyle: DefaultTextStyle.of(context).style,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(7),
-            child: child,
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          decoration: BoxDecoration(
+            color: XpPalette.beige,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: XpPalette.frameBlue, width: 2),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x66000000),
+                blurRadius: 18,
+                offset: Offset(0, 6),
+              ),
+            ],
           ),
-        ),
+          // 透明 Material：输入框、水波纹这些 Material 组件要求祖先里有
+          // 一块「纸」，弹窗壳走的是裸 showDialog（没有 Dialog/Scaffold），
+          // 缺了它在调试包里直接红屏（选源弹窗的搜索框就是这样）。透明
+          // 类型不画任何底色，不会给窗框添白边；文本样式沿用外层，米色
+          // 底上的深色字不会被主题改成白字。
+          child: Material(
+            type: MaterialType.transparency,
+            textStyle: DefaultTextStyle.of(context).style,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(7),
+              child: child,
+            ),
+          ),
         ),
       ),
     );
@@ -105,11 +105,7 @@ class XpDialogHost extends StatelessWidget {
   final Widget child;
   final EdgeInsets? insetPadding;
 
-  const XpDialogHost({
-    super.key,
-    required this.child,
-    this.insetPadding,
-  });
+  const XpDialogHost({super.key, required this.child, this.insetPadding});
 
   @override
   Widget build(BuildContext context) {
@@ -120,7 +116,8 @@ class XpDialogHost extends StatelessWidget {
       elevation: 0,
       clipBehavior: Clip.none,
       insetPadding:
-          insetPadding ?? const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          insetPadding ??
+          const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.zero,
         side: BorderSide.none,
@@ -134,10 +131,18 @@ class XpDialogHost extends StatelessWidget {
 /// [onMinimize] 就是真动作、不给是样式键（XP 原框同位）；最大化
 /// 恒为样式键；红色关闭键接 [onClose]（各弹窗自定语义：下载＝
 /// 取消下载、导入＝取消导入）。
+///
+/// 2026-12-05 同类清点收口（用户报 whos 窗按钮重复后全树清
+/// 点）：对话框类窗口不许摆点了没反应的死键——没有真最小化
+/// 动作的窗传 [showMinimize] = false 把 — 键隐藏、▢ 键同理
+/// 传 [showMaximize] = false，只留真 ✕。两个开关缺省都是
+/// 「显示」，真窗框（带后台任务＋小条、最小化是真动作的）
+/// 不受影响。
 class XpTitleBar extends StatelessWidget {
   final String title;
   final VoidCallback? onClose;
   final VoidCallback? onMinimize;
+  final bool showMinimize;
   final bool showMaximize;
   final Key? minimizeButtonKey;
   final Key? closeButtonKey;
@@ -147,6 +152,7 @@ class XpTitleBar extends StatelessWidget {
     required this.title,
     this.onClose,
     this.onMinimize,
+    this.showMinimize = true,
     this.showMaximize = true,
     this.minimizeButtonKey,
     this.closeButtonKey,
@@ -175,11 +181,12 @@ class XpTitleBar extends StatelessWidget {
               ),
             ),
           ),
-          XpCaptionButton(
-            glyph: XpCaptionGlyph.minimize,
-            buttonKey: minimizeButtonKey,
-            onTap: onMinimize,
-          ),
+          if (showMinimize)
+            XpCaptionButton(
+              glyph: XpCaptionGlyph.minimize,
+              buttonKey: minimizeButtonKey,
+              onTap: onMinimize,
+            ),
           if (showMaximize)
             const XpCaptionButton(glyph: XpCaptionGlyph.maximize),
           XpCaptionButton(
@@ -316,9 +323,11 @@ class XpSilverButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final double width;
+
   /// 高度与字号（插件卡片这类窄格子用小的，默认值给弹窗底部大按钮）。
   final double height;
   final double fontSize;
+
   /// 置灰不可点（已经按过的按钮用，文字变灰、点击不响应）。
   final bool enabled;
   final Key? buttonKey;
@@ -351,11 +360,7 @@ class XpSilverButton extends StatelessWidget {
             gradient: const LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [
-                Color(0xFFFCFCF9),
-                Color(0xFFF1EEE3),
-                Color(0xFFDFDACB),
-              ],
+              colors: [Color(0xFFFCFCF9), Color(0xFFF1EEE3), Color(0xFFDFDACB)],
             ),
             borderRadius: BorderRadius.circular(3),
             border: Border.all(color: XpPalette.buttonBorder),

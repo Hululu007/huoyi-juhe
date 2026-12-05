@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/reader_tap_zones.dart';
 import 'package:fqapp/widgets/reader/reader_material_localizations.dart';
 import 'package:fqapp/widgets/reader/reader_tap_zone_sheet.dart';
+import 'package:fqapp/widgets/xp/xp_window_kit.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -86,7 +87,14 @@ void main() {
     final pending = await openEditor(tester, defaultReaderTapZones);
     await tester.tap(find.text('单手模式'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('关闭'));
+    // 内容区不再自带 ✕ 图标钮（与标题栏重复已删）：关窗走
+    // XP 标题栏 ✕（真关闭）。
+    expect(find.byTooltip('关闭'), findsNothing);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is XpCaptionButton && w.glyph == XpCaptionGlyph.close,
+      ),
+    );
     await tester.pumpAndSettle();
     expect(await pending, isNull);
   });
