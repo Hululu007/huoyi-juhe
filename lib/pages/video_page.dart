@@ -336,7 +336,7 @@ class VideoPage extends StatefulWidget {
   State<VideoPage> createState() => _VideoPageState();
 }
 
-class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
+class _VideoPageState extends State<VideoPage> {
   static const _videoZoneSiteKey = 'video_zone_site_id';
 
   bool _loading = true;
@@ -353,27 +353,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _load();
-  }
-
-  /// 回前台且影视页在栈顶时查一次剪切板海阔口令（触发点之二，
-  /// 之一是打开站点列表时，见 _openVideoZoneSiteSwitcher）。
-  /// 本页在 LazyIndexedStack 里常驻、壳层没有页签可见性信号，
-  /// 这里只能以「本页路由在栈顶」作近似门：别的页面压在上面时
-  /// 不弹；页签不在影视区时仍可能弹——摘要去重保证同一口令
-  /// 只弹一次，打扰面有限（2026-12-05 接线时如实记）。
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || !mounted) return;
-    if (ModalRoute.of(context)?.isCurrent != true) return;
-    unawaited(maybePromptHaikuoClipboardImport(context));
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
   }
 
   Future<void> _load() async {
@@ -469,9 +449,10 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
     // 那程没装上时在这里补装，不再整场全 0。
     if (!mounted) return;
-    // 打开站点列表时查一次剪切板海阔口令（触发点之一）：有新
-    // 口令先弹窗导入，导完的站直接进下面的条目表。
-    await maybePromptHaikuoClipboardImport(context);
+    // 打开站点列表时查一次剪切板海阔口令（与全局守望同一条
+    // 全局检测路、同一套护栏）：有新口令先弹窗导入，导完的
+    // 站直接进下面的条目表。
+    await maybePromptHaikuoClipboardImportGlobally(context);
     if (!mounted) return;
     // 同影视弹窗：站点库行缺席时包内资产直读兜底组表，装载
     // 失败原因上弹窗空态（2026-11-29 考古定案三修法）。
@@ -482,10 +463,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     if (!mounted) return;
     // 海阔站并入插件区（与 idj 插件站共用一个区）：条目在调用方
     // 这一份之外，弹窗内对账还会再合并一次（见 site_grid_dialog）。
-    final entriesWithHiker = [
-      ...entries,
-      ...await hikerPluginZoneEntries(),
-    ];
+    final entriesWithHiker = [...entries, ...await hikerPluginZoneEntries()];
     if (!mounted) return;
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
     // 在用这一个时不弹列表——只做一次当前站回落校正就返回。
@@ -498,9 +476,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     }
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
-      landing = entriesWithHiker
-          .where((entry) => entry.id == id)
-          .firstOrNull;
+      landing = entriesWithHiker.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
     }
     final initialZone =

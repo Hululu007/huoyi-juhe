@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../hiker/haikuo_clipboard.dart';
 import '../hiker/hiker_sites.dart';
 import '../services/adult_site_order.dart';
 import '../services/idj_plugin_store.dart';
@@ -558,10 +559,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     // 先复制口令（保底路，任务口径）；系统分享面板走现行
     // SharePlusLite 现成路一并调起，调不起来就只留复制结果。
     await Clipboard.setData(ClipboardData(text: code));
-    final outcome = await SharePlusLite.share(
-      title: '海阔规则分享',
-      text: code,
-    );
+    // 自复制登记：这份口令是 App 自己复制出去的，全局剪贴板
+    // 检测再读到时不回弹（护栏二）。
+    await markHaikuoClipboardSelfCopy(code);
+    final outcome = await SharePlusLite.share(title: '海阔规则分享', text: code);
     if (!mounted) return;
     _snackHere(
       outcome == ShareLaunchOutcome.launched
@@ -603,10 +604,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           TextButton(
             key: const ValueKey('site-grid-hiker-uninstall-ok'),
             onPressed: () => Navigator.pop(confirmContext, true),
-            child: const Text(
-              '卸载',
-              style: TextStyle(color: Colors.redAccent),
-            ),
+            child: const Text('卸载', style: TextStyle(color: Colors.redAccent)),
           ),
         ],
       ),

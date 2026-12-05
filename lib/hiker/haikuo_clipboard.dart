@@ -26,8 +26,7 @@ abstract class HaikuoClipboardSeenStore {
 
 /// 默认实现：SharedPreferences。读写失败一律吞掉（退回仅内存去重），
 /// 绝不拖垮页面。
-class SharedPrefsHaikuoClipboardSeenStore
-    implements HaikuoClipboardSeenStore {
+class SharedPrefsHaikuoClipboardSeenStore implements HaikuoClipboardSeenStore {
   static const key = 'haikuo_clipboard_seen_digest';
 
   @override
@@ -60,6 +59,79 @@ class InMemoryHaikuoClipboardSeenStore implements HaikuoClipboardSeenStore {
   Future<void> writeDigest(String digest) async {
     _digest = digest;
   }
+}
+
+/// 已处理剪贴板摘要「集合」存取（全局弹窗口径，用户 2026-12-05）：
+/// 单摘要存取只记得最后一份内容，A→B→A 会把 A 再弹一次；全局
+/// 检测要「同一份内容只弹一次」，故按集合记。App 自己复制出去
+/// 的内容（分享口令）也写进同一个集合，天然不回弹。
+abstract class HaikuoClipboardSeenSetStore {
+  Future<Set<String>> readDigests();
+  Future<void> addDigest(String digest);
+}
+
+/// 默认实现：SharedPreferences 字符串列表；另把单摘要旧键的
+/// 内容一并认作已处理（存量不重弹）。读写失败一律吞掉。
+class SharedPrefsHaikuoClipboardSeenSetStore
+    implements HaikuoClipboardSeenSetStore {
+  static const key = 'haikuo_clipboard_seen_digests_v2';
+  static const _maxKept = 200;
+
+  @override
+  Future<Set<String>> readDigests() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final out = <String>{...?prefs.getStringList(key)};
+      final legacy = prefs.getString(SharedPrefsHaikuoClipboardSeenStore.key);
+      if (legacy != null && legacy.isNotEmpty) out.add(legacy);
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  @override
+  Future<void> addDigest(String digest) async {
+    if (digest.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = <String>[...?prefs.getStringList(key)];
+      if (list.contains(digest)) return;
+      list.add(digest);
+      if (list.length > _maxKept) {
+        list.removeRange(0, list.length - _maxKept);
+      }
+      await prefs.setStringList(key, list);
+    } catch (_) {}
+  }
+}
+
+/// 内存版：测试用。
+class InMemoryHaikuoClipboardSeenSetStore
+    implements HaikuoClipboardSeenSetStore {
+  final Set<String> _digests = {};
+
+  @override
+  Future<Set<String>> readDigests() async => {..._digests};
+
+  @override
+  Future<void> addDigest(String digest) async {
+    if (digest.isNotEmpty) _digests.add(digest);
+  }
+}
+
+/// 记一笔「这是 App 自己复制出去的内容」：分享口令复制到剪贴板
+/// 后调它，全局检测再读到同一份内容时按已处理跳过，不回弹
+/// （全局弹窗护栏二，用户 2026-12-05）。
+Future<void> markHaikuoClipboardSelfCopy(
+  String text, {
+  HaikuoClipboardSeenSetStore? seenSetStore,
+}) async {
+  final digest = HaikuoClipboardScan.digestOf(text);
+  if (digest.isEmpty) return;
+  await (seenSetStore ?? SharedPrefsHaikuoClipboardSeenSetStore()).addDigest(
+    digest,
+  );
 }
 
 /// 纯函数：从剪贴板文本里提取可导入口令候选（去重、按出现顺序）。
@@ -148,6 +220,13 @@ abstract final class HaikuoClipboardScan {
     }
     spans.sort((a, b) => a.start.compareTo(b.start));
 
+    // 批量分享文本的名牌配对：云口令离线解不出名字，若它上方有
+    // 「小程序：名称」名牌，名单里直接显示名牌（批量导入口径）。
+    final nameHints = <String, String>{
+      for (final entry in HaikuoCodec.extractShareEntries(text))
+        if (entry.nameHint != null) entry.code: entry.nameHint!,
+    };
+
     final seen = <String>{};
     final out = <HaikuoClipboardCandidate>[];
     for (final span in spans) {
@@ -157,9 +236,11 @@ abstract final class HaikuoClipboardScan {
       out.add(
         HaikuoClipboardCandidate(
           text: value,
-          label: span.programs != null
-              ? _namesLabel(span.programs!)
-              : _labelFor(value),
+          label:
+              nameHints[value] ??
+              (span.programs != null
+                  ? _namesLabel(span.programs!)
+                  : _labelFor(value)),
         ),
       );
       if (out.length >= _maxCandidates) break;
@@ -210,8 +291,19 @@ abstract final class HaikuoClipboardScan {
     return _preview(span);
   }
 
-  /// 与 `HaikuoStore._importCandidate` 相同的离线分支（去掉联网取链接），
-  /// 只为提取名字；真正导入仍走现有链路。
+  /// 离线试解析的公开版：解不出回空列表、不抛。全局检测拿它
+  /// 判「这条口令是不是已经导入过」（护栏三），真正导入仍走
+  /// 现有链路（含联网取回）。
+  static List<HaikuoProgram> tryParseOffline(String value) {
+    try {
+      return _tryParseOffline(value);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 与 `HaikuoStore.importText` 相同的离线分支（去掉联网取链接），
+  /// 只为提取名字与判已导入；真正导入仍走现有链路。
   static List<HaikuoProgram> _tryParseOffline(String value) {
     if (HaikuoCodec.looksLikeJson(value)) {
       return HaikuoCodec.parseText(value);
@@ -219,6 +311,19 @@ abstract final class HaikuoClipboardScan {
     final decoded = HaikuoCodec.tryBase64(value);
     if (decoded != null && decoded.isNotEmpty) {
       return HaikuoCodec.parseBytes(decoded);
+    }
+    // ￥ 口令整段（常带「海阔视界规则分享…」文案）直接 parseText
+    // 认不出：须先经 extractCandidates 切出载荷段再逐段解——
+    // 与 importText 的前置切段同口径（2026-12-05 实测：整段
+    // 直解对真规则口令恒空，已导入判定会因此落空）。
+    for (final segment in HaikuoCodec.extractCandidates(value)) {
+      if (segment == value) continue;
+      try {
+        final programs = _tryParseOffline(segment);
+        if (programs.isNotEmpty) return programs;
+      } catch (_) {
+        continue;
+      }
     }
     return HaikuoCodec.parseText(value);
   }

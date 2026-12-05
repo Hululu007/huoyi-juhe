@@ -38,9 +38,7 @@ String hikerProgramIdOf(String siteId) =>
     siteId.substring(hikerSiteIdPrefix.length);
 
 /// 海阔站 → 插件区条目（组沿影视区插件站老口径进「视频」组）。
-Future<List<SiteGridEntry>> hikerPluginZoneEntries({
-  HaikuoStore? store,
-}) async {
+Future<List<SiteGridEntry>> hikerPluginZoneEntries({HaikuoStore? store}) async {
   final programs = await (store ?? haikuoStore).list();
   return [
     for (final program in programs)
@@ -97,16 +95,14 @@ Future<void> openHikerSite(
   final program = await hikerProgramForSiteId(siteId, store: store);
   if (program == null || !context.mounted) return;
   await Navigator.of(context).push<void>(
-    MaterialPageRoute<void>(
-      builder: (_) => HaikuoRunnerPage(program: program),
-    ),
+    MaterialPageRoute<void>(builder: (_) => HaikuoRunnerPage(program: program)),
   );
 }
 
 /// 剪切板口令检测（火蚁同款口径搬运）：读剪切板 → 识别候选 →
 /// 摘要去重（同一内容只弹一次，取消也算处理过）→ 弹窗确认 →
-/// 走仓库同一条导入链。触发点绑影视区：打开影视区站点列表时、
-/// App 回前台且影视页在栈顶时各查一次（见 video_page 接线）。
+/// 走仓库同一条导入链。一期触发点绑影视区（打开站点列表时）；
+/// 全局检测走 [maybePromptHaikuoClipboardImportGlobally]。
 /// 安卓只允许前台读剪切板，本函数也只在前台被调用。
 ///
 /// 返回 true 表示本次有新站导入成功。
@@ -132,7 +128,100 @@ Future<bool> maybePromptHaikuoClipboardImport(
   if (candidates.isEmpty) return false;
   if (!context.mounted) return false;
 
-  List<HaikuoClipboardCandidate> chosen;
+  final outcome = await _promptAndImportCandidates(
+    context,
+    candidates,
+    store: store ?? haikuoStore,
+  );
+  if (!context.mounted) return outcome.imported > 0;
+  _showHikerImportOutcomeSnackBar(
+    context,
+    imported: outcome.imported,
+    replacedNames: outcome.replacedNames,
+    failure: outcome.failure,
+  );
+  return outcome.imported > 0;
+}
+
+/// 全局剪贴板口令检测（用户 2026-12-05 定版）：不绑任何页面，
+/// 由全局守望（haikuo_clipboard_global）在 App 回前台与冷启动
+/// 首帧时调用，用户停在哪个界面都弹。三条护栏：
+/// 一、同一份剪贴板内容只弹一次——摘要按集合去重（不是只记
+///     最后一份，A→B→A 不重弹）；
+/// 二、App 自己复制出去的内容不回弹——分享复制时已把摘要记
+///     进同一个集合（见 markHaikuoClipboardSelfCopy）；
+/// 三、已导入过的同一口令不重复弹——候选全部能离线解析且
+///     解析出的规则都已在仓库里时，按已处理记账、不弹窗
+///     （云口令等离线解不出的不拦，照常弹）。
+/// 弹窗与导入与一期触发点共用同一条链。
+///
+/// 返回 true 表示本次有新站导入成功。
+Future<bool> maybePromptHaikuoClipboardImportGlobally(
+  BuildContext context, {
+  HaikuoStore? store,
+  HaikuoClipboardSeenSetStore? seenSetStore,
+}) async {
+  final seen = seenSetStore ?? SharedPrefsHaikuoClipboardSeenSetStore();
+  String? text;
+  try {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    text = data?.text;
+  } catch (_) {
+    return false;
+  }
+  if (text == null || text.trim().isEmpty) return false;
+  final candidates = HaikuoClipboardScan.extract(text);
+  if (candidates.isEmpty) return false;
+  final digest = HaikuoClipboardScan.digestOf(text);
+  if ((await seen.readDigests()).contains(digest)) return false;
+
+  final s = store ?? haikuoStore;
+  // 护栏三：全部候选都能离线解析、且解析出的规则都已在库里
+  // → 这份口令已经导入过，按已处理记账、不弹窗。
+  final existingIds = (await s.list()).map((p) => p.id).toSet();
+  var allImported = true;
+  for (final candidate in candidates) {
+    final programs = HaikuoClipboardScan.tryParseOffline(candidate.text);
+    if (programs.isEmpty ||
+        !programs.every((p) => existingIds.contains(p.id))) {
+      allImported = false;
+      break;
+    }
+  }
+  if (allImported) {
+    await seen.addDigest(digest);
+    return false;
+  }
+  // 先落摘要：无论导入与否、含取消，本内容都不再重复弹。
+  await seen.addDigest(digest);
+  if (!context.mounted) return false;
+
+  final outcome = await _promptAndImportCandidates(
+    context,
+    candidates,
+    store: s,
+  );
+  if (!context.mounted) return outcome.imported > 0;
+  _showHikerImportOutcomeSnackBar(
+    context,
+    imported: outcome.imported,
+    replacedNames: outcome.replacedNames,
+    failure: outcome.failure,
+  );
+  return outcome.imported > 0;
+}
+
+/// 弹窗确认 → 逐条导入 → 汇总（剪贴板两条检测路共用）：
+/// 单条出确认窗；多条出批量名单窗（先把待导入名单全列出来，
+/// 确认后一次全导，批量导入口径），逐条走仓库同一条导入链，
+/// 同名替换逐条生效，一条失败只记账不中断整批。
+Future<({int imported, List<String> replacedNames, String? failure})>
+_promptAndImportCandidates(
+  BuildContext context,
+  List<HaikuoClipboardCandidate> candidates, {
+  required HaikuoStore store,
+}) async {
+  const empty = (imported: 0, replacedNames: <String>[], failure: null);
   if (candidates.length == 1) {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -165,10 +254,9 @@ Future<bool> maybePromptHaikuoClipboardImport(
         ],
       ),
     );
-    if (confirmed != true) return false;
-    chosen = candidates;
+    if (confirmed != true) return empty;
   } else {
-    final picked = await showDialog<List<HaikuoClipboardCandidate>>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => XpAlertDialog(
         key: const ValueKey('hiker-clipboard-list'),
@@ -183,45 +271,52 @@ Future<bool> maybePromptHaikuoClipboardImport(
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const Text(
+              '以下规则将一并导入：',
+              style: TextStyle(color: moyiMutedOnDark, fontSize: 12),
+            ),
+            const SizedBox(height: 4),
             for (final candidate in candidates)
-              ListTile(
-                key: ValueKey('hiker-clipboard-item-${candidate.text.hashCode}'),
-                title: Text(
+              Padding(
+                key: ValueKey(
+                  'hiker-clipboard-item-${candidate.text.hashCode}',
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Text(
                   candidate.label,
                   style: const TextStyle(color: Colors.white, fontSize: 14),
                 ),
-                trailing: const Icon(Icons.download, color: moyiCyan, size: 18),
-                onTap: () => Navigator.pop(dialogContext, [candidate]),
               ),
           ],
         ),
         actions: [
           TextButton(
             key: const ValueKey('hiker-clipboard-list-cancel'),
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('取消'),
           ),
           TextButton(
             key: const ValueKey('hiker-clipboard-list-all'),
-            onPressed: () => Navigator.pop(dialogContext, candidates),
+            onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('全部导入', style: TextStyle(color: moyiGold)),
           ),
         ],
       ),
     );
-    if (picked == null || picked.isEmpty) return false;
-    chosen = picked;
+    if (confirmed != true) return empty;
   }
-  if (!context.mounted) return false;
+  if (!context.mounted) return empty;
 
-  final s = store ?? haikuoStore;
   var imported = 0;
+  final replacedNames = <String>[];
   String? failure;
-  for (final candidate in chosen) {
+  for (final candidate in candidates) {
     try {
-      final result = await s.importText(candidate.text, origin: '剪贴板');
+      final result = await store.importText(candidate.text, origin: '剪贴板');
       imported += result.total;
+      replacedNames.addAll(result.replacedNames);
       if (result.total == 0 && failure == null) {
         failure = result.summary;
       }
@@ -229,14 +324,34 @@ Future<bool> maybePromptHaikuoClipboardImport(
       failure ??= e is HaikuoFormatException ? e.message : '导入失败';
     }
   }
-  if (!context.mounted) return imported > 0;
+  return (imported: imported, replacedNames: replacedNames, failure: failure);
+}
+
+/// 导入结果提示：发生同名替换时先报替换（用户口径：一句
+/// 「已替换同名规则「X」」），其次报导入计数，最后报失败。
+void _showHikerImportOutcomeSnackBar(
+  BuildContext context, {
+  required int imported,
+  required List<String> replacedNames,
+  String? failure,
+}) {
   final messenger = ScaffoldMessenger.maybeOf(context);
-  if (imported > 0) {
-    messenger?.showSnackBar(
+  if (messenger == null) return;
+  if (replacedNames.isNotEmpty) {
+    final extra = imported - replacedNames.length;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          '已替换同名规则「${replacedNames.join('」、「')}」'
+          '${extra > 0 ? '，另导入 $extra 个海阔站' : ''}',
+        ),
+      ),
+    );
+  } else if (imported > 0) {
+    messenger.showSnackBar(
       SnackBar(content: Text('已导入 $imported 个海阔站，在站点列表「插件区」里')),
     );
   } else if (failure != null) {
-    messenger?.showSnackBar(SnackBar(content: Text(failure)));
+    messenger.showSnackBar(SnackBar(content: Text(failure)));
   }
-  return imported > 0;
 }

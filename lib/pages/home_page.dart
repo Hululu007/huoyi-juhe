@@ -531,9 +531,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 装载在后台继续，点站时由登记表那侧再等一程。
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    // 打开站点列表时查一次剪切板海阔口令（影视区触发点之一，
-    // 与影视页切换面同口径）：有新口令先弹窗导入。
-    await maybePromptHaikuoClipboardImport(context);
+    // 打开站点列表时查一次剪切板海阔口令（与全局守望同一条
+    // 全局检测路、同一套护栏）：有新口令先弹窗导入。
+    await maybePromptHaikuoClipboardImportGlobally(context);
     if (!mounted) return;
     // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
     // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
@@ -543,16 +543,11 @@ class _HomePageState extends ConsumerState<HomePage> {
     final loadFailureHint = null;
     if (!mounted) return;
     // 海阔站并入插件区（与 idj 插件站共用一个区），口径同影视页。
-    final entriesWithHiker = [
-      ...entries,
-      ...await hikerPluginZoneEntries(),
-    ];
+    final entriesWithHiker = [...entries, ...await hikerPluginZoneEntries()];
     if (!mounted) return;
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
-      landing = entriesWithHiker
-          .where((entry) => entry.id == id)
-          .firstOrNull;
+      landing = entriesWithHiker.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
     }
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
