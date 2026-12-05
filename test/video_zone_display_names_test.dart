@@ -27,7 +27,7 @@ int _displayWidth(String name) {
 
 void main() {
   test('短名表全是修仙词·短名两段式，重名只许 whos/wohs 同站共用，弹窗两行看得全', () {
-    expect(videoZoneDisplayNames.length, 216);
+    expect(videoZoneDisplayNames.length, 215);
     final values = videoZoneDisplayNames.values.toList();
     // 唯一重名：种子 whos 与 jar wohs 是同一站（whos识图）共用
     // '炼虚·识图'；种子 id 不走 jar 别名，表里只能写两条。
